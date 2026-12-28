@@ -308,7 +308,7 @@ export function spawnPlanetMines(
 
   for (let i = 0; i < count; i++) {
     const orbitAngle = baseAngle + i * step + rng.range(-0.18, 0.18);
-    const orbitRadius = planet.radius + 36 + (i % 2) * 28;
+    const orbitRadius = planet.orbitRadius + 12 + (i % 2) * 32;
     const orbitSpeed = (i % 2 === 0 ? 1 : -1) * rng.range(0.14, 0.24);
     const mine: SpaceMine = {
       id: nextId('mine'),

@@ -1476,7 +1476,7 @@ export class SceneRenderer {
 
       const distToCam = Math.hypot(enemy.x - this.camX, enemy.y - this.camY);
 
-      // Visibility circles
+      // Visibility circles (hidden once the enemy spots and chases the player)
       const isScannerThreat =
         enemy.disposition === 'friendly' &&
         Boolean(enemy.contrabandScanner) &&
@@ -1484,6 +1484,7 @@ export class SceneRenderer {
       const showVision =
         distToCam <= 1150 &&
         Boolean(localPlayer) &&
+        enemy.aiState !== 'chasing' &&
         (enemy.disposition === 'hostile' || isScannerThreat);
       vis.visionRing.visible = showVision;
       if (showVision && localPlayer) {
@@ -1493,9 +1494,6 @@ export class SceneRenderer {
         if (isScannerThreat) {
           vMat.color.setHex(0xe8a863);
           vMat.opacity = 0.38;
-        } else if (enemy.aiState === 'chasing') {
-          vMat.color.setHex(0xff6b52);
-          vMat.opacity = 0.45 + 0.12 * Math.sin(this.animTime * 6);
         } else if (enemy.aiState === 'returning') {
           vMat.color.setHex(0x8a93ab);
           vMat.opacity = 0.15;
