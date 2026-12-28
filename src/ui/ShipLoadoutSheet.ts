@@ -278,6 +278,14 @@ export class ShipLoadoutSheet {
             <div class="sd-stat-k">Scan Radius</div>
             <div class="sd-stat-v">${stats.scanRadius}m</div>
           </div>
+          <div class="sd-stat-box">
+            <div class="sd-stat-k">Stealth Detect</div>
+            <div class="sd-stat-v" style="${stats.stealthFactor < 1 ? 'color:#7ea88e;' : ''}">${
+              stats.stealthFactor < 1
+                ? `${Math.round(stats.stealthFactor * 100)}% (-${Math.round((1 - stats.stealthFactor) * 100)}%)`
+                : `${Math.round(stats.stealthFactor * 100)}%`
+            }</div>
+          </div>
         </div>
 
         ${slotsHtml}

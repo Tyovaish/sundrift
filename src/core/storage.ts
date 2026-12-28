@@ -13,16 +13,71 @@ export function saveGameState(state: GameState): boolean {
   }
 }
 
+function migrateGameState(raw: GameState): GameState | null {
+  if (!raw || !raw.players || !raw.planets) return null;
+  if (raw.version !== 2 && raw.version !== STATE_VERSION) return null;
+
+  const state: GameState = {
+    ...raw,
+    version: STATE_VERSION,
+    mines: Array.isArray(raw.mines) ? raw.mines : [],
+  };
+
+  for (const player of Object.values(state.players)) {
+    if (!Array.isArray(player.lastDeathLostEquipment)) {
+      player.lastDeathLostEquipment = [];
+    }
+    if (typeof player.deathModalPending !== 'boolean') {
+      player.deathModalPending = false;
+    }
+  }
+
+  for (const planet of state.planets) {
+    if (typeof planet.defenseLevel !== 'number') {
+      planet.defenseLevel =
+        planet.owner === 'neutral' || planet.owner === 'bandit'
+          ? 0
+          : planet.defenseHp > 0
+            ? Math.min(3, Math.max(1, planet.ring - 1))
+            : 0;
+    }
+    if (typeof planet.mineReplenishTimer !== 'number') {
+      planet.mineReplenishTimer = 0;
+    }
+  }
+
+  for (const enemy of state.enemies) {
+    if (!enemy.enemyClass) enemy.enemyClass = 'standard';
+    if (!enemy.weaponArchetype) {
+      enemy.weaponArchetype = enemy.kind === 'bounty' ? 'rail' : 'pulse';
+    }
+    if (typeof enemy.visionRadius !== 'number') {
+      enemy.visionRadius =
+        enemy.kind === 'bounty'
+          ? 380
+          : enemy.kind === 'mercenary'
+            ? 350
+            : enemy.kind === 'smuggler'
+              ? 260
+              : 310;
+    }
+    if (!enemy.aiState) {
+      enemy.aiState = enemy.provoked ? 'chasing' : 'patrol';
+    }
+    if (typeof enemy.loseInterestTimer !== 'number') enemy.loseInterestTimer = 0;
+    if (typeof enemy.disengageCooldown !== 'number') enemy.disengageCooldown = 0;
+  }
+
+  return state;
+}
+
 export function loadGameState(): GameState | null {
   try {
     if (typeof window === 'undefined' || !window.localStorage) return null;
     const raw = window.localStorage.getItem(SAVE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as GameState;
-    if (!parsed || parsed.version !== STATE_VERSION || !parsed.players || !parsed.planets) {
-      return null;
-    }
-    return parsed;
+    return migrateGameState(parsed);
   } catch {
     return null;
   }

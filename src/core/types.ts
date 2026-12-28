@@ -45,6 +45,7 @@ export interface PartModifiers {
   scanRadius?: number;
   hullRegen?: number;
   contrabandBonus?: number;
+  stealthReduction?: number; // 0..0.35 fractional reduction to enemy detection radius
 }
 
 export interface ShipPart {
@@ -89,6 +90,7 @@ export interface ComputedShipStats {
   miningRate: number;
   scanRadius: number;
   contrabandBonus: number;
+  stealthFactor: number; // 0.35..1.0 multiplier on enemy visionRadius
   weapons: ShipPart[];
   weaponSlots: number;
   storageSlots: number;
@@ -121,6 +123,8 @@ export interface PlayerShip {
   alive: boolean;
   respawnTimer: number;
   lastDeathLostCargo: Record<ResourceId, number> | null;
+  lastDeathLostEquipment: ShipPart[];
+  deathModalPending: boolean;
   stats: {
     enemiesDestroyed: number;
     bountiesClaimed: number;
@@ -144,9 +148,11 @@ export interface Planet {
   owner: OwnerFactionId;
   focus: ColonyFocus;
   colonyTier: number; // 1..3
+  defenseLevel: number; // 0..3 per-planet defense investment
   defenseHp: number;
   maxDefenseHp: number;
   turretCooldown: number;
+  mineReplenishTimer: number;
   hasRelay: boolean;
   assimilationProgress: number; // 0..100 for diplomatic conversion
   stripMined: boolean;
@@ -176,15 +182,42 @@ export interface Station {
 
 export type EnemyKind = 'bandit' | 'smuggler' | 'patrol' | 'bounty' | 'trader' | 'mercenary';
 
+export type EnemyClass = 'standard' | 'scout' | 'pack' | 'dreadnought';
+
+export type EnemyAiState = 'patrol' | 'chasing' | 'returning';
+
 export type ShipDisposition = 'friendly' | 'neutral' | 'hostile';
+
+export interface EnemyBreakablePart {
+  id: string;
+  label: string;
+  offsetX: number;
+  offsetY: number;
+  hpThreshold: number; // 0..1 fraction of maxHp at which piece breaks off
+  broken: boolean;
+  effect: 'damage' | 'missile' | 'aoe_shield' | 'speed';
+}
 
 export interface EnemyShip {
   id: string;
   name: string;
   kind: EnemyKind;
+  enemyClass: EnemyClass;
+  weaponArchetype: WeaponArchetype;
   faction: OwnerFactionId;
   disposition: ShipDisposition;
   provoked: boolean;
+  aiState: EnemyAiState;
+  visionRadius: number;
+  loseInterestTimer: number;
+  disengageCooldown: number;
+  squadId?: string;
+  contrabandScanner?: boolean;
+  contrabandAggro?: boolean;
+  aoeShieldRadius?: number;
+  aoeShieldDps?: number;
+  aoeTickAccum?: number;
+  breakableParts?: EnemyBreakablePart[];
   x: number;
   y: number;
   vx: number;
@@ -210,10 +243,30 @@ export interface EnemyShip {
   stolenCargo: Partial<Record<ResourceId, number>>;
 }
 
+export interface SpaceMine {
+  id: string;
+  planetId: string;
+  owner: OwnerFactionId;
+  orbitAngle: number;
+  orbitRadius: number;
+  orbitSpeed: number;
+  x: number;
+  y: number;
+  hp: number;
+  maxHp: number;
+  triggerRadius: number;
+  blastRadius: number;
+  damage: number;
+  armed: boolean;
+  fuseTimer: number;
+  maxFuse: number;
+}
+
 export interface Projectile {
   id: string;
   ownerId: string;
   fromPlayer: boolean;
+  fromFriendlyPlanet?: boolean;
   faction: OwnerFactionId;
   archetype: WeaponArchetype;
   x: number;
@@ -327,6 +380,7 @@ export interface GameState {
   planets: Planet[];
   stations: Station[];
   enemies: EnemyShip[];
+  mines: SpaceMine[];
   projectiles: Projectile[];
   lootDrops: LootDrop[];
   probes: ProbeEntity[];
@@ -349,6 +403,7 @@ export type GameCommand =
   | { type: 'colonize_planet'; playerId: PlayerId; planetId: string; focus: ColonyFocus }
   | { type: 'set_colony_focus'; playerId: PlayerId; planetId: string; focus: ColonyFocus }
   | { type: 'upgrade_colony'; playerId: PlayerId; planetId: string }
+  | { type: 'upgrade_planet_defense'; playerId: PlayerId; planetId: string }
   | { type: 'strip_mine'; playerId: PlayerId; planetId: string }
   | { type: 'assimilate_planet'; playerId: PlayerId; planetId: string }
   | { type: 'collect_stockpile'; playerId: PlayerId; planetId: string }

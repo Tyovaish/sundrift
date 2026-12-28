@@ -6,6 +6,7 @@ import type {
   PlayerShip,
   RouteKind,
   ShipPart,
+  SpaceMine,
   Station,
   WeaponArchetype,
 } from '../core/types';
@@ -328,7 +329,223 @@ export function buildPlayerShipGroup(player: PlayerShip): THREE.Group {
 export function buildEnemyShipGroup(enemy: EnemyShip): THREE.Group {
   const group = new THREE.Group();
 
-  if (enemy.kind === 'bandit') {
+  if (enemy.enemyClass === 'scout') {
+    // Compact, sharp dart/needle silhouette (~0.75x size) in dark rust + bright amber nose + fast thruster flame
+    group.add(
+      makeShapeMesh(
+        [
+          [13.5, 0],
+          [2.5, 3.8],
+          [-5.5, 7.6],
+          [-8.5, 6.2],
+          [-6.2, 0],
+          [-8.5, -6.2],
+          [-5.5, -7.6],
+          [2.5, -3.8],
+        ],
+        0x4d2224,
+        0
+      )
+    );
+    group.add(
+      makeShapeMesh(
+        [
+          [11.0, 0],
+          [1.5, 2.5],
+          [-5.8, 4.6],
+          [-4.2, 0],
+          [-5.8, -4.6],
+          [1.5, -2.5],
+        ],
+        0xb8523d,
+        0.14
+      )
+    );
+    // Bright amber needle nose
+    group.add(
+      makeShapeMesh(
+        [
+          [14.0, 0],
+          [6.8, 1.9],
+          [6.8, -1.9],
+        ],
+        0xe8a863,
+        0.22
+      )
+    );
+    group.add(makeRectMesh(3.8, 1.5, 0xf2e7d3, 1.8, 0, 0.26));
+    const fastFlame = createThrusterFlame(-7.8, 0, 0.92);
+    (fastFlame.material as THREE.MeshBasicMaterial).color.setHex(0xffc66d);
+    group.add(fastFlame);
+  } else if (enemy.enemyClass === 'pack') {
+    // Sleek swept-wing wolfpack raider (~0.88x size) with distinct twin amber wing chevrons
+    group.add(
+      makeShapeMesh(
+        [
+          [14.0, 0],
+          [4.5, 4.4],
+          [-4.5, 10.6],
+          [-10.2, 8.8],
+          [-6.5, 0],
+          [-10.2, -8.8],
+          [-4.5, -10.6],
+          [4.5, -4.4],
+        ],
+        0x4f2428,
+        0
+      )
+    );
+    group.add(
+      makeShapeMesh(
+        [
+          [11.5, 0],
+          [3.5, 2.8],
+          [-7.5, 3.6],
+          [-5.2, 0],
+          [-7.5, -3.6],
+          [3.5, -2.8],
+        ],
+        0xd46b54,
+        0.14
+      )
+    );
+    // Twin amber wing chevrons for immediate squad recognition
+    for (const sign of [1, -1]) {
+      group.add(
+        makeShapeMesh(
+          [
+            [3.2, 4.2 * sign],
+            [-3.8, 9.6 * sign],
+            [-7.6, 8.4 * sign],
+            [-1.8, 3.8 * sign],
+          ],
+          0xe8a863,
+          0.22
+        )
+      );
+    }
+    group.add(makeRectMesh(4.4, 2.0, 0xf2e7d3, 3.2, 0, 0.26));
+    const flame = createThrusterFlame(-8.5, 0, 0.78);
+    (flame.material as THREE.MeshBasicMaterial).color.setHex(0xf4be72);
+    group.add(flame);
+  } else if (enemy.enemyClass === 'dreadnought') {
+    // Large imposing multi-hull capital warship (~1.55x size) with central armored spine/bridge
+    group.add(
+      makeShapeMesh(
+        [
+          [33, 0],
+          [24, 9.5],
+          [14, 17],
+          [-10, 19],
+          [-26, 14],
+          [-29, 7],
+          [-24, 0],
+          [-29, -7],
+          [-26, -14],
+          [-10, -19],
+          [14, -17],
+          [24, -9.5],
+        ],
+        0x2e1f26,
+        0
+      )
+    );
+    // Twin flanking armored outrigger hulls
+    for (const sign of [1, -1]) {
+      group.add(
+        makeShapeMesh(
+          [
+            [20, 11.5 * sign],
+            [11, 16.5 * sign],
+            [-16, 16.5 * sign],
+            [-23, 11.5 * sign],
+            [-20, 6.5 * sign],
+            [14, 6.5 * sign],
+          ],
+          0x4d2a2d,
+          0.1
+        )
+      );
+      group.add(makeRectMesh(20, 3.2, 0xd46b54, -2, 12.2 * sign, 0.18));
+    }
+    // Central armored spine & prow
+    group.add(
+      makeShapeMesh(
+        [
+          [31, 0],
+          [21, 6.2],
+          [-22, 7.2],
+          [-24, 0],
+          [-22, -7.2],
+          [21, -6.2],
+        ],
+        0x613537,
+        0.16
+      )
+    );
+    group.add(makeRectMesh(28, 6.4, 0xd46b54, 1, 0, 0.22));
+    group.add(makeRectMesh(12, 4.8, 0x221b24, -4, 0, 0.28));
+    group.add(makeRectMesh(7.5, 2.8, 0xf0c987, -2.5, 0, 0.32));
+    group.add(makeRectMesh(6.0, 2.2, 0xe8a863, 21, 0, 0.28));
+
+    // Twin main aft thrusters
+    group.add(createThrusterFlame(-26.5, 5.2, 1.3));
+    group.add(createThrusterFlame(-26.5, -5.2, 1.3));
+
+    // Breakable external child THREE.Group meshes matching enemy.breakableParts
+    const breakableMeshes: Record<string, THREE.Object3D> = {};
+    const parts = enemy.breakableParts ?? [];
+    for (const part of parts) {
+      const partGroup = new THREE.Group();
+      partGroup.position.set(part.offsetX, part.offsetY, 0.25);
+
+      if (part.id === 'port_cannon') {
+        partGroup.add(makeRectMesh(12, 6.5, 0x3b2a30, 0, 0, 0));
+        partGroup.add(makeRectMesh(9, 2.0, 0xd46b54, 4.5, 1.6, 0.06));
+        partGroup.add(makeRectMesh(9, 2.0, 0xd46b54, 4.5, -1.6, 0.06));
+        partGroup.add(makeRectMesh(2.8, 1.6, 0xf2e7d3, 8.8, 1.6, 0.08));
+        partGroup.add(makeRectMesh(2.8, 1.6, 0xf2e7d3, 8.8, -1.6, 0.08));
+      } else if (part.id === 'starboard_missile') {
+        partGroup.add(makeRectMesh(11, 7.2, 0x3b3532, 0, 0, 0));
+        partGroup.add(makeRectMesh(6.5, 4.8, 0xe8a863, 0.5, 0, 0.05));
+        for (const my of [-1.8, 0, 1.8]) {
+          partGroup.add(makeRectMesh(2.8, 1.2, 0xd46b54, 5.4, my, 0.08));
+        }
+      } else if (part.id === 'shield_pylon') {
+        partGroup.add(makeRectMesh(10, 6.4, 0x2f3b4d, 0, 0, 0));
+        const pylonCore = new THREE.Mesh(
+          new THREE.CircleGeometry(3.0, 12),
+          new THREE.MeshBasicMaterial({ color: 0x8ecde0 })
+        );
+        pylonCore.position.z = 0.06;
+        partGroup.add(pylonCore);
+        partGroup.add(makeRectMesh(7, 1.6, 0xf2e7d3, 0, 0, 0.08));
+      } else if (part.id === 'thruster_wing') {
+        partGroup.add(
+          makeShapeMesh(
+            [
+              [6, 3.2],
+              [-7, 6.4],
+              [-10, 1.8],
+              [-6, -3.2],
+            ],
+            0x4d2a2d,
+            0
+          )
+        );
+        partGroup.add(makeRectMesh(6.5, 3.4, 0xe8a863, -2.5, 0.5, 0.05));
+        const wingFlame = createThrusterFlame(-9.5, 1.2, 0.95);
+        partGroup.add(wingFlame);
+      } else {
+        partGroup.add(makeRectMesh(9, 5, 0xe8a863, 0, 0, 0));
+      }
+
+      partGroup.visible = !part.broken;
+      group.add(partGroup);
+      breakableMeshes[part.id] = partGroup;
+    }
+    group.userData.breakableMeshes = breakableMeshes;
+  } else if (enemy.kind === 'bandit') {
     // Jagged dark crimson/rust raider with serrated forward prongs
     group.add(
       makeShapeMesh(
@@ -631,7 +848,18 @@ export function buildEnemyShipGroup(enemy: EnemyShip): THREE.Group {
   // Subtle pale-ice shield ring for any ship with rechargeable shields
   let shieldRing: THREE.Mesh | null = null;
   if (enemy.maxShield > 0) {
-    const innerR = enemy.kind === 'bounty' ? 28.5 : enemy.kind === 'trader' ? 21.0 : 19.2;
+    const innerR =
+      enemy.enemyClass === 'dreadnought'
+        ? 38
+        : enemy.enemyClass === 'scout'
+        ? 14.5
+        : enemy.enemyClass === 'pack'
+        ? 17.5
+        : enemy.kind === 'bounty'
+        ? 28.5
+        : enemy.kind === 'trader'
+        ? 21.0
+        : 19.2;
     const shieldGeo = new THREE.RingGeometry(innerR, innerR + 2.0, 36);
     const shieldMat = new THREE.MeshBasicMaterial({
       color: 0x8ecde0,
@@ -812,6 +1040,98 @@ export function buildProbeGroup(): THREE.Group {
   halo.position.z = -0.05;
   group.add(halo);
 
+  return group;
+}
+
+/**
+ * Builds an orbital mine with spiked octagonal body, glowing core, blast warning ring, and fuse ring.
+ */
+export function buildMineGroup(mine: SpaceMine, isFriendly: boolean): THREE.Group {
+  const group = new THREE.Group();
+  const primaryAccent = isFriendly ? 0x7ea88e : 0xd46b54;
+  const secondaryAccent = isFriendly ? 0x88b7c4 : 0xe8a863;
+
+  const bodyGroup = new THREE.Group();
+
+  // 8 radial prongs
+  for (let i = 0; i < 8; i++) {
+    const angle = (i / 8) * Math.PI * 2;
+    const prong = new THREE.Group();
+    prong.rotation.z = angle;
+    prong.add(makeRectMesh(4.8, 1.8, 0x3b4359, 8.2, 0, 0));
+    prong.add(makeRectMesh(1.8, 1.6, primaryAccent, 10.6, 0, 0.05));
+    bodyGroup.add(prong);
+  }
+
+  // Dark slate/iron octagonal body
+  const bodyMesh = new THREE.Mesh(
+    new THREE.CircleGeometry(7.2, 8),
+    new THREE.MeshBasicMaterial({ color: 0x262b3d })
+  );
+  bodyMesh.position.z = 0.06;
+  bodyGroup.add(bodyMesh);
+
+  const rimMesh = new THREE.Mesh(
+    new THREE.RingGeometry(5.6, 7.2, 8),
+    new THREE.MeshBasicMaterial({
+      color: primaryAccent,
+      side: THREE.DoubleSide,
+    })
+  );
+  rimMesh.position.z = 0.1;
+  bodyGroup.add(rimMesh);
+
+  group.add(bodyGroup);
+
+  // Glowing inner core mesh
+  const coreMesh = new THREE.Mesh(
+    new THREE.CircleGeometry(3.2, 12),
+    new THREE.MeshBasicMaterial({
+      color: secondaryAccent,
+      transparent: true,
+      opacity: 0.85,
+      depthWrite: false,
+    })
+  );
+  coreMesh.position.z = 0.18;
+  group.add(coreMesh);
+
+  // Translucent blast-radius warning circle (unit radius scaled to mine.blastRadius, initially hidden)
+  const blastWarning = new THREE.Mesh(
+    new THREE.RingGeometry(0.95, 1.0, 48),
+    new THREE.MeshBasicMaterial({
+      color: primaryAccent,
+      transparent: true,
+      opacity: 0.35,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    })
+  );
+  blastWarning.scale.setScalar(mine.blastRadius);
+  blastWarning.position.z = -0.3;
+  blastWarning.visible = false;
+  group.add(blastWarning);
+
+  // Fuse progress ring (unit radius, initially hidden)
+  const fuseRing = new THREE.Mesh(
+    new THREE.RingGeometry(0.9, 1.0, 48),
+    new THREE.MeshBasicMaterial({
+      color: 0xff5533,
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    })
+  );
+  fuseRing.scale.setScalar(mine.blastRadius);
+  fuseRing.position.z = -0.2;
+  fuseRing.visible = false;
+  group.add(fuseRing);
+
+  group.userData.bodyGroup = bodyGroup;
+  group.userData.coreMesh = coreMesh;
+  group.userData.blastWarning = blastWarning;
+  group.userData.fuseRing = fuseRing;
   return group;
 }
 

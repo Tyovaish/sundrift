@@ -1,6 +1,7 @@
 import type {
   BiomeType,
   ColonyFocus,
+  EnemyClass,
   FactionId,
   Rarity,
   ResourceId,
@@ -8,7 +9,7 @@ import type {
   WeaponArchetype,
 } from './types';
 
-export const STATE_VERSION = 2;
+export const STATE_VERSION = 3;
 export const WORLD_RADIUS = 3800;
 export const PLANET_COUNT = 18;
 
@@ -464,6 +465,88 @@ export const RELAY_BUILD_COST = 240;
 export const RELAY_WARP_FUEL_COST = 25;
 export const BASE_MAX_ROUTES = 3;
 export const ESCORT_CLEAR_COST = 140;
+
+export const MIN_STEALTH_FACTOR = 0.35;
+
+export const ENEMY_CLASS_VISION: Record<EnemyClass, number> = {
+  scout: 255,
+  pack: 280,
+  standard: 310,
+  dreadnought: 365,
+};
+
+export interface PlanetDefenseLevelSpec {
+  level: number;
+  label: string;
+  credits: number;
+  alloys: number;
+  bonusHp: number;
+  turretRangeMult: number;
+  turretDamage: number;
+  turretCooldown: number;
+  bolts: number;
+  deploysFriendlyMines: boolean;
+}
+
+export const PLANET_DEFENSE_LEVELS: Record<number, PlanetDefenseLevelSpec> = {
+  0: {
+    level: 0,
+    label: 'Unarmed Outpost',
+    credits: 0,
+    alloys: 0,
+    bonusHp: 0,
+    turretRangeMult: 0,
+    turretDamage: 0,
+    turretCooldown: 99,
+    bolts: 0,
+    deploysFriendlyMines: false,
+  },
+  1: {
+    level: 1,
+    label: 'Orbital Auto-Turrets',
+    credits: 140,
+    alloys: 2,
+    bonusHp: 75,
+    turretRangeMult: 1.9,
+    turretDamage: 18,
+    turretCooldown: 1.05,
+    bolts: 1,
+    deploysFriendlyMines: false,
+  },
+  2: {
+    level: 2,
+    label: 'Twin Defense Batteries',
+    credits: 280,
+    alloys: 5,
+    bonusHp: 165,
+    turretRangeMult: 2.25,
+    turretDamage: 24,
+    turretCooldown: 0.85,
+    bolts: 2,
+    deploysFriendlyMines: false,
+  },
+  3: {
+    level: 3,
+    label: 'Citadel Grid + Mines',
+    credits: 460,
+    alloys: 9,
+    bonusHp: 280,
+    turretRangeMult: 2.6,
+    turretDamage: 30,
+    turretCooldown: 0.7,
+    bolts: 2,
+    deploysFriendlyMines: true,
+  },
+};
+
+export const MINE_DEFAULTS = {
+  triggerRadius: 95,
+  blastRadius: 132,
+  maxFuse: 2.8,
+  baseHp: 24,
+  baseDamage: 26,
+  replenishPeriod: 45,
+};
 
 export function emptyCargo(): Record<ResourceId, number> {
   return {

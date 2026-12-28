@@ -539,17 +539,21 @@ class SundriftApp {
     const player = state.players[state.localPlayerId];
     if (!player) return;
 
-    if (player.lastDeathLostCargo && !this.deathModalShown && !this.modalOpen) {
+    if ((player.deathModalPending || player.lastDeathLostCargo) && !this.deathModalShown && !this.modalOpen) {
       this.deathModalShown = true;
       this.closeSheet();
       this.modalOpen = true;
       this.transport.setPaused(true);
       this.input.reset();
-      this.hud.showDeathModal(player.lastDeathLostCargo, () => {
-        this.modalOpen = false;
-        this.deathModalShown = false;
-        this.transport.setPaused(false);
-      });
+      this.hud.showDeathModal(
+        player.lastDeathLostCargo,
+        player.lastDeathLostEquipment ?? [],
+        () => {
+          this.modalOpen = false;
+          this.deathModalShown = false;
+          this.transport.setPaused(false);
+        },
+      );
       return;
     }
 

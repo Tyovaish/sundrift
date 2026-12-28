@@ -19,6 +19,7 @@ import {
   tickColonies,
   tickProbes,
   upgradeColony,
+  upgradePlanetDefense,
 } from './colonies';
 import { tickCombat } from './combat';
 import {
@@ -154,6 +155,9 @@ export class GameEngine {
         if (ship) {
           ship.provoked = true;
           ship.disposition = 'hostile';
+          ship.aiState = 'chasing';
+          ship.loseInterestTimer = 0;
+          ship.disengageCooldown = 0;
           player.input.focusEnemyId = ship.id;
           emit({
             kind: 'combat',
@@ -198,6 +202,18 @@ export class GameEngine {
 
       case 'upgrade_colony': {
         upgradeColony(this.state, player, cmd.planetId, emit);
+        break;
+      }
+
+      case 'upgrade_planet_defense': {
+        upgradePlanetDefense(
+          this.state,
+          player,
+          cmd.planetId,
+          this.nextId,
+          this.rng,
+          emit,
+        );
         break;
       }
 
@@ -486,6 +502,8 @@ export class GameEngine {
 
       case 'dismiss_death': {
         player.lastDeathLostCargo = null;
+        player.lastDeathLostEquipment = [];
+        player.deathModalPending = false;
         break;
       }
 

@@ -11,6 +11,7 @@ import type {
   Rarity,
   ResourceId,
 } from '../core/types';
+import { createEnemyShip } from './enemyFactory';
 import { generateShipPart } from './lootGen';
 
 const BOUNTY_NAMES = [
@@ -332,23 +333,21 @@ function spawnBountyBossNear(
   const maxHp = 180 + tier * 115;
   const maxShield = 40 + tier * 20;
 
-  const boss: EnemyShip = {
+  const boss = createEnemyShip({
     id: nextId('enemy'),
     name: quest.bountyTargetName ?? 'Wanted Raider',
     kind: 'bounty',
+    weaponArchetype: tier >= 3 ? 'missile' : 'rail',
+    aoeShieldRadius: tier >= 3 ? 95 : undefined,
+    aoeShieldDps: tier >= 3 ? 12 : undefined,
     faction: 'bandit',
     disposition: 'hostile',
     provoked: false,
     x,
     y,
-    vx: 0,
-    vy: 0,
     angle: angle + Math.PI,
     hp: maxHp,
-    maxHp,
-    shield: maxShield,
     maxShield,
-    shieldCooldown: 0,
     speed: 175 + tier * 14,
     damage: 13 + tier * 5,
     range: 420,
@@ -359,7 +358,7 @@ function spawnBountyBossNear(
     homeY: planet.y,
     bountyQuestId: quest.id,
     stolenCargo: { alloys: rng.int(2, 4) },
-  };
+  });
 
   state.enemies.push(boss);
   quest.bountySpawned = true;
