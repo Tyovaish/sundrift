@@ -1,0 +1,703 @@
+import {
+  BIOME_PALETTES,
+  COLONY_FOCUSES,
+  FACTIONS,
+  RAW_RESOURCES,
+  RELAY_WARP_FUEL_COST,
+  RESOURCES,
+} from '../core/constants';
+import type {
+  ColonyFocus,
+  FactionId,
+  GameState,
+  OwnerFactionId,
+  Planet,
+} from '../core/types';
+import type { IGameTransport } from '../net/transport';
+import { getLocationById } from '../sim/economy';
+import { getRouteCourierPos } from '../sim/routes';
+import { hasTech } from '../sim/techTree';
+
+export interface StarMapCallbacks {
+  onClose?: () => void;
+  onDock?: (locationId: string) => void;
+  onTrackLocation?: (locationId: string | null) => void;
+  getTrackedLocationId?: () => string | null;
+}
+
+function esc(value: string | number): string {
+  return String(value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function ownerColor(owner: OwnerFactionId): string {
+  if (owner === 'solstice' || owner === 'meridian' || owner === 'vesper') {
+    return FACTIONS[owner].color;
+  }
+  if (owner === 'bandit') return '#c95b6b';
+  return '#a9b0c2';
+}
+
+function ownerName(owner: OwnerFactionId, playerFaction: FactionId): string {
+  if (owner === playerFaction && owner in FACTIONS) {
+    return `${FACTIONS[owner as FactionId].name} (You)`;
+  }
+  if (owner in FACTIONS) return FACTIONS[owner as FactionId].name;
+  if (owner === 'bandit') return 'Raider Holdout';
+  return 'Neutral Frontier';
+}
+
+function focusGlyph(focus: ColonyFocus): string {
+  switch (focus) {
+    case 'extraction':
+      return '⛏';
+    case 'industrial':
+      return '⚙';
+    case 'science':
+      return '⚛';
+    case 'culture':
+      return '✦';
+  }
+}
+
+function biomeLabel(biome: Planet['biome']): string {
+  switch (biome) {
+    case 'terracotta':
+      return 'Terracotta Dunes';
+    case 'amber_gas':
+      return 'Amber Gas Giant';
+    case 'sage_bio':
+      return 'Sage Bio-World';
+    case 'dusk_ice':
+      return 'Dusk Ice Moon';
+    case 'basalt':
+      return 'Basalt Caldera';
+  }
+}
+
+export class StarMapSheet {
+  private container: HTMLElement | null = null;
+  private canvas: HTMLCanvasElement | null = null;
+  private fogCanvas: HTMLCanvasElement | null = null;
+  private inspectorEl: HTMLElement | null = null;
+  private latestState: GameState | null = null;
+
+  private panX = 0;
+  private panY = 0;
+  private zoom = 0.042;
+  private initializedView = false;
+  private selectedId: string | null = null;
+  private lastInspectorSig = '';
+  private lastRenderMs = 0;
+
+  private dragging = false;
+  private dragStartX = 0;
+  private dragStartY = 0;
+  private dragPanStartX = 0;
+  private dragPanStartY = 0;
+  private dragMoved = 0;
+  private animFrame: number | null = null;
+
+  constructor(
+    private readonly transport: IGameTransport,
+    private readonly callbacks: StarMapCallbacks = {},
+  ) {}
+
+  render(container: HTMLElement, state: GameState): void {
+    this.latestState = state;
+    const player = state.players[state.localPlayerId];
+
+    if (!this.initializedView && player) {
+      this.panX = player.x;
+      this.panY = player.y;
+      this.zoom = 0.044;
+      this.initializedView = true;
+    }
+
+    const needsShell =
+      this.container !== container || !container.querySelector('.sd-map-root');
+
+    if (needsShell) {
+      this.container = container;
+      this.lastInspectorSig = '';
+      container.innerHTML = `
+        <div class="sd-stack sd-map-root">
+          <div class="sd-map-wrap">
+            <canvas class="sd-map-canvas" id="starmap-canvas"></canvas>
+            <div class="sd-map-controls">
+              <button type="button" class="sd-btn sm" id="map-zoom-out" aria-label="Zoom Out">−</button>
+              <button type="button" class="sd-btn sm" id="map-zoom-in" aria-label="Zoom In">+</button>
+              <button type="button" class="sd-btn sm amber" id="map-center">Center</button>
+            </div>
+          </div>
+          <div class="sd-row" style="justify-content:space-between;font-size:11px;color:#a9b0c2;">
+            <span>Drag to pan · Tap discovered worlds</span>
+            <span class="sd-mono">${state.planets.filter((p) => p.discovered).length}/${state.planets.length} Worlds</span>
+          </div>
+          <div id="starmap-inspector"></div>
+        </div>
+      `;
+
+      this.canvas = container.querySelector<HTMLCanvasElement>('#starmap-canvas');
+      this.inspectorEl = container.querySelector<HTMLElement>('#starmap-inspector');
+      this.bindCanvasEvents(container);
+    }
+
+    this.drawMap();
+
+    const now = performance.now();
+    if (now - this.lastRenderMs >= 400 || needsShell) {
+      this.lastRenderMs = now;
+      this.renderInspector();
+    }
+  }
+
+  private bindCanvasEvents(container: HTMLElement): void {
+    const canvas = this.canvas;
+    if (!canvas) return;
+
+    container.querySelector('#map-zoom-in')?.addEventListener('click', () => {
+      this.zoom = Math.min(0.18, this.zoom * 1.28);
+      this.drawMap();
+    });
+
+    container.querySelector('#map-zoom-out')?.addEventListener('click', () => {
+      this.zoom = Math.max(0.022, this.zoom / 1.28);
+      this.drawMap();
+    });
+
+    container.querySelector('#map-center')?.addEventListener('click', () => {
+      const state = this.latestState;
+      const p = state?.players[state.localPlayerId];
+      if (p) {
+        this.panX = p.x;
+        this.panY = p.y;
+        this.drawMap();
+      }
+    });
+
+    canvas.addEventListener('pointerdown', (ev) => {
+      this.dragging = true;
+      this.dragMoved = 0;
+      this.dragStartX = ev.clientX;
+      this.dragStartY = ev.clientY;
+      this.dragPanStartX = this.panX;
+      this.dragPanStartY = this.panY;
+      canvas.setPointerCapture(ev.pointerId);
+    });
+
+    canvas.addEventListener('pointermove', (ev) => {
+      if (!this.dragging) return;
+      const dx = ev.clientX - this.dragStartX;
+      const dy = ev.clientY - this.dragStartY;
+      this.dragMoved = Math.max(this.dragMoved, Math.hypot(dx, dy));
+      this.panX = this.dragPanStartX - dx / this.zoom;
+      this.panY = this.dragPanStartY - dy / this.zoom;
+      this.drawMap();
+    });
+
+    const endPointer = (ev: PointerEvent): void => {
+      if (!this.dragging) return;
+      this.dragging = false;
+      if (this.dragMoved < 10) {
+        this.handleCanvasTap(ev.clientX, ev.clientY);
+      }
+    };
+
+    canvas.addEventListener('pointerup', endPointer);
+    canvas.addEventListener('pointercancel', () => {
+      this.dragging = false;
+    });
+
+    canvas.addEventListener(
+      'wheel',
+      (ev) => {
+        ev.preventDefault();
+        const factor = ev.deltaY < 0 ? 1.15 : 1 / 1.15;
+        this.zoom = Math.max(0.022, Math.min(0.18, this.zoom * factor));
+        this.drawMap();
+      },
+      { passive: false },
+    );
+  }
+
+  private handleCanvasTap(clientX: number, clientY: number): void {
+    const canvas = this.canvas;
+    const state = this.latestState;
+    if (!canvas || !state) return;
+
+    const rect = canvas.getBoundingClientRect();
+    const sx = clientX - rect.left;
+    const sy = clientY - rect.top;
+    const wx = (sx - rect.width * 0.5) / this.zoom + this.panX;
+    const wy = (sy - rect.height * 0.5) / this.zoom + this.panY;
+
+    let bestId: string | null = null;
+    let bestScreenDist = 28;
+
+    for (const p of state.planets) {
+      if (!p.discovered) continue;
+      const screenDist = Math.hypot(p.x - wx, p.y - wy) * this.zoom;
+      if (screenDist < bestScreenDist) {
+        bestScreenDist = screenDist;
+        bestId = p.id;
+      }
+    }
+
+    for (const s of state.stations) {
+      if (!s.discovered) continue;
+      const screenDist = Math.hypot(s.x - wx, s.y - wy) * this.zoom;
+      if (screenDist < bestScreenDist) {
+        bestScreenDist = screenDist;
+        bestId = s.id;
+      }
+    }
+
+    this.selectedId = bestId;
+    this.lastInspectorSig = '';
+    this.drawMap();
+    this.renderInspector();
+  }
+
+  private drawMap(): void {
+    const canvas = this.canvas;
+    const state = this.latestState;
+    if (!canvas || !state) return;
+
+    const rect = canvas.getBoundingClientRect();
+    const w = Math.max(200, Math.round(rect.width));
+    const h = Math.max(200, Math.round(rect.height));
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+    if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+    }
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    ctx.save();
+    ctx.scale(dpr, dpr);
+
+    // Background
+    ctx.fillStyle = '#0f121b';
+    ctx.fillRect(0, 0, w, h);
+
+    const toScreenX = (wx: number): number => (wx - this.panX) * this.zoom + w * 0.5;
+    const toScreenY = (wy: number): number => (wy - this.panY) * this.zoom + h * 0.5;
+    const cx0 = toScreenX(0);
+    const cy0 = toScreenY(0);
+
+    // 4 concentric frontier rings
+    ctx.save();
+    for (let ring = 1; ring <= 4; ring++) {
+      const rPx = state.worldRadius * (ring * 0.25) * this.zoom;
+      ctx.beginPath();
+      ctx.arc(cx0, cy0, rPx, 0, Math.PI * 2);
+      ctx.strokeStyle =
+        ring === 4 ? 'rgba(212, 107, 84, 0.35)' : 'rgba(242, 231, 211, 0.12)';
+      ctx.lineWidth = 1;
+      ctx.setLineDash([5, 6]);
+      ctx.stroke();
+
+      ctx.setLineDash([]);
+      ctx.fillStyle = 'rgba(169, 176, 194, 0.45)';
+      ctx.font = '500 9px "IBM Plex Mono", monospace';
+      ctx.fillText(`R${ring}`, cx0 + 4, cy0 - rPx + 11);
+    }
+    ctx.restore();
+
+    // Trade & Manufacturing routes
+    const nowSec = performance.now() * 0.001;
+    const pulse = 0.55 + 0.45 * Math.sin(nowSec * 5.2);
+    for (const route of state.routes) {
+      if (!route.active) continue;
+      const fromLoc = getLocationById(state, route.fromPlanetId);
+      const toLoc = getLocationById(state, route.toPlanetId);
+      if (!fromLoc || !toLoc) continue;
+
+      const x1 = toScreenX(fromLoc.x);
+      const y1 = toScreenY(fromLoc.y);
+      const x2 = toScreenX(toLoc.x);
+      const y2 = toScreenY(toLoc.y);
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      if (route.disrupted) {
+        ctx.strokeStyle = `rgba(212, 107, 84, ${(0.45 + 0.45 * pulse).toFixed(2)})`;
+        ctx.lineWidth = 2.2;
+      } else {
+        ctx.strokeStyle =
+          route.kind === 'manufacturing'
+            ? 'rgba(232, 168, 99, 0.55)'
+            : 'rgba(126, 168, 142, 0.55)';
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([4, 4]);
+      }
+      ctx.stroke();
+      ctx.restore();
+
+      const cPos = getRouteCourierPos(state, route);
+      if (cPos) {
+        const cx = toScreenX(cPos.x);
+        const cy = toScreenY(cPos.y);
+        ctx.beginPath();
+        ctx.arc(cx, cy, route.disrupted ? 3.5 : 2.6, 0, Math.PI * 2);
+        ctx.fillStyle = route.disrupted ? '#ff7b61' : '#f2e7d3';
+        ctx.fill();
+      }
+    }
+
+    // Fog-of-War overlay canvas
+    if (!this.fogCanvas) {
+      this.fogCanvas = document.createElement('canvas');
+    }
+    if (this.fogCanvas.width !== w || this.fogCanvas.height !== h) {
+      this.fogCanvas.width = w;
+      this.fogCanvas.height = h;
+    }
+    const fctx = this.fogCanvas.getContext('2d');
+    if (fctx) {
+      fctx.globalCompositeOperation = 'source-over';
+      fctx.clearRect(0, 0, w, h);
+      fctx.fillStyle = 'rgba(10, 12, 20, 0.84)';
+      fctx.fillRect(0, 0, w, h);
+
+      fctx.globalCompositeOperation = 'destination-out';
+      for (const pt of state.fogRevealPoints) {
+        const sx = toScreenX(pt.x);
+        const sy = toScreenY(pt.y);
+        const r = Math.max(12, pt.radius * this.zoom);
+        const grad = fctx.createRadialGradient(sx, sy, r * 0.45, sx, sy, r);
+        grad.addColorStop(0, 'rgba(0,0,0,1)');
+        grad.addColorStop(1, 'rgba(0,0,0,0)');
+        fctx.fillStyle = grad;
+        fctx.beginPath();
+        fctx.arc(sx, sy, r, 0, Math.PI * 2);
+        fctx.fill();
+      }
+
+      // Also punch live player position softly
+      for (const pl of Object.values(state.players)) {
+        const sx = toScreenX(pl.x);
+        const sy = toScreenY(pl.y);
+        const r = Math.max(16, 440 * this.zoom);
+        const grad = fctx.createRadialGradient(sx, sy, r * 0.4, sx, sy, r);
+        grad.addColorStop(0, 'rgba(0,0,0,1)');
+        grad.addColorStop(1, 'rgba(0,0,0,0)');
+        fctx.fillStyle = grad;
+        fctx.beginPath();
+        fctx.arc(sx, sy, r, 0, Math.PI * 2);
+        fctx.fill();
+      }
+      ctx.drawImage(this.fogCanvas, 0, 0, w, h);
+    }
+
+    // Discovered Stations
+    for (const s of state.stations) {
+      if (!s.discovered) continue;
+      const sx = toScreenX(s.x);
+      const sy = toScreenY(s.y);
+      const isSelected = this.selectedId === s.id;
+
+      ctx.save();
+      if (s.hasRelay) {
+        ctx.beginPath();
+        ctx.arc(sx, sy, 10, 0, Math.PI * 2);
+        ctx.strokeStyle = 'rgba(136, 183, 196, 0.75)';
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+      }
+
+      ctx.translate(sx, sy);
+      ctx.rotate(Math.PI / 4);
+      ctx.fillStyle = s.isBlackMarket ? '#d46b54' : '#e8a863';
+      ctx.fillRect(-4.5, -4.5, 9, 9);
+      ctx.restore();
+
+      if (isSelected) {
+        ctx.beginPath();
+        ctx.arc(sx, sy, 13, 0, Math.PI * 2);
+        ctx.strokeStyle = '#f2e7d3';
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+      }
+
+      ctx.fillStyle = 'rgba(242, 231, 211, 0.86)';
+      ctx.font = '500 10px "Space Grotesk", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(s.name, sx, sy + 18);
+    }
+
+    // Discovered Planets
+    for (const p of state.planets) {
+      if (!p.discovered) continue;
+      const sx = toScreenX(p.x);
+      const sy = toScreenY(p.y);
+      const r = Math.max(5.5, Math.min(11, p.radius * this.zoom * 1.15));
+      const color = ownerColor(p.owner);
+      const isSelected = this.selectedId === p.id;
+
+      if (p.hasRelay) {
+        ctx.beginPath();
+        ctx.arc(sx, sy, r + 4.5, 0, Math.PI * 2);
+        ctx.strokeStyle = 'rgba(136, 183, 196, 0.8)';
+        ctx.lineWidth = 1.3;
+        ctx.stroke();
+      }
+
+      ctx.beginPath();
+      ctx.arc(sx, sy, r, 0, Math.PI * 2);
+      ctx.fillStyle = color;
+      ctx.fill();
+      ctx.strokeStyle = '#141722';
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+
+      if (p.probed) {
+        ctx.fillStyle = '#141722';
+        ctx.font = '700 8px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(focusGlyph(p.focus), sx, sy + 0.5);
+        ctx.textBaseline = 'alphabetic';
+      }
+
+      if (isSelected) {
+        ctx.beginPath();
+        ctx.arc(sx, sy, r + 7, 0, Math.PI * 2);
+        ctx.strokeStyle = '#f2e7d3';
+        ctx.lineWidth = 1.8;
+        ctx.stroke();
+      }
+
+      ctx.fillStyle = 'rgba(242, 231, 211, 0.9)';
+      ctx.font = '500 10px "Space Grotesk", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(p.name, sx, sy + r + 12);
+    }
+
+    // Quest / Bounty Beacons
+    for (const q of state.quests) {
+      if (!q.accepted || q.completed) continue;
+      let bx: number | undefined;
+      let by: number | undefined;
+      if (q.kind === 'bounty') {
+        const enemy = state.enemies.find((e) => e.bountyQuestId === q.id);
+        if (enemy) {
+          bx = enemy.x;
+          by = enemy.y;
+        }
+      }
+      if (bx === undefined || by === undefined) {
+        const targetLoc = getLocationById(state, q.targetPlanetId);
+        if (targetLoc) {
+          bx = targetLoc.x;
+          by = targetLoc.y;
+        }
+      }
+      if (bx === undefined || by === undefined) continue;
+      const sx = toScreenX(bx);
+      const sy = toScreenY(by);
+      ctx.beginPath();
+      ctx.arc(sx, sy, 13 + pulse * 3, 0, Math.PI * 2);
+      ctx.strokeStyle = q.kind === 'bounty' ? 'rgba(212, 107, 84, 0.85)' : 'rgba(232, 168, 99, 0.8)';
+      ctx.lineWidth = 1.4;
+      ctx.setLineDash([3, 3]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    // Players
+    for (const pl of Object.values(state.players)) {
+      const sx = toScreenX(pl.x);
+      const sy = toScreenY(pl.y);
+      const isLocal = pl.id === state.localPlayerId;
+
+      ctx.save();
+      ctx.translate(sx, sy);
+      ctx.rotate(pl.angle);
+      ctx.beginPath();
+      ctx.moveTo(8, 0);
+      ctx.lineTo(-6, 5);
+      ctx.lineTo(-3, 0);
+      ctx.lineTo(-6, -5);
+      ctx.closePath();
+      ctx.fillStyle = isLocal ? '#f2e7d3' : FACTIONS[pl.faction].color;
+      ctx.fill();
+      ctx.strokeStyle = '#141722';
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+      ctx.restore();
+
+      if (!isLocal) {
+        ctx.fillStyle = FACTIONS[pl.faction].color;
+        ctx.font = '600 9px "IBM Plex Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText(pl.callsign, sx, sy - 10);
+      }
+    }
+
+    ctx.restore();
+  }
+
+  private renderInspector(): void {
+    const el = this.inspectorEl;
+    const state = this.latestState;
+    if (!el || !state) return;
+
+    const player = state.players[state.localPlayerId];
+    if (!player) return;
+
+    if (!this.selectedId) {
+      if (this.lastInspectorSig !== 'empty') {
+        this.lastInspectorSig = 'empty';
+        el.innerHTML = `
+          <div class="sd-card">
+            <div class="sd-sub">Select any discovered planet or station on the star map to inspect resources, dock, or engage a Subspace Relay Warp.</div>
+          </div>
+        `;
+      }
+      return;
+    }
+
+    const loc = getLocationById(state, this.selectedId);
+    if (!loc || !loc.discovered) {
+      this.selectedId = null;
+      this.lastInspectorSig = '';
+      this.renderInspector();
+      return;
+    }
+
+    const isPlanet = 'biome' in loc;
+    const dist = Math.hypot(player.x - loc.x, player.y - loc.y);
+    const inOrbit = dist <= loc.orbitRadius;
+    const relayTech = hasTech(state, 'rel_network');
+    const canWarp = loc.hasRelay && relayTech && player.fuel >= RELAY_WARP_FUEL_COST && !inOrbit;
+    const isPinned = this.callbacks.getTrackedLocationId?.() === loc.id;
+
+    const sig = isPlanet
+      ? `p:${loc.id}:${loc.probed}:${loc.owner}:${loc.focus}:${loc.hasRelay}:${inOrbit}:${Math.floor(player.fuel)}:${relayTech}:${isPinned}`
+      : `s:${loc.id}:${loc.hasRelay}:${inOrbit}:${Math.floor(player.fuel)}:${relayTech}:${isPinned}`;
+
+    if (sig === this.lastInspectorSig) return;
+    this.lastInspectorSig = sig;
+
+    let bodyHtml = '';
+    if (isPlanet) {
+      const palette = BIOME_PALETTES[loc.biome];
+      const richnessHtml = loc.probed
+        ? `<div class="sd-grid-2" style="margin-top:8px;">
+            ${RAW_RESOURCES.map((r) => {
+              const pct = Math.round((loc.richness[r] ?? 0) * 100);
+              const meta = RESOURCES[r];
+              return `
+                <div>
+                  <div class="sd-between" style="font-size:11px;">
+                    <span style="color:${esc(meta.color)};">${esc(meta.name)}</span>
+                    <span class="sd-mono">${pct}%</span>
+                  </div>
+                  <div class="sd-bar-track" style="margin-top:3px;">
+                    <div class="sd-bar-fill" style="width:${pct}%;background:${esc(meta.color)};"></div>
+                  </div>
+                </div>
+              `;
+            }).join('')}
+          </div>`
+        : `<div class="sd-sub" style="margin-top:6px;">Surface unprobed — fly into orbit and launch a survey probe to reveal resource deposits.</div>`;
+
+      bodyHtml = `
+        <div class="sd-between">
+          <div>
+            <div class="sd-title">${esc(loc.name)}</div>
+            <div class="sd-sub" style="color:${esc(palette.accent)};">${esc(biomeLabel(loc.biome))} · Ring ${loc.ring}</div>
+          </div>
+          <span class="sd-badge" style="color:${esc(ownerColor(loc.owner))};border-color:${esc(ownerColor(loc.owner))};">
+            ${esc(ownerName(loc.owner, player.faction))}
+          </span>
+        </div>
+        <div class="sd-row" style="margin-top:6px;">
+          <span class="sd-badge">${esc(focusGlyph(loc.focus))} ${esc(COLONY_FOCUSES[loc.focus].short)}</span>
+          <span class="sd-badge ${loc.hasRelay ? 'ice' : ''}">${loc.hasRelay ? 'Relay Active' : 'No Relay'}</span>
+          <span class="sd-badge">Dist ${Math.round(dist)}</span>
+        </div>
+        ${richnessHtml}
+      `;
+    } else {
+      bodyHtml = `
+        <div class="sd-between">
+          <div>
+            <div class="sd-title">${esc(loc.name)}</div>
+            <div class="sd-sub">${loc.isBlackMarket ? 'Black Market Contraband Hub' : 'Frontier Trade Station'} · Ring ${loc.ring}</div>
+          </div>
+          <span class="sd-badge ${loc.isBlackMarket ? 'terra' : 'amber'}">${loc.isBlackMarket ? 'Black Market' : 'Trade Hub'}</span>
+        </div>
+        <div class="sd-row" style="margin-top:6px;">
+          <span class="sd-badge ${loc.hasRelay ? 'ice' : ''}">${loc.hasRelay ? 'Relay Active' : 'No Relay'}</span>
+          <span class="sd-badge">Dist ${Math.round(dist)}</span>
+        </div>
+      `;
+    }
+
+    el.innerHTML = `
+      <div class="sd-card">
+        ${bodyHtml}
+        <div class="sd-row" style="margin-top:10px;">
+          ${
+            loc.hasRelay && relayTech
+              ? `<button type="button" class="sd-btn primary sm" id="map-btn-warp" ${canWarp ? '' : 'disabled'}>
+                  Relay Warp (${RELAY_WARP_FUEL_COST} Fuel)
+                </button>`
+              : ''
+          }
+          ${
+            inOrbit
+              ? `<button type="button" class="sd-btn sage sm" id="map-btn-dock">Dock</button>`
+              : ''
+          }
+          <button type="button" class="sd-btn sm" id="map-btn-track">
+            ${isPinned ? 'Clear Waypoint' : 'Track Waypoint'}
+          </button>
+        </div>
+      </div>
+    `;
+
+    el.querySelector('#map-btn-warp')?.addEventListener('click', () => {
+      this.transport.sendCommand({
+        type: 'relay_warp',
+        playerId: state.localPlayerId,
+        targetLocationId: loc.id,
+      });
+      this.callbacks.onClose?.();
+    });
+
+    el.querySelector('#map-btn-dock')?.addEventListener('click', () => {
+      this.callbacks.onDock?.(loc.id);
+    });
+
+    el.querySelector('#map-btn-track')?.addEventListener('click', () => {
+      const next = isPinned ? null : loc.id;
+      this.callbacks.onTrackLocation?.(next);
+      this.lastInspectorSig = '';
+      this.renderInspector();
+    });
+  }
+
+  destroy(): void {
+    if (this.animFrame !== null) {
+      cancelAnimationFrame(this.animFrame);
+      this.animFrame = null;
+    }
+    this.container = null;
+    this.canvas = null;
+    this.inspectorEl = null;
+    this.lastRenderMs = 0;
+  }
+}

@@ -1,0 +1,476 @@
+import { SeededRng } from '../core/rng';
+import type {
+  FactionId,
+  GameCommand,
+  GameEvent,
+  GameState,
+  PartSlotType,
+  PlayerId,
+  PlayerShip,
+} from '../core/types';
+import {
+  assimilatePlanet,
+  checkVictory,
+  collectColonyStockpile,
+  colonizePlanet,
+  launchProbe,
+  setColonyFocus,
+  stripMinePlanet,
+  tickColonies,
+  tickProbes,
+  upgradeColony,
+} from './colonies';
+import { tickCombat } from './combat';
+import {
+  executeTrade,
+  getLocationById,
+  sellAllCargo,
+  tickOrbitalExtraction,
+} from './economy';
+import { createPlayerShip, revealFogAt } from './galaxyGen';
+import { computeShipStats } from './lootGen';
+import {
+  acceptQuest,
+  refreshAvailableQuests,
+  tickQuests,
+  trackQuest,
+  tryCompleteDeliveryAt,
+} from './quests';
+import {
+  createRoute,
+  deleteRoute,
+  escortClearRaid,
+  tickRoutes,
+} from './routes';
+import {
+  buildRelayBeacon,
+  relayWarp,
+  unlockTech,
+} from './techTree';
+
+export class GameEngine {
+  private state: GameState;
+  private rng: SeededRng;
+
+  constructor(initialState: GameState) {
+    this.state = initialState;
+    this.rng = new SeededRng((initialState.seed + initialState.tick * 7919) >>> 0);
+  }
+
+  getState(): GameState {
+    return this.state;
+  }
+
+  setPaused(paused: boolean): void {
+    this.state.paused = paused;
+  }
+
+  private nextId = (prefix: string): string => {
+    return `${prefix}_${this.state.nextEntitySeq++}`;
+  };
+
+  private makeEmitter(events: GameEvent[]) {
+    return (ev: Omit<GameEvent, 'id' | 'time'>): void => {
+      events.push({
+        id: this.nextId('ev'),
+        time: this.state.elapsed,
+        ...ev,
+      });
+    };
+  }
+
+  addRemotePlayer(
+    playerId: PlayerId,
+    callsign: string,
+    faction: FactionId,
+  ): PlayerShip {
+    const existing = this.state.players[playerId];
+    if (existing) return existing;
+
+    const home =
+      this.state.planets.find((p) => p.owner === faction) ??
+      this.state.stations[0] ??
+      this.state.planets[0];
+
+    const angle = this.rng.range(0, Math.PI * 2);
+    const spawnX = home
+      ? home.x + Math.cos(angle) * (home.orbitRadius + 24)
+      : 520;
+    const spawnY = home
+      ? home.y + Math.sin(angle) * (home.orbitRadius + 24)
+      : 0;
+
+    const ship = createPlayerShip(
+      playerId,
+      callsign,
+      faction,
+      spawnX,
+      spawnY,
+      this.state.unlockedTechs,
+    );
+
+    // Ensure loadout slot lengths match already-unlocked techs
+    const stats = computeShipStats(ship, this.state.unlockedTechs);
+    while (ship.loadout.weapon.length < stats.weaponSlots) {
+      ship.loadout.weapon.push(null);
+    }
+    while (ship.weaponCooldowns.length < stats.weaponSlots) {
+      ship.weaponCooldowns.push(0);
+    }
+    while (ship.loadout.storage.length < stats.storageSlots) {
+      ship.loadout.storage.push(null);
+    }
+    while (ship.loadout.utility.length < stats.utilitySlots) {
+      ship.loadout.utility.push(null);
+    }
+
+    this.state.players[playerId] = ship;
+    revealFogAt(this.state, ship.x, ship.y, stats.scanRadius);
+    return ship;
+  }
+
+  dispatch(cmd: GameCommand): GameEvent[] {
+    const events: GameEvent[] = [];
+    const emit = this.makeEmitter(events);
+    const player = this.state.players[cmd.playerId];
+    if (!player) return events;
+
+    switch (cmd.type) {
+      case 'set_input': {
+        player.input = {
+          moveX: Number.isFinite(cmd.input.moveX) ? cmd.input.moveX : 0,
+          moveY: Number.isFinite(cmd.input.moveY) ? cmd.input.moveY : 0,
+          boost: Boolean(cmd.input.boost),
+          focusEnemyId: cmd.input.focusEnemyId ?? null,
+        };
+        break;
+      }
+
+      case 'launch_probe': {
+        launchProbe(this.state, player, cmd.planetId, this.nextId, emit);
+        break;
+      }
+
+      case 'colonize_planet': {
+        colonizePlanet(this.state, player, cmd.planetId, cmd.focus, emit);
+        break;
+      }
+
+      case 'set_colony_focus': {
+        setColonyFocus(this.state, player, cmd.planetId, cmd.focus, emit);
+        break;
+      }
+
+      case 'upgrade_colony': {
+        upgradeColony(this.state, player, cmd.planetId, emit);
+        break;
+      }
+
+      case 'strip_mine': {
+        stripMinePlanet(this.state, player, cmd.planetId, emit);
+        break;
+      }
+
+      case 'assimilate_planet': {
+        assimilatePlanet(this.state, player, cmd.planetId, emit);
+        break;
+      }
+
+      case 'collect_stockpile': {
+        collectColonyStockpile(this.state, player, cmd.planetId, emit);
+        break;
+      }
+
+      case 'trade_resource': {
+        const ok = executeTrade(
+          this.state,
+          player,
+          cmd.locationId,
+          cmd.resourceId,
+          cmd.amount,
+          cmd.action,
+          emit,
+        );
+        if (ok) {
+          tryCompleteDeliveryAt(
+            this.state,
+            player,
+            cmd.locationId,
+            this.rng,
+            this.nextId,
+            emit,
+          );
+        }
+        break;
+      }
+
+      case 'sell_all_cargo': {
+        sellAllCargo(this.state, player, cmd.locationId, emit);
+        break;
+      }
+
+      case 'repair_ship': {
+        if (!player.alive) break;
+        const loc = getLocationById(this.state, cmd.locationId);
+        if (!loc) break;
+        if (Math.hypot(player.x - loc.x, player.y - loc.y) > loc.orbitRadius + 55) {
+          break;
+        }
+        if (
+          'biome' in loc &&
+          loc.owner !== 'neutral' &&
+          loc.owner !== player.faction &&
+          loc.defenseHp > 0
+        ) {
+          break;
+        }
+        const stats = computeShipStats(player, this.state.unlockedTechs);
+        const missingHp = Math.max(0, stats.maxHp - player.hp);
+        const cost = Math.ceil(missingHp * 0.6);
+        if (missingHp <= 0.5 && player.shield >= stats.maxShield - 0.5) break;
+
+        if (player.credits >= cost) {
+          player.credits -= cost;
+          player.hp = stats.maxHp;
+          player.shield = stats.maxShield;
+          emit({
+            kind: 'info',
+            text: `Hull repaired to 100% at ${loc.name} (-${cost} CR).`,
+            sfx: 'trade',
+            worldX: loc.x,
+            worldY: loc.y,
+          });
+        } else if (player.credits > 0) {
+          const affordableHp = player.credits / 0.6;
+          player.hp = Math.min(stats.maxHp, player.hp + affordableHp);
+          const spent = player.credits;
+          player.credits = 0;
+          emit({
+            kind: 'info',
+            text: `Partial hull repair at ${loc.name} (-${spent} CR).`,
+            sfx: 'trade',
+            worldX: loc.x,
+            worldY: loc.y,
+          });
+        }
+        break;
+      }
+
+      case 'equip_part': {
+        const invIdx = player.inventory.findIndex((p) => p.id === cmd.partId);
+        if (invIdx === -1) break;
+        const part = player.inventory[invIdx];
+        const stats = computeShipStats(player, this.state.unlockedTechs);
+
+        const maxSlots =
+          part.slot === 'weapon'
+            ? stats.weaponSlots
+            : part.slot === 'storage'
+              ? stats.storageSlots
+              : part.slot === 'utility'
+                ? stats.utilitySlots
+                : 1;
+
+        const arr = player.loadout[part.slot];
+        while (arr.length < maxSlots) arr.push(null);
+
+        let targetIdx = 0;
+        if (
+          cmd.slotIndex !== undefined &&
+          cmd.slotIndex >= 0 &&
+          cmd.slotIndex < maxSlots
+        ) {
+          targetIdx = cmd.slotIndex;
+        } else {
+          const emptyIdx = arr.findIndex((x, idx) => idx < maxSlots && x === null);
+          targetIdx = emptyIdx !== -1 ? emptyIdx : 0;
+        }
+
+        const prev = arr[targetIdx];
+        player.inventory.splice(invIdx, 1);
+        if (prev) {
+          player.inventory.push(prev);
+        }
+        arr[targetIdx] = part;
+
+        const updatedStats = computeShipStats(player, this.state.unlockedTechs);
+        player.hp = Math.min(updatedStats.maxHp, player.hp);
+        player.shield = Math.min(updatedStats.maxShield, player.shield);
+        player.fuel = Math.min(updatedStats.fuelMax, player.fuel);
+
+        emit({
+          kind: 'loot',
+          text: `Equipped ${part.name}.`,
+          sfx: 'loot',
+        });
+        break;
+      }
+
+      case 'unequip_part': {
+        const slot: PartSlotType = cmd.slot;
+        const arr = player.loadout[slot];
+        if (cmd.slotIndex < 0 || cmd.slotIndex >= arr.length) break;
+        const prev = arr[cmd.slotIndex];
+        if (!prev) break;
+
+        arr[cmd.slotIndex] = null;
+        player.inventory.push(prev);
+
+        const updatedStats = computeShipStats(player, this.state.unlockedTechs);
+        player.hp = Math.min(updatedStats.maxHp, player.hp);
+        player.shield = Math.min(updatedStats.maxShield, player.shield);
+        player.fuel = Math.min(updatedStats.fuelMax, player.fuel);
+
+        emit({
+          kind: 'info',
+          text: `Unequipped ${prev.name}.`,
+        });
+        break;
+      }
+
+      case 'scrap_part': {
+        const idx = player.inventory.findIndex((p) => p.id === cmd.partId);
+        if (idx === -1) break;
+        const [part] = player.inventory.splice(idx, 1);
+        const scrapValue = Math.max(10, Math.round(part.value * 0.45));
+        player.credits += scrapValue;
+        player.stats.creditsEarned += scrapValue;
+        emit({
+          kind: 'info',
+          text: `Scrapped ${part.name} for +${scrapValue} CR.`,
+          sfx: 'trade',
+        });
+        break;
+      }
+
+      case 'buy_shop_part': {
+        const loc = getLocationById(this.state, cmd.locationId);
+        if (!loc) break;
+        if (Math.hypot(player.x - loc.x, player.y - loc.y) > loc.orbitRadius + 55) {
+          break;
+        }
+        if (
+          'biome' in loc &&
+          loc.owner !== 'neutral' &&
+          loc.owner !== player.faction &&
+          loc.defenseHp > 0
+        ) {
+          break;
+        }
+        const idx = loc.shopParts.findIndex((p) => p.id === cmd.partId);
+        if (idx === -1) break;
+        const part = loc.shopParts[idx];
+        if (player.credits < part.value) break;
+
+        player.credits -= part.value;
+        loc.shopParts.splice(idx, 1);
+        player.inventory.push(part);
+        emit({
+          kind: 'loot',
+          text: `Purchased ${part.name} at ${loc.name} (-${part.value} CR).`,
+          sfx: 'trade',
+          worldX: loc.x,
+          worldY: loc.y,
+        });
+        break;
+      }
+
+      case 'create_route': {
+        createRoute(
+          this.state,
+          player,
+          cmd.kind,
+          cmd.fromPlanetId,
+          cmd.toPlanetId,
+          cmd.resourceId,
+          this.nextId,
+          emit,
+        );
+        break;
+      }
+
+      case 'delete_route': {
+        deleteRoute(this.state, cmd.routeId, emit);
+        break;
+      }
+
+      case 'escort_clear_raid': {
+        escortClearRaid(this.state, player, cmd.routeId, emit);
+        break;
+      }
+
+      case 'unlock_tech': {
+        unlockTech(this.state, player, cmd.techId, emit);
+        break;
+      }
+
+      case 'build_relay': {
+        buildRelayBeacon(this.state, player, cmd.planetId, emit);
+        break;
+      }
+
+      case 'relay_warp': {
+        relayWarp(this.state, player, cmd.targetLocationId, emit);
+        break;
+      }
+
+      case 'accept_quest': {
+        acceptQuest(this.state, cmd.questId, emit);
+        break;
+      }
+
+      case 'track_quest': {
+        trackQuest(this.state, cmd.questId);
+        break;
+      }
+
+      case 'refresh_quests': {
+        refreshAvailableQuests(this.state, this.rng, this.nextId);
+        emit({
+          kind: 'quest',
+          text: 'Contract board refreshed.',
+        });
+        break;
+      }
+
+      case 'dismiss_death': {
+        player.lastDeathLostCargo = null;
+        break;
+      }
+
+      case 'dismiss_victory': {
+        this.state.victoryDismissed = true;
+        break;
+      }
+    }
+
+    return events;
+  }
+
+  step(rawDt: number): GameEvent[] {
+    if (this.state.paused) return [];
+
+    const dt = Math.min(0.05, Math.max(0, rawDt));
+    if (dt <= 0) return [];
+
+    const events: GameEvent[] = [];
+    const emit = this.makeEmitter(events);
+
+    this.state.tick += 1;
+    this.state.elapsed += dt;
+
+    tickCombat(this.state, dt, this.rng, this.nextId, emit);
+
+    for (const player of Object.values(this.state.players)) {
+      tickOrbitalExtraction(this.state, player, dt, emit);
+    }
+
+    tickProbes(this.state, dt, this.nextId, this.rng, emit);
+    tickColonies(this.state, dt, this.nextId, this.rng, emit);
+    tickRoutes(this.state, dt, this.nextId, this.rng, emit);
+    tickQuests(this.state, this.rng, this.nextId, emit);
+    checkVictory(this.state, emit);
+
+    return events;
+  }
+}

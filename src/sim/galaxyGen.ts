@@ -1,0 +1,600 @@
+import {
+  emptyCargo,
+  FACTIONS,
+  STATE_VERSION,
+  WORLD_RADIUS,
+} from '../core/constants';
+import { SeededRng } from '../core/rng';
+import type {
+  BiomeType,
+  ColonyFocus,
+  EnemyShip,
+  FactionId,
+  GameState,
+  OwnerFactionId,
+  Planet,
+  PlayerId,
+  PlayerShip,
+  ShipPart,
+  Station,
+} from '../core/types';
+import {
+  computeShipStats,
+  createStarterLoadout,
+  generateShipPart,
+} from './lootGen';
+import { generateInitialQuests } from './quests';
+
+const PLANET_NAMES = [
+  'Solace Prime',
+  'Ochre Reach',
+  'Vellamo',
+  'Cinder Bay',
+  'Kestrel Drift',
+  'Marigold V',
+  'Thistle',
+  'Saffron Gate',
+  'Aurelia',
+  'Basalt Nine',
+  'Veridian',
+  'Halcyon',
+  'Dusthaven',
+  'Myrrh',
+  'Eos Crossing',
+  'Tamarind',
+  'Obsidian Well',
+  'Farlight',
+  'Caldera',
+  'Nacre',
+];
+
+const BIOMES: BiomeType[] = [
+  'terracotta',
+  'amber_gas',
+  'sage_bio',
+  'dusk_ice',
+  'basalt',
+];
+
+const RING_SPECS: {
+  ring: number;
+  count: number;
+  minR: number;
+  maxR: number;
+}[] = [
+  { ring: 1, count: 4, minR: 480, maxR: 760 },
+  { ring: 2, count: 5, minR: 1250, maxR: 1650 },
+  { ring: 3, count: 5, minR: 2150, maxR: 2600 },
+  { ring: 4, count: 4, minR: 3050, maxR: 3500 },
+];
+
+function makeRichness(
+  rng: SeededRng,
+  biome: BiomeType,
+  isHomeworld: boolean,
+): Record<'silica' | 'helium' | 'aether' | 'biospice', number> {
+  const base = () => Number(rng.range(0.2, 0.55).toFixed(2));
+  const r = {
+    silica: base(),
+    helium: base(),
+    aether: base(),
+    biospice: base(),
+  };
+
+  if (biome === 'terracotta') r.silica = Number(rng.range(0.7, 0.96).toFixed(2));
+  if (biome === 'amber_gas') r.helium = Number(rng.range(0.72, 0.98).toFixed(2));
+  if (biome === 'sage_bio') r.biospice = Number(rng.range(0.7, 0.96).toFixed(2));
+  if (biome === 'dusk_ice') {
+    r.aether = Number(rng.range(0.68, 0.95).toFixed(2));
+    r.helium = Number(rng.range(0.5, 0.8).toFixed(2));
+  }
+  if (biome === 'basalt') {
+    r.silica = Number(rng.range(0.62, 0.88).toFixed(2));
+    r.aether = Number(rng.range(0.55, 0.85).toFixed(2));
+  }
+
+  if (isHomeworld) {
+    r.silica = Math.max(r.silica, 0.78);
+    r.helium = Math.max(r.helium, 0.65);
+  }
+  return r;
+}
+
+function defaultFocusForBiome(biome: BiomeType, rng: SeededRng): ColonyFocus {
+  if (biome === 'terracotta' || biome === 'basalt') {
+    return rng.next() < 0.65 ? 'extraction' : 'industrial';
+  }
+  if (biome === 'amber_gas') {
+    return rng.next() < 0.6 ? 'industrial' : 'extraction';
+  }
+  if (biome === 'dusk_ice') {
+    return 'science';
+  }
+  return rng.next() < 0.7 ? 'culture' : 'science';
+}
+
+function generateShopParts(
+  rng: SeededRng,
+  nextId: (p: string) => string,
+  tier: number,
+  rarityBonus: number,
+): ShipPart[] {
+  const count = rng.int(3, 4);
+  const parts: ShipPart[] = [];
+  for (let i = 0; i < count; i++) {
+    parts.push(generateShipPart(rng, nextId('part'), tier, rarityBonus));
+  }
+  return parts;
+}
+
+function findNonOverlappingPoint(
+  rng: SeededRng,
+  minR: number,
+  maxR: number,
+  baseAngle: number,
+  jitterAngle: number,
+  existing: { x: number; y: number }[],
+  minSpacing: number,
+): { x: number; y: number } {
+  for (let attempt = 0; attempt < 60; attempt++) {
+    const a = baseAngle + rng.range(-jitterAngle, jitterAngle);
+    const r = rng.range(minR, maxR);
+    const x = Math.round(Math.cos(a) * r);
+    const y = Math.round(Math.sin(a) * r);
+    let ok = true;
+    for (const p of existing) {
+      if (Math.hypot(x - p.x, y - p.y) < minSpacing) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok) return { x, y };
+  }
+  // Fallback sweep
+  for (let step = 0; step < 36; step++) {
+    const a = baseAngle + (step * Math.PI * 2) / 36;
+    const r = (minR + maxR) * 0.5;
+    const x = Math.round(Math.cos(a) * r);
+    const y = Math.round(Math.sin(a) * r);
+    if (existing.every((p) => Math.hypot(x - p.x, y - p.y) >= minSpacing * 0.75)) {
+      return { x, y };
+    }
+  }
+  return {
+    x: Math.round(Math.cos(baseAngle) * ((minR + maxR) * 0.5)),
+    y: Math.round(Math.sin(baseAngle) * ((minR + maxR) * 0.5)),
+  };
+}
+
+export function revealFogAt(
+  state: GameState,
+  x: number,
+  y: number,
+  radius: number,
+): void {
+  // Check if already covered by an existing discovery pulse of >= radius
+  for (const pt of state.fogRevealPoints) {
+    const dist = Math.hypot(pt.x - x, pt.y - y);
+    if (dist + radius * 0.35 <= pt.radius) {
+      // Still ensure discoveries within radius are marked
+      for (const p of state.planets) {
+        if (!p.discovered && Math.hypot(p.x - x, p.y - y) <= radius) {
+          p.discovered = true;
+        }
+      }
+      for (const s of state.stations) {
+        if (!s.discovered && Math.hypot(s.x - x, s.y - y) <= radius) {
+          s.discovered = true;
+        }
+      }
+      return;
+    }
+  }
+
+  // Merge/expand nearby point if very close to avoid unbounded array growth
+  const mergeTarget = state.fogRevealPoints.find(
+    (pt) => Math.hypot(pt.x - x, pt.y - y) < radius * 0.28,
+  );
+  if (mergeTarget) {
+    mergeTarget.x = Math.round((mergeTarget.x + x) * 0.5);
+    mergeTarget.y = Math.round((mergeTarget.y + y) * 0.5);
+    mergeTarget.radius = Math.max(mergeTarget.radius, radius);
+  } else {
+    state.fogRevealPoints.push({
+      x: Math.round(x),
+      y: Math.round(y),
+      radius: Math.round(radius),
+    });
+    if (state.fogRevealPoints.length > 260) {
+      state.fogRevealPoints.shift();
+    }
+  }
+
+  for (const p of state.planets) {
+    if (!p.discovered && Math.hypot(p.x - x, p.y - y) <= radius) {
+      p.discovered = true;
+    }
+  }
+  for (const s of state.stations) {
+    if (!s.discovered && Math.hypot(s.x - x, s.y - y) <= radius) {
+      s.discovered = true;
+    }
+  }
+}
+
+export function createPlayerShip(
+  id: PlayerId,
+  callsign: string,
+  faction: FactionId,
+  x: number,
+  y: number,
+  unlockedTechs: string[],
+): PlayerShip {
+  const loadout = createStarterLoadout(faction);
+  const ship: PlayerShip = {
+    id,
+    callsign,
+    faction,
+    x,
+    y,
+    vx: 0,
+    vy: 0,
+    angle: 0,
+    hp: 120,
+    shield: 30,
+    shieldCooldown: 0,
+    fuel: 100,
+    credits: 240,
+    researchPoints: 15,
+    cargo: emptyCargo(),
+    loadout,
+    inventory: [],
+    input: {
+      moveX: 0,
+      moveY: 0,
+      boost: false,
+      focusEnemyId: null,
+    },
+    weaponCooldowns: [0],
+    extractingPlanetId: null,
+    extractAccumulator: 0,
+    alive: true,
+    respawnTimer: 0,
+    lastDeathLostCargo: null,
+    stats: {
+      enemiesDestroyed: 0,
+      bountiesClaimed: 0,
+      planetsColonized: 1,
+      creditsEarned: 0,
+      deaths: 0,
+    },
+  };
+
+  const computed = computeShipStats(ship, unlockedTechs);
+  ship.hp = computed.maxHp;
+  ship.shield = computed.maxShield;
+  ship.fuel = computed.fuelMax;
+  return ship;
+}
+
+export function createInitialGameState(
+  faction: FactionId,
+  seed?: number,
+  callsign = 'Drifter-1',
+): GameState {
+  const resolvedSeed =
+    seed ?? Math.floor((Date.now() ^ (Math.random() * 0xffffffff)) >>> 0);
+  const rng = new SeededRng(resolvedSeed);
+
+  let entitySeq = 1;
+  const nextId = (prefix: string): string => `${prefix}_${entitySeq++}`;
+
+  const rivals = (['solstice', 'meridian', 'vesper'] as FactionId[]).filter(
+    (f) => f !== faction,
+  );
+
+  const planets: Planet[] = [];
+  const occupied: { x: number; y: number }[] = [];
+  let nameIdx = 0;
+
+  for (const spec of RING_SPECS) {
+    const angleOffset = rng.range(0, Math.PI * 2);
+    const step = (Math.PI * 2) / spec.count;
+
+    for (let i = 0; i < spec.count; i++) {
+      const isHomeworld = spec.ring === 1 && i === 0;
+      const baseAngle = angleOffset + i * step;
+      const pos = findNonOverlappingPoint(
+        rng,
+        spec.minR,
+        spec.maxR,
+        baseAngle,
+        step * 0.28,
+        occupied,
+        360,
+      );
+      occupied.push(pos);
+
+      const biome = rng.pick(BIOMES);
+      const radius = isHomeworld ? 48 : rng.int(36, 52);
+      const orbitRadius = radius + 74;
+
+      let owner: OwnerFactionId = 'neutral';
+      let defenseHp = 0;
+      let maxDefenseHp = 0;
+      let discovered = false;
+      let probed = false;
+      let hasRelay = false;
+      let focus = defaultFocusForBiome(biome, rng);
+
+      if (isHomeworld) {
+        owner = faction;
+        defenseHp = 120;
+        maxDefenseHp = 120;
+        discovered = true;
+        probed = true;
+        hasRelay = true;
+        focus = 'extraction';
+      } else if (spec.ring === 1) {
+        owner = 'neutral';
+        discovered = i === 1; // one nearby Ring 1 neighbor starts discovered
+      } else {
+        // Mix of neutral & 2 rival factions across Rings 2-4
+        const rivalRoll = rng.next();
+        if (rivalRoll < 0.56) {
+          owner = rivals[(spec.ring + i) % rivals.length];
+          const baseDef =
+            spec.ring === 2
+              ? rng.int(120, 190)
+              : spec.ring === 3
+                ? rng.int(220, 310)
+                : rng.int(330, 420);
+          defenseHp = baseDef;
+          maxDefenseHp = baseDef;
+        } else {
+          owner = 'neutral';
+        }
+      }
+
+      const name = PLANET_NAMES[nameIdx % PLANET_NAMES.length];
+      nameIdx++;
+
+      planets.push({
+        id: nextId('planet'),
+        name: isHomeworld ? `${FACTIONS[faction].name.split(' ')[0]} Haven` : name,
+        ring: spec.ring,
+        biome,
+        x: pos.x,
+        y: pos.y,
+        radius,
+        orbitRadius,
+        discovered,
+        probed,
+        owner,
+        focus,
+        colonyTier: 1,
+        defenseHp,
+        maxDefenseHp,
+        turretCooldown: 0,
+        hasRelay,
+        assimilationProgress: 0,
+        stripMined: false,
+        richness: makeRichness(rng, biome, isHomeworld),
+        stockpile: emptyCargo(),
+        productionTimer: 0,
+        craftTimer: 0,
+        shopParts: generateShopParts(rng, nextId, spec.ring, isHomeworld ? 0.05 : 0.1 * (spec.ring - 1)),
+        hasRuins: !isHomeworld && rng.next() < 0.36,
+        ruinsClaimed: false,
+      });
+    }
+  }
+
+  // 3 Space Stations
+  const stationDefs = [
+    {
+      name: 'Solace Free Port',
+      ring: 1,
+      minR: 500,
+      maxR: 680,
+      discovered: true,
+      isBlackMarket: false,
+      hasRelay: true,
+    },
+    {
+      name: 'Shadow Bazaar',
+      ring: 2,
+      minR: 1320,
+      maxR: 1580,
+      discovered: false,
+      isBlackMarket: true,
+      hasRelay: false,
+    },
+    {
+      name: 'Meridian Trade Spire',
+      ring: 3,
+      minR: 2220,
+      maxR: 2520,
+      discovered: false,
+      isBlackMarket: false,
+      hasRelay: false,
+    },
+  ];
+
+  const stations: Station[] = stationDefs.map((def, idx) => {
+    const pos = findNonOverlappingPoint(
+      rng,
+      def.minR,
+      def.maxR,
+      rng.range(0, Math.PI * 2) + idx * 2.1,
+      0.8,
+      occupied,
+      320,
+    );
+    occupied.push(pos);
+    return {
+      id: nextId('station'),
+      name: def.name,
+      ring: def.ring,
+      x: pos.x,
+      y: pos.y,
+      radius: 34,
+      orbitRadius: 112,
+      discovered: def.discovered,
+      isBlackMarket: def.isBlackMarket,
+      hasRelay: def.hasRelay,
+      shopParts: generateShopParts(rng, nextId, def.ring, def.isBlackMarket ? 0.25 : 0.12),
+    };
+  });
+
+  const homeworld = planets[0];
+  const localPlayerId: PlayerId = 'player-1';
+  const spawnX = homeworld.x + homeworld.orbitRadius + 24;
+  const spawnY = homeworld.y;
+  const localPlayer = createPlayerShip(
+    localPlayerId,
+    callsign,
+    faction,
+    spawnX,
+    spawnY,
+    [],
+  );
+
+  // Initial roaming bandits & rival patrols
+  const enemies: EnemyShip[] = [];
+
+  // Ring 1: 2 mild bandits placed far from homeworld
+  for (let i = 0; i < 2; i++) {
+    const farAngle = Math.atan2(-homeworld.y, -homeworld.x) + (i === 0 ? -0.45 : 0.45);
+    const r = rng.range(640, 860);
+    const ex = Math.round(Math.cos(farAngle) * r);
+    const ey = Math.round(Math.sin(farAngle) * r);
+    enemies.push({
+      id: nextId('enemy'),
+      name: i === 0 ? 'Dust Skiff' : 'Drift Prowler',
+      kind: 'bandit',
+      faction: 'bandit',
+      x: ex,
+      y: ey,
+      vx: 0,
+      vy: 0,
+      angle: farAngle,
+      hp: 65,
+      maxHp: 65,
+      speed: 145,
+      damage: 7,
+      range: 310,
+      fireRate: 1.2,
+      fireCooldown: 0.5,
+      tier: 1,
+      homeX: ex,
+      homeY: ey,
+      stolenCargo: {},
+    });
+  }
+
+  // Rival patrols & deeper ring bandits/smugglers
+  for (const planet of planets) {
+    if (planet.ring >= 2 && planet.owner !== 'neutral' && planet.owner !== faction) {
+      const tier = planet.ring;
+      const hp = 80 + tier * 42;
+      const a = rng.range(0, Math.PI * 2);
+      const ex = planet.x + Math.cos(a) * (planet.orbitRadius + 60);
+      const ey = planet.y + Math.sin(a) * (planet.orbitRadius + 60);
+      enemies.push({
+        id: nextId('enemy'),
+        name: `${FACTIONS[planet.owner as FactionId].name.split(' ')[0]} Patrol`,
+        kind: 'patrol',
+        faction: planet.owner,
+        x: ex,
+        y: ey,
+        vx: 0,
+        vy: 0,
+        angle: a + Math.PI / 2,
+        hp,
+        maxHp: hp,
+        speed: 155 + tier * 10,
+        damage: 9 + tier * 4,
+        range: 350,
+        fireRate: 1.4,
+        fireCooldown: 0.4,
+        tier,
+        homeX: planet.x,
+        homeY: planet.y,
+        stolenCargo: {},
+      });
+    }
+  }
+
+  // A few deep-space bandits/smugglers in Rings 2-4
+  for (let i = 0; i < 4; i++) {
+    const ring = rng.int(2, 4);
+    const a = rng.range(0, Math.PI * 2);
+    const r = rng.range(1150 + (ring - 2) * 800, 1650 + (ring - 2) * 850);
+    const ex = Math.round(Math.cos(a) * r);
+    const ey = Math.round(Math.sin(a) * r);
+    const isSmuggler = rng.next() < 0.4;
+    const hp = 75 + ring * 45;
+    enemies.push({
+      id: nextId('enemy'),
+      name: isSmuggler ? 'Shadow Smuggler' : 'Dusk Raider',
+      kind: isSmuggler ? 'smuggler' : 'bandit',
+      faction: 'bandit',
+      x: ex,
+      y: ey,
+      vx: 0,
+      vy: 0,
+      angle: a,
+      hp,
+      maxHp: hp,
+      speed: 165 + ring * 12,
+      damage: 10 + ring * 4,
+      range: 340,
+      fireRate: 1.45,
+      fireCooldown: 0.5,
+      tier: ring,
+      homeX: ex,
+      homeY: ey,
+      stolenCargo: isSmuggler ? { contraband: rng.int(1, 3) } : {},
+    });
+  }
+
+  const state: GameState = {
+    version: STATE_VERSION,
+    seed: resolvedSeed,
+    tick: 0,
+    elapsed: 0,
+    paused: false,
+    worldRadius: WORLD_RADIUS,
+    localPlayerId,
+    players: {
+      [localPlayerId]: localPlayer,
+    },
+    planets,
+    stations,
+    enemies,
+    projectiles: [],
+    lootDrops: [],
+    probes: [],
+    routes: [],
+    quests: [],
+    unlockedTechs: [],
+    fogRevealPoints: [],
+    victoryAchieved: false,
+    victoryDismissed: false,
+    nextEntitySeq: entitySeq,
+    raidCooldown: 45,
+    patrolSpawnCooldown: 12,
+  };
+
+  // Reveal fog around Homeworld, Ring 1 Free Port, and player ship
+  revealFogAt(state, homeworld.x, homeworld.y, 460);
+  revealFogAt(state, stations[0].x, stations[0].y, 380);
+  revealFogAt(state, localPlayer.x, localPlayer.y, 480);
+
+  // Sync entity sequence after quest generation
+  const seqNextId = (prefix: string): string => `${prefix}_${state.nextEntitySeq++}`;
+  generateInitialQuests(state, rng, seqNextId);
+
+  return state;
+}

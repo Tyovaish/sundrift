@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#141722" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="SUNDRIFT" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="icon" type="image/svg+xml" href="./icons/icon.svg" />
+    <link rel="apple-touch-icon" href="./icons/icon-192.png" />
+    <meta
+      name="description"
+      content="SUNDRIFT — A warm sunset lo-fi 2D top-down Three.js space shooter, frontier trading, colonization, and galactic conquest game built for mobile portrait play."
+    />
+    <title>SUNDRIFT — Lo-Fi Space Frontier</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Space+Grotesk:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body>
+    <main id="app-shell" class="app-shell">
+      <div id="viewport-frame" class="viewport-frame">
+        <!-- Three.js WebGL Game Stage -->
+        <div id="game-canvas-host" class="game-canvas-host" aria-label="Sundrift Space Viewport"></div>
+
+        <!-- Subtle Warm Film Grain Overlay -->
+        <div class="lofi-grain" aria-hidden="true"></div>
+
+        <!-- Floating Virtual Joystick Visual -->
+        <div id="joystick-ring" class="joystick-ring hidden" aria-hidden="true">
+          <div id="joystick-knob" class="joystick-knob"></div>
+        </div>
+
+        <!-- Screen-Edge Waypoint Indicators -->
+        <div id="waypoint-layer" class="waypoint-layer" aria-hidden="true"></div>
+
+        <!-- Top HUD Bar -->
+        <header id="hud-top" class="hud-top hidden">
+          <div class="hud-top-row">
+            <div class="hud-bars">
+              <div class="stat-meter" title="Hull Integrity">
+                <span class="meter-label">HULL</span>
+                <div class="meter-track">
+                  <div id="bar-hull" class="meter-fill hull" style="width: 100%"></div>
+                  <div id="bar-shield" class="meter-fill shield" style="width: 0%"></div>
+                </div>
+                <span id="val-hull" class="meter-val">100</span>
+              </div>
+              <div class="stat-meter" title="Hyper-Fuel">
+                <span class="meter-label">FUEL</span>
+                <div class="meter-track">
+                  <div id="bar-fuel" class="meter-fill fuel" style="width: 100%"></div>
+                </div>
+                <span id="val-fuel" class="meter-val">100</span>
+              </div>
+            </div>
+            <div class="hud-actions-mini">
+              <button id="btn-audio" class="icon-btn" type="button" title="Toggle Lo-Fi Audio" aria-label="Toggle Lo-Fi Audio">
+                ♪
+              </button>
+              <button id="btn-menu" class="icon-btn" type="button" title="Campaign Menu" aria-label="Campaign Menu">
+                ≡
+              </button>
+            </div>
+          </div>
+
+          <div class="hud-telemetry-strip">
+            <div class="tel-pill">
+              <span class="tel-k">CR</span>
+              <span id="val-credits" class="tel-v amber">0</span>
+            </div>
+            <div class="tel-pill">
+              <span class="tel-k">RP</span>
+              <span id="val-rp" class="tel-v sage">0</span>
+            </div>
+            <div class="tel-pill">
+              <span class="tel-k">CARGO</span>
+              <span id="val-cargo" class="tel-v">0/20</span>
+            </div>
+            <div class="tel-pill conquest-pill">
+              <span class="tel-k">SECTOR</span>
+              <span id="val-conquest" class="tel-v cream">1/18</span>
+            </div>
+          </div>
+
+          <div id="hud-banner-stack" class="hud-banner-stack"></div>
+        </header>
+
+        <!-- Active Orbit Status Pill -->
+        <div id="orbit-pill" class="orbit-pill hidden">
+          <div class="orbit-pill-title">
+            <span id="orbit-name">Unknown World</span>
+            <span id="orbit-tag" class="orbit-tag">NEUTRAL</span>
+          </div>
+          <div id="orbit-sub" class="orbit-sub">Approach to scan or extract</div>
+          <div id="extract-progress-wrap" class="extract-progress-wrap hidden">
+            <div id="extract-progress-bar" class="extract-progress-bar"></div>
+          </div>
+        </div>
+
+        <!-- Right-Thumb Context Action Cluster -->
+        <div id="thumb-actions" class="thumb-actions hidden">
+          <button id="btn-context-secondary" class="thumb-btn secondary hidden" type="button">
+            <span class="thumb-btn-icon">◎</span>
+            <span id="lbl-context-secondary" class="thumb-btn-lbl">PROBE</span>
+          </button>
+          <button id="btn-context-primary" class="thumb-btn primary hidden" type="button">
+            <span class="thumb-btn-icon">◈</span>
+            <span id="lbl-context-primary" class="thumb-btn-lbl">DOCK</span>
+          </button>
+          <button id="btn-boost" class="thumb-btn boost" type="button">
+            <span class="thumb-btn-icon">▲</span>
+            <span class="thumb-btn-lbl">BOOST</span>
+          </button>
+        </div>
+
+        <!-- Bottom Navigation Dock -->
+        <nav id="bottom-nav" class="bottom-nav hidden" aria-label="Ship Systems">
+          <button class="nav-tab" data-sheet="map" id="tab-map" type="button">
+            <span class="nav-ico">✦</span>
+            <span class="nav-txt">MAP</span>
+          </button>
+          <button class="nav-tab" data-sheet="ship" id="tab-ship" type="button">
+            <span class="nav-ico">▲</span>
+            <span class="nav-txt">SHIP</span>
+            <span id="badge-ship" class="nav-badge hidden"></span>
+          </button>
+          <button class="nav-tab" data-sheet="routes" id="tab-routes" type="button">
+            <span class="nav-ico">⇄</span>
+            <span class="nav-txt">ROUTES</span>
+            <span id="badge-routes" class="nav-badge alert hidden"></span>
+          </button>
+          <button class="nav-tab" data-sheet="tech" id="tab-tech" type="button">
+            <span class="nav-ico">❖</span>
+            <span class="nav-txt">TECH</span>
+          </button>
+          <button class="nav-tab" data-sheet="quests" id="tab-quests" type="button">
+            <span class="nav-ico">⚑</span>
+            <span class="nav-txt">QUESTS</span>
+            <span id="badge-quests" class="nav-badge hidden"></span>
+          </button>
+        </nav>
+
+        <!-- Slide-Up Sheet Overlay -->
+        <section id="sheet-backdrop" class="sheet-backdrop hidden" aria-modal="true" role="dialog">
+          <div id="sheet-panel" class="sheet-panel">
+            <div class="sheet-handle-row">
+              <div class="sheet-handle"></div>
+            </div>
+            <div class="sheet-header">
+              <h2 id="sheet-title" class="sheet-title">System</h2>
+              <button id="btn-sheet-close" class="sheet-close" type="button" aria-label="Close panel">✕</button>
+            </div>
+            <div id="sheet-body" class="sheet-body"></div>
+          </div>
+        </section>
+
+        <!-- Toast Notifications -->
+        <div id="toast-layer" class="toast-layer" aria-live="polite"></div>
+
+        <!-- Full-Screen Overlays (Title / Faction Select / Respawn / Victory / Pause Menu) -->
+        <section id="modal-overlay" class="modal-overlay">
+          <div id="modal-card" class="modal-card"></div>
+        </section>
+      </div>
+    </main>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
