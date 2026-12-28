@@ -28,7 +28,7 @@ import {
   tickOrbitalExtraction,
 } from './economy';
 import { createPlayerShip, revealFogAt } from './galaxyGen';
-import { computeShipStats } from './lootGen';
+import { canEquipPart, computeShipStats } from './lootGen';
 import {
   acceptQuest,
   refreshAvailableQuests,
@@ -37,6 +37,7 @@ import {
   tryCompleteDeliveryAt,
 } from './quests';
 import {
+  attackRouteCourier,
   createRoute,
   deleteRoute,
   escortClearRaid,
@@ -143,6 +144,40 @@ export class GameEngine {
           boost: Boolean(cmd.input.boost),
           focusEnemyId: cmd.input.focusEnemyId ?? null,
         };
+        break;
+      }
+
+      case 'attack_ship': {
+        const ship = this.state.enemies.find(
+          (e) => e.id === cmd.shipId && e.hp > 0,
+        );
+        if (ship) {
+          ship.provoked = true;
+          ship.disposition = 'hostile';
+          player.input.focusEnemyId = ship.id;
+          emit({
+            kind: 'combat',
+            text: `Engaging ${ship.name}! Destroy to claim cargo.`,
+            sfx: 'alert',
+            worldX: ship.x,
+            worldY: ship.y,
+          });
+        }
+        break;
+      }
+
+      case 'attack_route': {
+        const freighter = attackRouteCourier(
+          this.state,
+          player,
+          cmd.routeId,
+          this.nextId,
+          this.rng,
+          emit,
+        );
+        if (freighter) {
+          player.input.focusEnemyId = freighter.id;
+        }
         break;
       }
 
@@ -260,6 +295,22 @@ export class GameEngine {
         const invIdx = player.inventory.findIndex((p) => p.id === cmd.partId);
         if (invIdx === -1) break;
         const part = player.inventory[invIdx];
+
+        const energyCheck = canEquipPart(
+          player,
+          this.state.unlockedTechs,
+          part,
+          cmd.slotIndex,
+        );
+        if (!energyCheck.ok) {
+          emit({
+            kind: 'alert',
+            text: `Exceeds ship energy (${energyCheck.resultingEnergy}/${energyCheck.maxEnergy}⚡). Unequip a module or upgrade Ship Tech.`,
+            sfx: 'alert',
+          });
+          break;
+        }
+
         const stats = computeShipStats(player, this.state.unlockedTechs);
 
         const maxSlots =

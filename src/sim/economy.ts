@@ -1,6 +1,5 @@
 import {
   FACTIONS,
-  RAW_RESOURCES,
   RESOURCE_LIST,
   RESOURCES,
 } from '../core/constants';
@@ -74,14 +73,14 @@ export function getResourcePrice(
       }
     }
   } else {
-    // Planet pricing by ColonyFocus
+    // Planet pricing by V2 ColonyFocus
     const ringFactor = 1 + (loc.ring - 1) * 0.05;
     switch (loc.focus) {
       case 'extraction': {
         if (meta.raw) {
           mult = action === 'buy' ? 0.72 : 0.64;
         } else if (resourceId === 'alloys') {
-          mult = action === 'sell' ? 1.35 * ringFactor : 1.45 * ringFactor;
+          mult = action === 'sell' ? 1.38 * ringFactor : 1.48 * ringFactor;
         } else if (resourceId === 'contraband') {
           const base = 1.45 + (loc.ring - 1) * 0.12;
           mult =
@@ -93,11 +92,11 @@ export function getResourcePrice(
         }
         break;
       }
-      case 'industrial': {
-        if (resourceId === 'silica' || resourceId === 'helium') {
-          mult = action === 'sell' ? 1.38 * ringFactor : 1.48 * ringFactor;
+      case 'refining': {
+        if (meta.raw) {
+          mult = action === 'sell' ? 1.4 * ringFactor : 1.5 * ringFactor;
         } else if (resourceId === 'alloys') {
-          mult = action === 'buy' ? 0.8 : 0.72;
+          mult = action === 'buy' ? 0.78 : 0.7;
         } else if (resourceId === 'contraband') {
           const base = 1.45 + (loc.ring - 1) * 0.12;
           mult =
@@ -111,9 +110,9 @@ export function getResourcePrice(
       }
       case 'science': {
         if (resourceId === 'aether') {
-          mult = action === 'sell' ? 1.42 * ringFactor : 1.52 * ringFactor;
+          mult = action === 'sell' ? 1.44 * ringFactor : 1.54 * ringFactor;
         } else if (resourceId === 'relics') {
-          mult = action === 'buy' ? 0.85 : 0.76;
+          mult = action === 'buy' ? 0.82 : 0.74;
         } else if (resourceId === 'contraband') {
           const base = 1.42 + (loc.ring - 1) * 0.1;
           mult =
@@ -125,25 +124,25 @@ export function getResourcePrice(
         }
         break;
       }
-      case 'culture': {
-        if (resourceId === 'biospice') {
-          mult = action === 'sell' ? 1.4 * ringFactor : 1.5 * ringFactor;
+      case 'manufacturing': {
+        if (resourceId === 'alloys') {
+          mult = action === 'sell' ? 1.52 * ringFactor : 1.62 * ringFactor;
+        } else if (meta.raw) {
+          mult = action === 'sell' ? 1.15 * ringFactor : 1.24 * ringFactor;
         } else if (resourceId === 'contraband') {
-          const base = 1.45 + (loc.ring - 1) * 0.15;
+          const base = 1.45 + (loc.ring - 1) * 0.14;
           mult =
             action === 'sell'
               ? base * faction.contrabandProfitMult * (1 + stats.contrabandBonus)
               : base * 1.25;
-        } else if (resourceId === 'relics') {
-          mult = action === 'sell' ? 1.28 * ringFactor : 1.38 * ringFactor;
         } else {
-          mult = action === 'buy' ? 1.08 : 0.98;
+          mult = action === 'buy' ? 1.12 : 1.02;
         }
         break;
       }
     }
 
-    // Friendly colony small trade margin bonus from culture colonies
+    // Friendly colony small trade margin bonus
     if (loc.owner === player.faction) {
       if (action === 'sell') {
         mult *= 1.05;
@@ -273,26 +272,23 @@ export function tickOrbitalExtraction(
     return;
   }
 
-  const speed = Math.hypot(player.vx, player.vy);
-  if (speed > 110) {
+  const stats = computeShipStats(player, state.unlockedTechs);
+  const cargoUsed = getCargoUsed(player.cargo);
+  if (cargoUsed >= stats.cargoCapacity) {
     player.extractingPlanetId = null;
     player.extractAccumulator = 0;
     return;
   }
 
-  const stats = computeShipStats(player, state.unlockedTechs);
-  const cargoUsed = getCargoUsed(player.cargo);
-  if (cargoUsed >= stats.cargoCapacity) {
-    player.extractingPlanetId = null;
-    return;
-  }
-
+  // Only owned colonies with stockpile > 0 allow drive-by cargo pickup
   let targetPlanet: Planet | null = null;
   for (const p of state.planets) {
-    if (!p.probed) continue;
-    if (p.owner !== 'neutral' && p.owner !== player.faction && p.defenseHp > 0) continue;
+    if (p.owner !== player.faction) continue;
     const dist = Math.hypot(player.x - p.x, player.y - p.y);
-    if (dist <= p.orbitRadius) {
+    if (dist > p.orbitRadius * 1.18) continue;
+
+    const hasStock = RESOURCE_LIST.some((r) => (p.stockpile[r] ?? 0) > 0);
+    if (hasStock) {
       targetPlanet = p;
       break;
     }
@@ -304,43 +300,46 @@ export function tickOrbitalExtraction(
     return;
   }
 
-  if (player.extractingPlanetId !== targetPlanet.id) {
+  const newlyEntered = player.extractingPlanetId !== targetPlanet.id;
+  if (newlyEntered) {
     player.extractingPlanetId = targetPlanet.id;
     player.extractAccumulator = 0;
   }
 
-  // Find richest raw resource on this planet
-  let bestRes: 'silica' | 'helium' | 'aether' | 'biospice' = 'silica';
-  let bestRichness = -1;
-  for (const res of RAW_RESOURCES) {
-    const r = targetPlanet.richness[res];
-    if (r > bestRichness) {
-      bestRichness = r;
-      bestRes = res;
-    }
-  }
-
-  const faction = FACTIONS[player.faction];
-  const effectiveRichness = Math.max(0.15, bestRichness);
-  player.extractAccumulator +=
-    stats.miningRate * effectiveRichness * faction.extractYieldMult * dt;
+  player.extractAccumulator += 3.5 * dt;
 
   if (player.extractAccumulator >= 1) {
     const whole = Math.floor(player.extractAccumulator);
-    const space = stats.cargoCapacity - getCargoUsed(player.cargo);
-    const gained = Math.min(whole, space);
     player.extractAccumulator -= whole;
-    if (gained > 0) {
-      player.cargo[bestRes] = (player.cargo[bestRes] ?? 0) + gained;
-      if (state.tick % 20 === 0) {
-        emit({
-          kind: 'info',
-          text: `Extracted +${gained} ${RESOURCES[bestRes].short} from ${targetPlanet.name}.`,
-          sfx: 'extract',
-          worldX: targetPlanet.x,
-          worldY: targetPlanet.y,
-        });
-      }
+
+    let toTake = Math.min(whole, stats.cargoCapacity - getCargoUsed(player.cargo));
+    let transferred = 0;
+    let lastRes: ResourceId | null = null;
+
+    for (const res of RESOURCE_LIST) {
+      if (toTake <= 0) break;
+      const avail = targetPlanet.stockpile[res] ?? 0;
+      if (avail <= 0) continue;
+      const take = Math.min(avail, toTake);
+      targetPlanet.stockpile[res] = avail - take;
+      player.cargo[res] = (player.cargo[res] ?? 0) + take;
+      transferred += take;
+      toTake -= take;
+      lastRes = res;
+    }
+
+    if (transferred > 0 && lastRes) {
+      player.mercenaryHeat = Math.min(1, player.mercenaryHeat + 0.14);
+      emit({
+        kind: 'info',
+        text:
+          newlyEntered || state.tick % 24 === 0
+            ? `Loaded +${transferred} ${RESOURCES[lastRes].short} from ${targetPlanet.name} stockpile.`
+            : '',
+        sfx: 'extract',
+        worldX: targetPlanet.x,
+        worldY: targetPlanet.y,
+      });
     }
   }
 }

@@ -8,9 +8,11 @@ import type {
   WeaponArchetype,
 } from './types';
 
-export const STATE_VERSION = 1;
+export const STATE_VERSION = 2;
 export const WORLD_RADIUS = 3800;
 export const PLANET_COUNT = 18;
+
+export const BASE_SHIP_MAX_ENERGY = 18;
 
 export interface FactionMeta {
   id: FactionId;
@@ -21,15 +23,15 @@ export interface FactionMeta {
   accentHex: number;
   perks: string[];
   colonizeCostMult: number;
+  probeCostMult: number;
   extractSpeedMult: number;
   extractYieldMult: number;
   weaponDamageMult: number;
-  scienceCultureMult: number;
+  scienceRefiningMult: number;
   contrabandProfitMult: number;
   bountyRewardMult: number;
   lootRarityBonus: number;
   speedMult: number;
-  freeProbes: boolean;
   canStripMine: boolean;
   epilogue: string;
 }
@@ -38,54 +40,54 @@ export const FACTIONS: Record<FactionId, FactionMeta> = {
   solstice: {
     id: 'solstice',
     name: 'Solstice Accord',
-    tagline: 'Peaceful Progress & Harmony',
-    ideology: 'Unite the frontier through science, culture, and peaceful colonization.',
+    tagline: 'Peaceful Progress & Science',
+    ideology: 'Unite the frontier through science, clean refining, and peaceful colonization.',
     color: '#7ea88e',
     accentHex: 0x7ea88e,
     perks: [
-      '-35% planet colonization cost & free probes',
-      '+30% Science & Culture colony production',
+      '-35% planet colonization cost & -25% probe cost',
+      '+30% Science & Refining colony output',
       'Enhanced Diplomatic Assimilation of rival worlds',
     ],
     colonizeCostMult: 0.65,
+    probeCostMult: 0.75,
     extractSpeedMult: 1.0,
     extractYieldMult: 1.0,
     weaponDamageMult: 1.0,
-    scienceCultureMult: 1.3,
+    scienceRefiningMult: 1.3,
     contrabandProfitMult: 1.0,
     bountyRewardMult: 1.0,
     lootRarityBonus: 0.0,
     speedMult: 1.0,
-    freeProbes: true,
     canStripMine: false,
     epilogue:
-      'Under the quiet banner of the Solstice Accord, all eighteen worlds now share open trade lanes, glowing relay towers, and a lasting golden dusk.',
+      'Under the quiet banner of the Solstice Accord, all eighteen worlds now share open supply chains, glowing relay towers, and a lasting golden dusk.',
   },
   meridian: {
     id: 'meridian',
     name: 'Iron Meridian',
-    tagline: 'Total Extraction & Industry',
-    ideology: 'Harvest every core, ignite every foundry, and forge an unbreakable sector.',
+    tagline: 'Total Extraction & Manufacturing',
+    ideology: 'Harvest every core, ignite every refinery, and manufacture unstoppable gear.',
     color: '#d46b54',
     accentHex: 0xd46b54,
     perks: [
-      '+45% orbital extraction speed & +25% ore yield',
-      'Unlock Strip-Mine action for massive resource bursts',
+      '+35% colony extraction speed & +25% ore yield',
+      'Unlock Strip-Mine action on owned worlds for massive bursts',
       '+20% weapon & planetary siege damage',
     ],
     colonizeCostMult: 1.0,
-    extractSpeedMult: 1.45,
+    probeCostMult: 1.0,
+    extractSpeedMult: 1.35,
     extractYieldMult: 1.25,
     weaponDamageMult: 1.2,
-    scienceCultureMult: 1.0,
+    scienceRefiningMult: 1.0,
     contrabandProfitMult: 1.0,
     bountyRewardMult: 1.0,
-    lootRarityBonus: 0.05,
+    lootRarityBonus: 0.06,
     speedMult: 0.96,
-    freeProbes: false,
     canStripMine: true,
     epilogue:
-      'The smelters of Iron Meridian burn across every horizon. Every vein has been tapped, every forge linked, and the entire frontier answers to your fleet.',
+      'The refineries and foundries of Iron Meridian burn across every horizon. Every vein has been tapped, every supply chain linked, and the entire frontier answers to your fleet.',
   },
   vesper: {
     id: 'vesper',
@@ -100,15 +102,15 @@ export const FACTIONS: Record<FactionId, FactionMeta> = {
       '+15% Hyper-Fuel speed & stealthier smuggling runs',
     ],
     colonizeCostMult: 0.9,
+    probeCostMult: 0.9,
     extractSpeedMult: 1.05,
     extractYieldMult: 1.0,
     weaponDamageMult: 1.08,
-    scienceCultureMult: 0.95,
+    scienceRefiningMult: 0.95,
     contrabandProfitMult: 1.35,
     bountyRewardMult: 1.4,
     lootRarityBonus: 0.15,
     speedMult: 1.15,
-    freeProbes: false,
     canStripMine: false,
     epilogue:
       'Every port, relay, and shadow lane now flies the Vesper lantern. Legal freight and midnight contraband alike pay tribute to the Freebooter syndicate.',
@@ -164,9 +166,9 @@ export const RESOURCES: Record<ResourceId, ResourceMeta> = {
   },
   alloys: {
     id: 'alloys',
-    name: 'Alloy Parts',
+    name: 'Refined Alloys',
     short: 'ALY',
-    basePrice: 68,
+    basePrice: 72,
     raw: false,
     contraband: false,
     color: '#d98c5f',
@@ -175,7 +177,7 @@ export const RESOURCES: Record<ResourceId, ResourceMeta> = {
     id: 'relics',
     name: 'Quantum Relics',
     short: 'QRL',
-    basePrice: 95,
+    basePrice: 98,
     raw: false,
     contraband: false,
     color: '#f2e7d3',
@@ -184,7 +186,7 @@ export const RESOURCES: Record<ResourceId, ResourceMeta> = {
     id: 'contraband',
     name: 'Drift Contraband',
     short: 'BLK',
-    basePrice: 118,
+    basePrice: 120,
     raw: false,
     contraband: true,
     color: '#d46b54',
@@ -215,26 +217,26 @@ export const COLONY_FOCUSES: Record<
   extraction: {
     name: 'Resource Extraction',
     short: 'Extract',
-    desc: 'Harvests native raw ores & gases into planetary stockpile and feeds routes.',
+    desc: 'Collects native raw ores & gases over time. Fly by to pick up cargo or route to Refining.',
     color: '#c9a27e',
   },
-  industrial: {
-    name: 'Industrialization',
-    short: 'Industry',
-    desc: 'Refines raw resources into Alloy Parts and fabricates loot-style ship parts.',
-    color: '#d46b54',
+  refining: {
+    name: 'Refining',
+    short: 'Refining',
+    desc: 'Processes raw ores into Refined Alloys. Best fed by Extraction routes and routed into Manufacturing.',
+    color: '#e8a863',
   },
   science: {
     name: 'Science',
     short: 'Science',
-    desc: 'Generates Research Points (RP) and synthesizes Quantum Relics.',
+    desc: 'Generates Research Points (RP) for Tech Trees and synthesizes Quantum Relics.',
     color: '#88b7c4',
   },
-  culture: {
-    name: 'Culture',
-    short: 'Culture',
-    desc: 'Earns passive Credits, boosts trade margins, deters raids, and aids assimilation.',
-    color: '#7ea88e',
+  manufacturing: {
+    name: 'Manufacturing',
+    short: 'Manufacture',
+    desc: 'Produces superior weapons & ship equipment to buy on-planet. Best quality when fed by Refining routes.',
+    color: '#d46b54',
   },
 };
 
@@ -250,7 +252,15 @@ export const RARITY_META: Record<
 
 export const WEAPON_ARCHETYPES: Record<
   WeaponArchetype,
-  { name: string; baseDamage: number; baseRate: number; range: number; speed: number; color: number }
+  {
+    name: string;
+    baseDamage: number;
+    baseRate: number;
+    range: number;
+    speed: number;
+    baseEnergy: number;
+    color: number;
+  }
 > = {
   pulse: {
     name: 'Pulse Cannon',
@@ -258,6 +268,7 @@ export const WEAPON_ARCHETYPES: Record<
     baseRate: 2.8,
     range: 420,
     speed: 680,
+    baseEnergy: 4,
     color: 0xe8a863,
   },
   flak: {
@@ -266,6 +277,7 @@ export const WEAPON_ARCHETYPES: Record<
     baseRate: 2.1,
     range: 320,
     speed: 580,
+    baseEnergy: 5,
     color: 0xf2e7d3,
   },
   rail: {
@@ -274,6 +286,7 @@ export const WEAPON_ARCHETYPES: Record<
     baseRate: 1.15,
     range: 540,
     speed: 980,
+    baseEnergy: 7,
     color: 0xd46b54,
   },
   missile: {
@@ -282,6 +295,7 @@ export const WEAPON_ARCHETYPES: Record<
     baseRate: 1.35,
     range: 500,
     speed: 440,
+    baseEnergy: 6,
     color: 0x7ea88e,
   },
 };
@@ -303,7 +317,7 @@ export const TECH_TREE: TechNodeDef[] = [
     id: 'col_drills',
     branch: 'colony',
     name: 'Deep Core Drills',
-    description: '+35% planetary extraction & colony mining output.',
+    description: '+35% colony resource extraction & passive stockpile rate.',
     costRp: 25,
     costCredits: 180,
     requires: [],
@@ -313,7 +327,7 @@ export const TECH_TREE: TechNodeDef[] = [
     id: 'col_logistics',
     branch: 'colony',
     name: 'Automated Logistics',
-    description: '+2 maximum active Trade & Manufacturing routes.',
+    description: '+2 maximum active Trade, Refining & Manufacturing routes.',
     costRp: 45,
     costCredits: 320,
     requires: ['col_drills'],
@@ -330,20 +344,20 @@ export const TECH_TREE: TechNodeDef[] = [
     tier: 2,
   },
   {
-    id: 'col_culture',
+    id: 'col_refining',
     branch: 'colony',
-    name: 'Cultural Broadcasts',
-    description: 'Doubles Diplomatic Assimilation speed & +25% Culture income.',
+    name: 'Catalytic Refineries',
+    description: '+40% Refining alloy output & faster Diplomatic Assimilation.',
     costRp: 85,
     costCredits: 600,
     requires: ['col_logistics'],
     tier: 3,
   },
   {
-    id: 'col_foundry',
+    id: 'col_manufacturing',
     branch: 'colony',
-    name: 'Overdrive Foundries',
-    description: 'Industrial colonies craft higher-rarity ship parts 40% faster.',
+    name: 'Precision Manufacturing',
+    description: 'Manufacturing colonies stock higher-rarity weapons & equipment 40% faster.',
     costRp: 110,
     costCredits: 820,
     requires: ['col_defense'],
@@ -355,7 +369,7 @@ export const TECH_TREE: TechNodeDef[] = [
     id: 'ship_twin_guns',
     branch: 'ship',
     name: 'Twin Weapon Hardpoint',
-    description: 'Unlocks a 2nd Weapon slot on your ship chassis.',
+    description: 'Unlocks a 2nd Weapon slot and +4 Max Ship Energy.',
     costRp: 30,
     costCredits: 220,
     requires: [],
@@ -364,8 +378,8 @@ export const TECH_TREE: TechNodeDef[] = [
   {
     id: 'ship_hull_frame',
     branch: 'ship',
-    name: 'Expanded Hull Frame',
-    description: 'Unlocks a 2nd Storage slot and a 2nd Utility slot.',
+    name: 'Expanded Reactor Frame',
+    description: 'Unlocks 2nd Storage & 2nd Utility slots and +6 Max Ship Energy.',
     costRp: 50,
     costCredits: 360,
     requires: ['ship_twin_guns'],
@@ -375,7 +389,7 @@ export const TECH_TREE: TechNodeDef[] = [
     id: 'ship_hyperfuel',
     branch: 'ship',
     name: 'Hyper-Fuel Refining',
-    description: '+40% Hyper-Fuel capacity and +45% fuel recharge speed.',
+    description: '+40% Hyper-Fuel capacity, +45% fuel regen, and +3 Max Ship Energy.',
     costRp: 55,
     costCredits: 380,
     requires: [],
@@ -394,8 +408,8 @@ export const TECH_TREE: TechNodeDef[] = [
   {
     id: 'ship_tri_guns',
     branch: 'ship',
-    name: 'Tri-Weapon Array',
-    description: 'Unlocks a 3rd Weapon hardpoint for maximum broadside firepower.',
+    name: 'Tri-Weapon Reactor Core',
+    description: 'Unlocks a 3rd Weapon hardpoint and +8 Max Ship Energy.',
     costRp: 120,
     costCredits: 950,
     requires: ['ship_hull_frame'],
@@ -427,7 +441,7 @@ export const TECH_TREE: TechNodeDef[] = [
     id: 'rel_convoys',
     branch: 'relay',
     name: 'Long-Haul Convoys',
-    description: '+50% Trade/Manufacturing courier speed & +25% route payout.',
+    description: '+50% courier speed & +25% supply-chain route yield.',
     costRp: 80,
     costCredits: 580,
     requires: ['rel_network'],
@@ -437,7 +451,7 @@ export const TECH_TREE: TechNodeDef[] = [
     id: 'rel_stealth',
     branch: 'relay',
     name: 'Stealth Transponders',
-    description: '-50% Bandit/Smuggler route ambush frequency & +15% Contraband value.',
+    description: '-50% Bandit/Mercenary ambush chance & +15% Contraband value.',
     costRp: 95,
     costCredits: 700,
     requires: ['rel_network'],
@@ -445,7 +459,7 @@ export const TECH_TREE: TechNodeDef[] = [
   },
 ];
 
-export const PROBE_COST = 35;
+export const PROBE_COST = 45;
 export const RELAY_BUILD_COST = 240;
 export const RELAY_WARP_FUEL_COST = 25;
 export const BASE_MAX_ROUTES = 3;

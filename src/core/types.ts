@@ -13,7 +13,7 @@ export type ResourceId =
   | 'relics'
   | 'contraband';
 
-export type ColonyFocus = 'extraction' | 'industrial' | 'science' | 'culture';
+export type ColonyFocus = 'extraction' | 'refining' | 'science' | 'manufacturing';
 
 export type BiomeType = 'terracotta' | 'amber_gas' | 'sage_bio' | 'dusk_ice' | 'basalt';
 
@@ -40,6 +40,7 @@ export interface PartModifiers {
   fuelRegen?: number;
   maxHp?: number;
   maxShield?: number;
+  maxEnergy?: number;
   miningRate?: number;
   scanRadius?: number;
   hullRegen?: number;
@@ -52,6 +53,7 @@ export interface ShipPart {
   slot: PartSlotType;
   rarity: Rarity;
   tier: number; // 1..4
+  energyCost: number;
   weaponArchetype?: WeaponArchetype;
   stats: PartModifiers;
   affixLabel?: string;
@@ -76,6 +78,8 @@ export interface ShipInputState {
 export interface ComputedShipStats {
   maxHp: number;
   maxShield: number;
+  maxEnergy: number;
+  usedEnergy: number;
   hullRegen: number;
   speed: number;
   boostSpeed: number;
@@ -111,8 +115,9 @@ export interface PlayerShip {
   inventory: ShipPart[];
   input: ShipInputState;
   weaponCooldowns: number[];
-  extractingPlanetId: string | null;
+  extractingPlanetId: string | null; // active drive-by colony cargo pickup planet
   extractAccumulator: number;
+  mercenaryHeat: number; // 0..1 elevated by colony drive-by cargo pickups
   alive: boolean;
   respawnTimer: number;
   lastDeathLostCargo: Record<ResourceId, number> | null;
@@ -143,12 +148,13 @@ export interface Planet {
   maxDefenseHp: number;
   turretCooldown: number;
   hasRelay: boolean;
-  assimilationProgress: number; // 0..100 for peaceful conversion
+  assimilationProgress: number; // 0..100 for diplomatic conversion
   stripMined: boolean;
   richness: Record<'silica' | 'helium' | 'aether' | 'biospice', number>; // 0..1
   stockpile: Record<ResourceId, number>;
   productionTimer: number;
   craftTimer: number;
+  supplyBonus: number; // 0..2 boosted by Extraction->Refining->Manufacturing supply chain
   shopParts: ShipPart[];
   hasRuins: boolean;
   ruinsClaimed: boolean;
@@ -168,13 +174,17 @@ export interface Station {
   shopParts: ShipPart[];
 }
 
-export type EnemyKind = 'bandit' | 'smuggler' | 'patrol' | 'bounty';
+export type EnemyKind = 'bandit' | 'smuggler' | 'patrol' | 'bounty' | 'trader' | 'mercenary';
+
+export type ShipDisposition = 'friendly' | 'neutral' | 'hostile';
 
 export interface EnemyShip {
   id: string;
   name: string;
   kind: EnemyKind;
   faction: OwnerFactionId;
+  disposition: ShipDisposition;
+  provoked: boolean;
   x: number;
   y: number;
   vx: number;
@@ -182,6 +192,9 @@ export interface EnemyShip {
   angle: number;
   hp: number;
   maxHp: number;
+  shield: number;
+  maxShield: number;
+  shieldCooldown: number;
   speed: number;
   damage: number;
   range: number;
@@ -190,6 +203,8 @@ export interface EnemyShip {
   tier: number;
   homeX: number;
   homeY: number;
+  destX?: number;
+  destY?: number;
   routeRaidId?: string;
   bountyQuestId?: string;
   stolenCargo: Partial<Record<ResourceId, number>>;
@@ -233,7 +248,7 @@ export interface ProbeEntity {
   progress: number; // 0..1
 }
 
-export type RouteKind = 'trade' | 'manufacturing';
+export type RouteKind = 'trade' | 'refining' | 'manufacturing';
 
 export interface TradeRoute {
   id: string;
@@ -328,6 +343,8 @@ export interface GameState {
 
 export type GameCommand =
   | { type: 'set_input'; playerId: PlayerId; input: ShipInputState }
+  | { type: 'attack_ship'; playerId: PlayerId; shipId: string }
+  | { type: 'attack_route'; playerId: PlayerId; routeId: string }
   | { type: 'launch_probe'; playerId: PlayerId; planetId: string }
   | { type: 'colonize_planet'; playerId: PlayerId; planetId: string; focus: ColonyFocus }
   | { type: 'set_colony_focus'; playerId: PlayerId; planetId: string; focus: ColonyFocus }

@@ -330,12 +330,15 @@ function spawnBountyBossNear(
   const y = planet.y + Math.sin(angle) * dist;
   const tier = Math.max(1, Math.min(4, planet.ring));
   const maxHp = 180 + tier * 115;
+  const maxShield = 40 + tier * 20;
 
   const boss: EnemyShip = {
     id: nextId('enemy'),
     name: quest.bountyTargetName ?? 'Wanted Raider',
     kind: 'bounty',
     faction: 'bandit',
+    disposition: 'hostile',
+    provoked: false,
     x,
     y,
     vx: 0,
@@ -343,6 +346,9 @@ function spawnBountyBossNear(
     angle: angle + Math.PI,
     hp: maxHp,
     maxHp,
+    shield: maxShield,
+    maxShield,
+    shieldCooldown: 0,
     speed: 175 + tier * 14,
     damage: 13 + tier * 5,
     range: 420,
@@ -352,7 +358,7 @@ function spawnBountyBossNear(
     homeX: planet.x,
     homeY: planet.y,
     bountyQuestId: quest.id,
-    stolenCargo: {},
+    stolenCargo: { alloys: rng.int(2, 4) },
   };
 
   state.enemies.push(boss);

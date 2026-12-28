@@ -17,6 +17,7 @@ import type {
   PlayerId,
   ProbeEntity,
   RouteKind,
+  ShipDisposition,
   Station,
 } from '../core/types';
 import { createFogOverlayMaterial, createLoFiPlanetMaterial } from './shaders';
@@ -74,8 +75,13 @@ interface EnemyVisual {
   shipGroup: THREE.Group;
   hpBarGroup: THREE.Group;
   hpFill: THREE.Mesh;
+  shieldFill: THREE.Mesh | null;
   kind: EnemyShip['kind'];
   faction: OwnerFactionId;
+  disposition: ShipDisposition;
+  hasShieldBar: boolean;
+  prevShield: number;
+  shieldFlash: number;
 }
 
 interface LootVisual {
@@ -876,7 +882,7 @@ export class SceneRenderer {
     const planetById = new Map<string, Planet>();
     for (const p of state.planets) planetById.set(p.id, p);
 
-    // Trade & manufacturing routes at z = -20
+    // Trade, refining & manufacturing routes at z = -20
     for (const route of state.routes) {
       const fromP = planetById.get(route.fromPlanetId);
       const toP = planetById.get(route.toPlanetId);
@@ -885,8 +891,10 @@ export class SceneRenderer {
       const color = route.disrupted
         ? 0xd46b54
         : route.kind === 'trade'
-        ? 0x7ea88e
-        : 0xe8a863;
+        ? 0xe8a863
+        : route.kind === 'refining'
+        ? 0x9ec4a3
+        : 0xd98c5f;
       const opacity = route.disrupted
         ? 0.45 + 0.35 * Math.abs(Math.sin(this.animTime * 5.2))
         : route.active
@@ -1138,33 +1146,69 @@ export class SceneRenderer {
     return { group, crate, spinSpeed: 2.1 };
   }
 
-  private createEnemyHpBar(width: number): { group: THREE.Group; fill: THREE.Mesh } {
+  private createEnemyHpBar(
+    width: number,
+    hasShield: boolean
+  ): { group: THREE.Group; hpFill: THREE.Mesh; shieldFill: THREE.Mesh | null } {
     const group = new THREE.Group();
+    const hpHeight = 6;
+    const shieldHeight = 4;
+    const gap = 2;
+    const pad = 1.5;
+
+    const innerHeight = hasShield ? hpHeight + gap + shieldHeight : hpHeight;
+    const frameHeight = innerHeight + pad * 2;
+    const frameCenterY = hasShield ? (gap + shieldHeight) * 0.5 : 0;
+
     const bg = new THREE.Mesh(
-      new THREE.PlaneGeometry(width + 2, 5.2),
+      new THREE.PlaneGeometry(width + pad * 2, frameHeight),
       new THREE.MeshBasicMaterial({
-        color: 0x141722,
+        color: 0x0c0f18,
         transparent: true,
-        opacity: 0.82,
+        opacity: 0.88,
         depthWrite: false,
       })
     );
+    bg.position.set(0, frameCenterY, 0);
+    bg.renderOrder = 20;
     group.add(bg);
 
-    const fillGeo = new THREE.PlaneGeometry(width, 3.0);
+    const hpGeo = new THREE.PlaneGeometry(width, hpHeight);
     // Shift geometry so scaling X shrinks from left edge cleanly
-    fillGeo.translate(width / 2, 0, 0);
-    const fill = new THREE.Mesh(
-      fillGeo,
+    hpGeo.translate(width / 2, 0, 0);
+    const hpFill = new THREE.Mesh(
+      hpGeo,
       new THREE.MeshBasicMaterial({
-        color: 0xd46b54,
+        color: 0xe86b52,
+        transparent: true,
+        opacity: 1,
         depthWrite: false,
       })
     );
-    fill.position.set(-width / 2, 0, 0.05);
-    group.add(fill);
+    hpFill.position.set(-width / 2, 0, 0.15);
+    hpFill.renderOrder = 21;
+    group.add(hpFill);
 
-    return { group, fill };
+    let shieldFill: THREE.Mesh | null = null;
+    if (hasShield) {
+      const shieldY = hpHeight * 0.5 + gap + shieldHeight * 0.5;
+      const shieldGeo = new THREE.PlaneGeometry(width, shieldHeight);
+      shieldGeo.translate(width / 2, 0, 0);
+      shieldFill = new THREE.Mesh(
+        shieldGeo,
+        new THREE.MeshBasicMaterial({
+          color: 0x9be2f5,
+          transparent: true,
+          opacity: 1,
+          depthWrite: false,
+        })
+      );
+      shieldFill.position.set(-width / 2, shieldY, 0.15);
+      shieldFill.renderOrder = 21;
+      group.add(shieldFill);
+    }
+
+    return { group, hpFill, shieldFill };
   }
 
   private syncEnemies(state: GameState, dt: number): void {
@@ -1178,8 +1222,17 @@ export class SceneRenderer {
         focusedEnemy = enemy;
       }
 
+      const hasShieldBar = enemy.maxShield > 0;
       let vis = this.enemyVisuals.get(enemy.id);
-      if (!vis || vis.kind !== enemy.kind || vis.faction !== enemy.faction) {
+      if (
+        !vis ||
+        vis.kind !== enemy.kind ||
+        vis.faction !== enemy.faction ||
+        vis.disposition !== enemy.disposition ||
+        vis.hasShieldBar !== hasShieldBar
+      ) {
+        const prevShield = vis ? vis.prevShield : enemy.shield;
+        const shieldFlash = vis ? vis.shieldFlash : 0;
         if (vis) {
           this.scene.remove(vis.root);
           disposeObjectTree(vis.root);
@@ -1188,9 +1241,12 @@ export class SceneRenderer {
         const shipGroup = buildEnemyShipGroup(enemy);
         root.add(shipGroup);
 
-        const barWidth = enemy.kind === 'bounty' ? 46 : 30;
-        const { group: hpBarGroup, fill: hpFill } = this.createEnemyHpBar(barWidth);
-        hpBarGroup.position.set(0, enemy.kind === 'bounty' ? 32 : 21, 0.6);
+        const barWidth = enemy.kind === 'bounty' ? 64 : 48;
+        const { group: hpBarGroup, hpFill, shieldFill } = this.createEnemyHpBar(
+          barWidth,
+          hasShieldBar
+        );
+        hpBarGroup.position.set(0, enemy.kind === 'bounty' ? 39 : 28, 0.9);
         root.add(hpBarGroup);
 
         this.scene.add(root);
@@ -1199,8 +1255,13 @@ export class SceneRenderer {
           shipGroup,
           hpBarGroup,
           hpFill,
+          shieldFill,
           kind: enemy.kind,
           faction: enemy.faction,
+          disposition: enemy.disposition,
+          hasShieldBar,
+          prevShield,
+          shieldFlash,
         };
         this.enemyVisuals.set(enemy.id, vis);
       }
@@ -1215,14 +1276,54 @@ export class SceneRenderer {
           0.55 + 0.25 * Math.sin(this.animTime * 3.5);
       }
 
-      const ratio = Math.max(0, Math.min(1, enemy.hp / Math.max(1, enemy.maxHp)));
-      const showHp = ratio < 0.999 || enemy.kind === 'bounty' || enemy.id === localFocusId;
-      vis.hpBarGroup.visible = showHp;
-      if (showHp) {
-        vis.hpFill.scale.x = Math.max(0.02, ratio);
-        (vis.hpFill.material as THREE.MeshBasicMaterial).color.setHex(
-          enemy.kind === 'bounty' ? 0xe8a863 : 0xd46b54
-        );
+      // Shield hit detection & shimmer
+      if (enemy.shield < vis.prevShield - 0.5) {
+        vis.shieldFlash = 0.28;
+      }
+      vis.prevShield = enemy.shield;
+      vis.shieldFlash = Math.max(0, vis.shieldFlash - dt);
+
+      const shieldRing = vis.shipGroup.userData.shieldRing as THREE.Mesh | null | undefined;
+      if (shieldRing) {
+        const sMat = shieldRing.material as THREE.MeshBasicMaterial;
+        if (vis.shieldFlash > 0) {
+          shieldRing.visible = true;
+          sMat.color.setHex(0xcbeeff);
+          sMat.opacity = 0.34 + (vis.shieldFlash / 0.28) * 0.56;
+        } else if (enemy.shield > 0) {
+          shieldRing.visible = true;
+          sMat.color.setHex(0x8ecde0);
+          sMat.opacity = 0.2 + 0.08 * Math.sin(this.animTime * 3.8 + enemy.x * 0.03);
+        } else {
+          shieldRing.visible = false;
+        }
+      }
+
+      // Visible for ALL surrounding ships within 720 world units of camera
+      const distToCam = Math.hypot(enemy.x - this.camX, enemy.y - this.camY);
+      const showBars = distToCam <= 720 || enemy.id === localFocusId;
+      vis.hpBarGroup.visible = showBars;
+      if (showBars) {
+        const hpRatio = Math.max(0, Math.min(1, enemy.hp / Math.max(1, enemy.maxHp)));
+        vis.hpFill.visible = hpRatio > 0.002;
+        if (vis.hpFill.visible) {
+          vis.hpFill.scale.x = Math.max(0.02, hpRatio);
+        }
+        const hpColor =
+          enemy.disposition === 'hostile'
+            ? 0xd46b54
+            : enemy.disposition === 'friendly'
+            ? 0x7ea88e
+            : 0xe8c47d;
+        (vis.hpFill.material as THREE.MeshBasicMaterial).color.setHex(hpColor);
+
+        if (vis.shieldFill && enemy.maxShield > 0) {
+          const shieldRatio = Math.max(0, Math.min(1, enemy.shield / Math.max(1, enemy.maxShield)));
+          vis.shieldFill.visible = shieldRatio > 0.002;
+          if (vis.shieldFill.visible) {
+            vis.shieldFill.scale.x = Math.max(0.02, shieldRatio);
+          }
+        }
       }
     }
 

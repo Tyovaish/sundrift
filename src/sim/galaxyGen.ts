@@ -102,15 +102,15 @@ function makeRichness(
 
 function defaultFocusForBiome(biome: BiomeType, rng: SeededRng): ColonyFocus {
   if (biome === 'terracotta' || biome === 'basalt') {
-    return rng.next() < 0.65 ? 'extraction' : 'industrial';
+    return rng.next() < 0.65 ? 'extraction' : 'manufacturing';
   }
   if (biome === 'amber_gas') {
-    return rng.next() < 0.6 ? 'industrial' : 'extraction';
+    return rng.next() < 0.6 ? 'refining' : 'extraction';
   }
   if (biome === 'dusk_ice') {
     return 'science';
   }
-  return rng.next() < 0.7 ? 'culture' : 'science';
+  return rng.next() < 0.55 ? 'refining' : 'science';
 }
 
 function generateShopParts(
@@ -258,6 +258,7 @@ export function createPlayerShip(
     weaponCooldowns: [0],
     extractingPlanetId: null,
     extractAccumulator: 0,
+    mercenaryHeat: 0,
     alive: true,
     respawnTimer: 0,
     lastDeathLostCargo: null,
@@ -359,6 +360,12 @@ export function createInitialGameState(
       const name = PLANET_NAMES[nameIdx % PLANET_NAMES.length];
       nameIdx++;
 
+      const initialStockpile = emptyCargo();
+      if (isHomeworld) {
+        initialStockpile.silica = 6;
+        initialStockpile.helium = 4;
+      }
+
       planets.push({
         id: nextId('planet'),
         name: isHomeworld ? `${FACTIONS[faction].name.split(' ')[0]} Haven` : name,
@@ -380,9 +387,10 @@ export function createInitialGameState(
         assimilationProgress: 0,
         stripMined: false,
         richness: makeRichness(rng, biome, isHomeworld),
-        stockpile: emptyCargo(),
+        stockpile: initialStockpile,
         productionTimer: 0,
         craftTimer: 0,
+        supplyBonus: 0,
         shopParts: generateShopParts(rng, nextId, spec.ring, isHomeworld ? 0.05 : 0.1 * (spec.ring - 1)),
         hasRuins: !isHomeworld && rng.next() < 0.36,
         ruinsClaimed: false,
@@ -460,8 +468,104 @@ export function createInitialGameState(
     [],
   );
 
-  // Initial roaming bandits & rival patrols
+  // Initial ambient ships across Rings 1-4 (~18-20 ships)
   const enemies: EnemyShip[] = [];
+  const factionShort = FACTIONS[faction].name.split(' ')[0];
+
+  const pickDest = (): { x: number; y: number } => {
+    const allPorts = [...planets, ...stations];
+    const target = rng.pick(allPorts);
+    return { x: target.x, y: target.y };
+  };
+
+  // Friendly faction traders & patrols (4 ships across Rings 1-2)
+  for (let i = 0; i < 4; i++) {
+    const isPatrol = i >= 2;
+    const anchor = i === 0 ? homeworld : stations[i % stations.length];
+    const a = rng.range(0, Math.PI * 2);
+    const dist = rng.range(160, 320);
+    const ex = Math.round(anchor.x + Math.cos(a) * dist);
+    const ey = Math.round(anchor.y + Math.sin(a) * dist);
+    const dest = pickDest();
+    const maxShield = isPatrol ? 36 : 20;
+    const hp = isPatrol ? 105 : 85;
+    enemies.push({
+      id: nextId('enemy'),
+      name: isPatrol ? `${factionShort} Cruiser` : `${factionShort} Freighter`,
+      kind: isPatrol ? 'patrol' : 'trader',
+      faction,
+      disposition: 'friendly',
+      provoked: false,
+      x: ex,
+      y: ey,
+      vx: 0,
+      vy: 0,
+      angle: a,
+      hp,
+      maxHp: hp,
+      shield: maxShield,
+      maxShield,
+      shieldCooldown: 0,
+      speed: isPatrol ? 155 : 125,
+      damage: isPatrol ? 12 : 8,
+      range: 340,
+      fireRate: 1.35,
+      fireCooldown: 0.4,
+      tier: isPatrol ? 2 : 1,
+      homeX: anchor.x,
+      homeY: anchor.y,
+      destX: dest.x,
+      destY: dest.y,
+      stolenCargo: isPatrol
+        ? { alloys: rng.int(1, 2) }
+        : { [rng.pick(['silica', 'helium', 'alloys'] as const)]: rng.int(2, 4) },
+    });
+  }
+
+  // Neutral independent traders across Rings 1-3 (4 ships)
+  for (let i = 0; i < 4; i++) {
+    const ring = (i % 3) + 1;
+    const a = rng.range(0, Math.PI * 2);
+    const r = ring === 1 ? rng.range(520, 760) : rng.range(1150 + (ring - 2) * 800, 1650 + (ring - 2) * 800);
+    const ex = Math.round(Math.cos(a) * r);
+    const ey = Math.round(Math.sin(a) * r);
+    const dest = pickDest();
+    const maxShield = 22 + ring * 6;
+    const hp = 80 + ring * 22;
+    const cargoPool = ['silica', 'helium', 'biospice', 'aether', 'alloys'] as const;
+    enemies.push({
+      id: nextId('enemy'),
+      name: rng.pick(['Free Hauler', 'Drift Merchant', 'Nomad Tanker', 'Guild Courier']),
+      kind: 'trader',
+      faction: 'neutral',
+      disposition: 'neutral',
+      provoked: false,
+      x: ex,
+      y: ey,
+      vx: 0,
+      vy: 0,
+      angle: a + Math.PI * 0.5,
+      hp,
+      maxHp: hp,
+      shield: maxShield,
+      maxShield,
+      shieldCooldown: 0,
+      speed: 120 + ring * 8,
+      damage: 8 + ring * 2,
+      range: 320,
+      fireRate: 1.2,
+      fireCooldown: 0.5,
+      tier: ring,
+      homeX: ex,
+      homeY: ey,
+      destX: dest.x,
+      destY: dest.y,
+      stolenCargo: {
+        [rng.pick(cargoPool)]: rng.int(2, 4),
+        [rng.pick(['alloys', 'helium'] as const)]: rng.int(1, 2),
+      },
+    });
+  }
 
   // Ring 1: 2 mild bandits placed far from homeworld
   for (let i = 0; i < 2; i++) {
@@ -474,6 +578,8 @@ export function createInitialGameState(
       name: i === 0 ? 'Dust Skiff' : 'Drift Prowler',
       kind: 'bandit',
       faction: 'bandit',
+      disposition: 'hostile',
+      provoked: false,
       x: ex,
       y: ey,
       vx: 0,
@@ -481,6 +587,9 @@ export function createInitialGameState(
       angle: farAngle,
       hp: 65,
       maxHp: 65,
+      shield: 0,
+      maxShield: 0,
+      shieldCooldown: 0,
       speed: 145,
       damage: 7,
       range: 310,
@@ -489,15 +598,16 @@ export function createInitialGameState(
       tier: 1,
       homeX: ex,
       homeY: ey,
-      stolenCargo: {},
+      stolenCargo: { [rng.pick(['silica', 'helium'] as const)]: rng.int(1, 3) },
     });
   }
 
-  // Rival patrols & deeper ring bandits/smugglers
+  // Rival patrols on rival planets (with rechargeable shields!)
   for (const planet of planets) {
     if (planet.ring >= 2 && planet.owner !== 'neutral' && planet.owner !== faction) {
       const tier = planet.ring;
-      const hp = 80 + tier * 42;
+      const hp = 80 + tier * 38;
+      const maxShield = 26 + tier * 14;
       const a = rng.range(0, Math.PI * 2);
       const ex = planet.x + Math.cos(a) * (planet.orbitRadius + 60);
       const ey = planet.y + Math.sin(a) * (planet.orbitRadius + 60);
@@ -506,6 +616,8 @@ export function createInitialGameState(
         name: `${FACTIONS[planet.owner as FactionId].name.split(' ')[0]} Patrol`,
         kind: 'patrol',
         faction: planet.owner,
+        disposition: 'hostile',
+        provoked: false,
         x: ex,
         y: ey,
         vx: 0,
@@ -513,6 +625,9 @@ export function createInitialGameState(
         angle: a + Math.PI / 2,
         hp,
         maxHp: hp,
+        shield: maxShield,
+        maxShield,
+        shieldCooldown: 0,
         speed: 155 + tier * 10,
         damage: 9 + tier * 4,
         range: 350,
@@ -521,25 +636,28 @@ export function createInitialGameState(
         tier,
         homeX: planet.x,
         homeY: planet.y,
-        stolenCargo: {},
+        stolenCargo: { alloys: rng.int(1, 2) },
       });
     }
   }
 
-  // A few deep-space bandits/smugglers in Rings 2-4
-  for (let i = 0; i < 4; i++) {
+  // Deep-space bandits & smugglers in Rings 2-4
+  for (let i = 0; i < 3; i++) {
     const ring = rng.int(2, 4);
     const a = rng.range(0, Math.PI * 2);
     const r = rng.range(1150 + (ring - 2) * 800, 1650 + (ring - 2) * 850);
     const ex = Math.round(Math.cos(a) * r);
     const ey = Math.round(Math.sin(a) * r);
-    const isSmuggler = rng.next() < 0.4;
-    const hp = 75 + ring * 45;
+    const isSmuggler = rng.next() < 0.45;
+    const hp = 75 + ring * 42;
+    const maxShield = isSmuggler ? 20 + ring * 8 : 0;
     enemies.push({
       id: nextId('enemy'),
       name: isSmuggler ? 'Shadow Smuggler' : 'Dusk Raider',
       kind: isSmuggler ? 'smuggler' : 'bandit',
       faction: 'bandit',
+      disposition: 'hostile',
+      provoked: false,
       x: ex,
       y: ey,
       vx: 0,
@@ -547,6 +665,9 @@ export function createInitialGameState(
       angle: a,
       hp,
       maxHp: hp,
+      shield: maxShield,
+      maxShield,
+      shieldCooldown: 0,
       speed: 165 + ring * 12,
       damage: 10 + ring * 4,
       range: 340,
@@ -555,7 +676,9 @@ export function createInitialGameState(
       tier: ring,
       homeX: ex,
       homeY: ey,
-      stolenCargo: isSmuggler ? { contraband: rng.int(1, 3) } : {},
+      stolenCargo: isSmuggler
+        ? { contraband: rng.int(1, 3) }
+        : { [rng.pick(['silica', 'aether', 'alloys'] as const)]: rng.int(1, 3) },
     });
   }
 

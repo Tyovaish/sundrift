@@ -1,7 +1,19 @@
 import { RARITY_META } from '../core/constants';
-import type { GameState, PartSlotType, PlayerShip, Rarity, ShipPart } from '../core/types';
+import type {
+  ComputedShipStats,
+  GameState,
+  PartSlotType,
+  PlayerShip,
+  Rarity,
+  ShipPart,
+} from '../core/types';
 import type { IGameTransport } from '../net/transport';
-import { computeShipStats, formatPartSummary, getCargoUsed } from '../sim/lootGen';
+import {
+  canEquipPart,
+  computeShipStats,
+  formatPartSummary,
+  getCargoUsed,
+} from '../sim/lootGen';
 
 const RARITY_ORDER: Record<Rarity, number> = {
   relic: 4,
@@ -60,6 +72,17 @@ export class ShipLoadoutSheet {
       0,
     );
 
+    const energyPct = Math.max(
+      0,
+      Math.min(100, Math.round((stats.usedEnergy / Math.max(1, stats.maxEnergy)) * 100)),
+    );
+    const energyColor =
+      stats.usedEnergy > stats.maxEnergy
+        ? '#d46b54'
+        : energyPct >= 85
+          ? '#e8a863'
+          : '#7ea88e';
+
     const slotSpecs: SlotSpec[] = [
       {
         slot: 'weapon',
@@ -67,14 +90,14 @@ export class ShipLoadoutSheet {
         maxSlots: 3,
         unlockedCount: stats.weaponSlots,
         unlockTechForIndex: (idx) =>
-          idx === 1 ? 'Twin Weapon Hardpoint' : 'Tri-Weapon Array',
+          idx === 1 ? 'Twin Weapon Hardpoint' : 'Tri-Weapon Reactor Core',
       },
       {
         slot: 'storage',
         label: 'Cargo Bays',
         maxSlots: 2,
         unlockedCount: stats.storageSlots,
-        unlockTechForIndex: () => 'Expanded Hull Frame',
+        unlockTechForIndex: () => 'Expanded Reactor Frame',
       },
       {
         slot: 'thruster',
@@ -95,7 +118,7 @@ export class ShipLoadoutSheet {
         label: 'Utility Modules',
         maxSlots: 2,
         unlockedCount: stats.utilitySlots,
-        unlockTechForIndex: () => 'Expanded Hull Frame',
+        unlockTechForIndex: () => 'Expanded Reactor Frame',
       },
     ];
 
@@ -136,9 +159,12 @@ export class ShipLoadoutSheet {
           items.push(`
             <div class="sd-card" style="padding:9px 10px;border-color:${esc(rarity.color)}66;">
               <div class="sd-between">
-                <div>
-                  <div class="sd-title" style="font-size:13px;color:${esc(rarity.color)};">${esc(equipped.name)}</div>
-                  <div class="sd-mono" style="font-size:11px;color:#d6d0c4;margin-top:2px;">${esc(formatPartSummary(equipped))}</div>
+                <div style="min-width:0;">
+                  <div class="sd-row" style="gap:6px;">
+                    <span class="sd-title" style="font-size:13px;color:${esc(rarity.color)};">${esc(equipped.name)}</span>
+                    <span class="sd-badge amber sd-mono">⚡${equipped.energyCost}</span>
+                  </div>
+                  <div class="sd-mono" style="font-size:11px;color:#d6d0c4;margin-top:3px;">${esc(formatPartSummary(equipped))}</div>
                 </div>
                 <button type="button" class="sd-btn sm" data-unequip-slot="${esc(spec.slot)}" data-unequip-idx="${i}">
                   Unequip
@@ -163,18 +189,25 @@ export class ShipLoadoutSheet {
 
     const invHtml =
       sortedInventory.length === 0
-        ? `<div class="sd-card"><div class="sd-sub">Loot inventory empty. Destroy bandits, raid smugglers, or visit port Salvage Shops to find ship parts.</div></div>`
+        ? `<div class="sd-card"><div class="sd-sub">Loot inventory empty. Destroy hostile ships, raid trade lanes, or visit Manufacturing & Salvage ports to find ship parts.</div></div>`
         : sortedInventory
             .map((part: ShipPart) => {
               const rarity = RARITY_META[part.rarity];
+              const check = canEquipPart(player, state.unlockedTechs, part);
+              const equipText = check.ok
+                ? 'Equip'
+                : `Need ${check.resultingEnergy}/${check.maxEnergy}⚡`;
               return `
                 <div class="sd-card" style="padding:10px 11px;border-color:${esc(rarity.color)}55;">
                   <div class="sd-between">
                     <div>
-                      <div class="sd-title" style="font-size:13px;color:${esc(rarity.color)};">${esc(part.name)}</div>
+                      <div class="sd-title" style="color:${esc(rarity.color)};">${esc(part.name)}</div>
                       <div class="sd-sub" style="font-size:11px;text-transform:uppercase;">${esc(part.slot)} · Tier ${part.tier}</div>
                     </div>
-                    <span class="sd-badge" style="color:${esc(rarity.color)};border-color:${esc(rarity.color)};">${esc(rarity.name)}</span>
+                    <div class="sd-row" style="gap:5px;">
+                      <span class="sd-badge amber sd-mono">⚡${part.energyCost}</span>
+                      <span class="sd-badge" style="color:${esc(rarity.color)};border-color:${esc(rarity.color)};">${esc(rarity.name)}</span>
+                    </div>
                   </div>
                   <div class="sd-mono" style="font-size:11px;color:#d6d0c4;margin-top:5px;">
                     ${esc(formatPartSummary(part))}
@@ -183,8 +216,8 @@ export class ShipLoadoutSheet {
                     <button type="button" class="sd-btn sm danger" data-scrap-part="${esc(part.id)}">
                       Scrap (+CR)
                     </button>
-                    <button type="button" class="sd-btn sm primary" data-equip-part="${esc(part.id)}">
-                      Equip
+                    <button type="button" class="sd-btn sm primary" data-equip-part="${esc(part.id)}" ${check.ok ? '' : 'disabled'}>
+                      ${esc(equipText)}
                     </button>
                   </div>
                 </div>
@@ -194,6 +227,23 @@ export class ShipLoadoutSheet {
 
     container.innerHTML = `
       <div class="sd-stack">
+        <div class="sd-card amber">
+          <div class="sd-between">
+            <span class="sd-title">Ship Reactor Energy</span>
+            <span class="sd-mono" style="font-size:13px;font-weight:700;color:${esc(energyColor)};">
+              ⚡ ${stats.usedEnergy} / ${stats.maxEnergy} Energy
+            </span>
+          </div>
+          <div class="sd-bar-track" style="margin-top:7px;height:9px;">
+            <div class="sd-bar-fill" style="width:${energyPct}%;background:${esc(energyColor)};"></div>
+          </div>
+          <div class="sd-sub" style="font-size:11px;margin-top:6px;">
+            Balance weapons, cargo bays, and thrusters within your reactor limit.
+          </div>
+        </div>
+
+        ${this.renderShipSchematic(player, stats)}
+
         <div class="sd-section-hdr">Computed Ship Telemetry</div>
         <div class="sd-grid-4">
           <div class="sd-stat-box">
@@ -239,6 +289,81 @@ export class ShipLoadoutSheet {
 
     container.scrollTop = prevScroll;
     this.bindEvents(container, state);
+  }
+
+  private renderShipSchematic(player: PlayerShip, stats: ComputedShipStats): string {
+    const node = (
+      label: string,
+      cx: number,
+      cy: number,
+      w: number,
+      h: number,
+      slot: PartSlotType,
+      idx: number,
+      unlockedCount: number,
+    ): string => {
+      const locked = idx >= unlockedCount;
+      const part = !locked ? player.loadout[slot]?.[idx] ?? null : null;
+      const rarityColor = part ? RARITY_META[part.rarity].color : '';
+
+      const fill = locked
+        ? '#121521'
+        : part
+          ? `${rarityColor}33`
+          : '#161a29';
+      const stroke = locked
+        ? 'rgba(169,176,194,0.28)'
+        : part
+          ? rarityColor
+          : 'rgba(232,168,99,0.55)';
+      const dash = locked || !part ? 'stroke-dasharray="3 2"' : '';
+      const textFill = locked
+        ? '#6f778c'
+        : part
+          ? '#f2e7d3'
+          : '#a9b0c2';
+
+      return `
+        <g opacity="${locked ? '0.6' : '1'}">
+          <rect x="${cx - w / 2}" y="${cy - h / 2}" width="${w}" height="${h}" rx="5"
+            fill="${esc(fill)}" stroke="${esc(stroke)}" stroke-width="1.4" ${dash} />
+          <text x="${cx}" y="${cy + 3.5}" text-anchor="middle"
+            font-family="IBM Plex Mono, monospace" font-size="9.5" font-weight="600"
+            fill="${esc(textFill)}">${esc(label)}</text>
+        </g>
+      `;
+    };
+
+    return `
+      <div class="sd-card" style="padding:10px 12px;">
+        <div class="sd-between" style="margin-bottom:6px;">
+          <span class="sd-section-hdr" style="margin:0;">Hardpoint Schematic</span>
+          <div class="sd-row" style="gap:8px;font-size:10px;color:#a9b0c2;">
+            <span>● Filled</span>
+            <span>◌ Open</span>
+            <span style="opacity:0.6;">✕ Locked</span>
+          </div>
+        </div>
+        <svg viewBox="0 0 260 152" width="100%" style="display:block;max-height:148px;" aria-label="Top-down ship hardpoint schematic">
+          <!-- Hull silhouette -->
+          <polygon points="130,8 158,42 232,88 222,114 162,102 152,134 108,134 98,102 38,114 28,88 102,42"
+            fill="#191e2e" stroke="rgba(242,231,211,0.2)" stroke-width="1.3" stroke-linejoin="round" />
+          <line x1="130" y1="14" x2="130" y2="128" stroke="rgba(242,231,211,0.08)" stroke-width="1" />
+
+          ${node('W1', 130, 26, 30, 18, 'weapon', 0, stats.weaponSlots)}
+          ${node('W2', 74, 54, 30, 18, 'weapon', 1, stats.weaponSlots)}
+          ${node('W3', 186, 54, 30, 18, 'weapon', 2, stats.weaponSlots)}
+
+          ${node('U1', 46, 92, 30, 18, 'utility', 0, stats.utilitySlots)}
+          ${node('S1', 90, 84, 30, 18, 'storage', 0, stats.storageSlots)}
+          ${node('HULL', 130, 84, 38, 20, 'hull', 0, 1)}
+          ${node('S2', 170, 84, 30, 18, 'storage', 1, stats.storageSlots)}
+          ${node('U2', 214, 92, 30, 18, 'utility', 1, stats.utilitySlots)}
+
+          ${node('THR', 130, 126, 38, 18, 'thruster', 0, 1)}
+        </svg>
+      </div>
+    `;
   }
 
   private computeSignature(state: GameState, player: PlayerShip): string {

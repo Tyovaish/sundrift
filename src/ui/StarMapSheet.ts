@@ -55,12 +55,12 @@ function focusGlyph(focus: ColonyFocus): string {
   switch (focus) {
     case 'extraction':
       return '⛏';
-    case 'industrial':
-      return '⚙';
+    case 'refining':
+      return '◈';
     case 'science':
       return '⚛';
-    case 'culture':
-      return '✦';
+    case 'manufacturing':
+      return '⚙';
   }
 }
 
@@ -196,7 +196,7 @@ export class StarMapSheet {
       const dy = ev.clientY - this.dragStartY;
       this.dragMoved = Math.max(this.dragMoved, Math.hypot(dx, dy));
       this.panX = this.dragPanStartX - dx / this.zoom;
-      this.panY = this.dragPanStartY - dy / this.zoom;
+      this.panY = this.dragPanStartY + dy / this.zoom;
       this.drawMap();
     });
 
@@ -234,7 +234,7 @@ export class StarMapSheet {
     const sx = clientX - rect.left;
     const sy = clientY - rect.top;
     const wx = (sx - rect.width * 0.5) / this.zoom + this.panX;
-    const wy = (sy - rect.height * 0.5) / this.zoom + this.panY;
+    const wy = -(sy - rect.height * 0.5) / this.zoom + this.panY;
 
     let bestId: string | null = null;
     let bestScreenDist = 28;
@@ -288,8 +288,9 @@ export class StarMapSheet {
     ctx.fillStyle = '#0f121b';
     ctx.fillRect(0, 0, w, h);
 
-    const toScreenX = (wx: number): number => (wx - this.panX) * this.zoom + w * 0.5;
-    const toScreenY = (wy: number): number => (wy - this.panY) * this.zoom + h * 0.5;
+    // North/Up on Star Map = +Y in Three.js world space
+    const toScreenX = (wx: number): number => w * 0.5 + (wx - this.panX) * this.zoom;
+    const toScreenY = (wy: number): number => h * 0.5 - (wy - this.panY) * this.zoom;
     const cx0 = toScreenX(0);
     const cy0 = toScreenY(0);
 
@@ -312,7 +313,7 @@ export class StarMapSheet {
     }
     ctx.restore();
 
-    // Trade & Manufacturing routes
+    // Trade, Refining & Manufacturing routes
     const nowSec = performance.now() * 0.001;
     const pulse = 0.55 + 0.45 * Math.sin(nowSec * 5.2);
     for (const route of state.routes) {
@@ -336,8 +337,10 @@ export class StarMapSheet {
       } else {
         ctx.strokeStyle =
           route.kind === 'manufacturing'
-            ? 'rgba(232, 168, 99, 0.55)'
-            : 'rgba(126, 168, 142, 0.55)';
+            ? 'rgba(212, 107, 84, 0.6)'
+            : route.kind === 'refining'
+              ? 'rgba(232, 168, 99, 0.6)'
+              : 'rgba(126, 168, 142, 0.55)';
         ctx.lineWidth = 1.5;
         ctx.setLineDash([4, 4]);
       }
@@ -400,6 +403,37 @@ export class StarMapSheet {
       ctx.drawImage(this.fogCanvas, 0, 0, w, h);
     }
 
+    // Track placed label bounding boxes to prevent overlap (especially Ring 1)
+    const placedLabels: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
+    const placeLabel = (text: string, sx: number, baseY: number): number => {
+      ctx.font = '500 10px "Space Grotesk", sans-serif';
+      const boxW = Math.max(24, ctx.measureText(text).width) + 6;
+      const boxH = 12;
+      const halfW = boxW * 0.5;
+      const offsets = [0, 14, -14, 28, -28, 42, -42];
+      for (const off of offsets) {
+        const y = baseY + off;
+        const x1 = sx - halfW;
+        const x2 = sx + halfW;
+        const y1 = y - boxH + 2;
+        const y2 = y + 2;
+        const overlaps = placedLabels.some(
+          (b) => x1 < b.x2 && x2 > b.x1 && y1 < b.y2 && y2 > b.y1,
+        );
+        if (!overlaps) {
+          placedLabels.push({ x1, y1, x2, y2 });
+          return y;
+        }
+      }
+      placedLabels.push({
+        x1: sx - halfW,
+        y1: baseY - boxH + 2,
+        x2: sx + halfW,
+        y2: baseY + 2,
+      });
+      return baseY;
+    };
+
     // Discovered Stations
     for (const s of state.stations) {
       if (!s.discovered) continue;
@@ -430,10 +464,11 @@ export class StarMapSheet {
         ctx.stroke();
       }
 
+      const labelY = placeLabel(s.name, sx, sy + 18);
       ctx.fillStyle = 'rgba(242, 231, 211, 0.86)';
       ctx.font = '500 10px "Space Grotesk", sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText(s.name, sx, sy + 18);
+      ctx.fillText(s.name, sx, labelY);
     }
 
     // Discovered Planets
@@ -478,10 +513,11 @@ export class StarMapSheet {
         ctx.stroke();
       }
 
+      const labelY = placeLabel(p.name, sx, sy + r + 12);
       ctx.fillStyle = 'rgba(242, 231, 211, 0.9)';
       ctx.font = '500 10px "Space Grotesk", sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText(p.name, sx, sy + r + 12);
+      ctx.fillText(p.name, sx, labelY);
     }
 
     // Quest / Bounty Beacons
@@ -523,7 +559,7 @@ export class StarMapSheet {
 
       ctx.save();
       ctx.translate(sx, sy);
-      ctx.rotate(pl.angle);
+      ctx.rotate(-pl.angle);
       ctx.beginPath();
       ctx.moveTo(8, 0);
       ctx.lineTo(-6, 5);

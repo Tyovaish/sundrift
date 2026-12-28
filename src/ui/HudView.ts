@@ -1,7 +1,6 @@
 import {
   COLONY_FOCUSES,
   FACTIONS,
-  PROBE_COST,
   RESOURCES,
   RESOURCE_LIST,
 } from '../core/constants';
@@ -16,6 +15,7 @@ import type {
   Station,
 } from '../core/types';
 import type { IGameTransport } from '../net/transport';
+import { getProbeCost } from '../sim/colonies';
 import { computeShipStats, getCargoUsed } from '../sim/lootGen';
 
 export type SheetId = 'map' | 'ship' | 'routes' | 'tech' | 'quests' | 'dock';
@@ -474,9 +474,8 @@ export class HudView {
   private updateBanners(state: GameState, player: PlayerShip): void {
     if (!this.bannerStack) return;
     const disruptedRoutes = state.routes.filter((r) => r.ownerId === player.id && r.disrupted);
-    const trackedQuest = state.quests.find((q) => q.accepted && !q.completed && q.tracked);
 
-    const sig = `${disruptedRoutes.map((r) => r.id).join(',')}|${trackedQuest?.id ?? ''}:${trackedQuest?.title ?? ''}`;
+    const sig = disruptedRoutes.map((r) => r.id).join(',');
     if (sig === this.lastBannerSig) return;
     this.lastBannerSig = sig;
 
@@ -487,18 +486,6 @@ export class HudView {
         `<button type="button" class="hud-banner-chip raid" data-banner-sheet="routes">` +
           `<span>⚠ ${count} ROUTE${count > 1 ? 'S' : ''} DISRUPTED BY RAIDERS</span>` +
           `<span>ROUTES ▸</span>` +
-          `</button>`,
-      );
-    }
-    if (trackedQuest) {
-      const targetName =
-        state.planets.find((p) => p.id === trackedQuest.targetPlanetId)?.name ??
-        state.stations.find((s) => s.id === trackedQuest.targetPlanetId)?.name ??
-        'Sector';
-      chips.push(
-        `<button type="button" class="hud-banner-chip quest" data-banner-sheet="quests">` +
-          `<span>⚑ ${esc(trackedQuest.title)} (${esc(targetName)})</span>` +
-          `<span>QUESTS ▸</span>` +
           `</button>`,
       );
     }
@@ -524,6 +511,7 @@ export class HudView {
       const p = orbit.planet;
       const isExtracting = player.extractingPlanetId === p.id;
       const isRivalSiege = p.owner !== 'neutral' && p.owner !== player.faction && p.defenseHp > 0;
+      const stockTotal = RESOURCE_LIST.reduce((sum, r) => sum + (p.stockpile[r] ?? 0), 0);
 
       const tag = p.probed
         ? `${ownerLabel(p.owner, player.faction)} · ${COLONY_FOCUSES[p.focus].short.toUpperCase()}`
@@ -531,16 +519,16 @@ export class HudView {
 
       let sub = '';
       if (isExtracting) {
-        sub = 'Extracting surface resources...';
+        sub = `Drive-by pickup active... · Stockpile: ${stockTotal} units`;
       } else if (isRivalSiege) {
         sub = `Defense HP: ${Math.round(p.defenseHp)} / ${Math.round(p.maxDefenseHp)}`;
       } else if (!p.probed) {
-        const probeCost = FACTIONS[player.faction].freeProbes ? 'FREE' : `${PROBE_COST} CR`;
-        sub = `Launch Probe (${probeCost}) or Dock to trade`;
+        const probeCost = getProbeCost(player.faction);
+        sub = `Launch Probe (${probeCost} CR) or Dock`;
       } else if (p.owner === player.faction) {
-        sub = `Colony Tier ${p.colonyTier} — Dock to manage & collect`;
+        sub = `Colony Tier ${p.colonyTier} · Stockpile: ${stockTotal} units`;
       } else {
-        sub = 'Probed world — Dock to trade or colonize';
+        sub = 'Probed — Dock to colonize for resource extraction';
       }
 
       const orbitSig = `p:${p.id}:${tag}:${sub}:${isExtracting ? 1 : 0}:${isRivalSiege ? 1 : 0}`;
@@ -764,7 +752,7 @@ export class HudView {
     const h = this.waypointLayer.clientHeight || 760;
     const cx = w * 0.5;
     const cy = h * 0.5;
-    const padX = 52;
+    const padX = 70;
     const padTop = 122;
     const padBottom = 116;
 
@@ -781,12 +769,21 @@ export class HudView {
       if (!el) {
         el = document.createElement('div');
         el.className = `sd-waypoint-pin ${item.kind}`;
+        const arrow = document.createElement('span');
+        arrow.className = 'sd-wp-arrow';
+        arrow.style.display = 'inline-block';
+        arrow.textContent = '➤';
+        const text = document.createElement('span');
+        text.className = 'sd-wp-text';
+        el.appendChild(arrow);
+        el.appendChild(text);
         this.waypointLayer.appendChild(el);
         this.waypointPool.set(item.key, el);
       }
 
+      // Three.js +Y is UP; DOM +Y is DOWN
       const ux = dx / dist;
-      const uy = dy / dist;
+      const screenUy = -dy / dist;
       const maxRight = w - padX - cx;
       const maxLeft = cx - padX;
       const maxDown = h - padBottom - cy;
@@ -795,15 +792,23 @@ export class HudView {
       let t = Infinity;
       if (ux > 0.001) t = Math.min(t, maxRight / ux);
       else if (ux < -0.001) t = Math.min(t, -maxLeft / ux);
-      if (uy > 0.001) t = Math.min(t, maxDown / uy);
-      else if (uy < -0.001) t = Math.min(t, -maxUp / uy);
+      if (screenUy > 0.001) t = Math.min(t, maxDown / screenUy);
+      else if (screenUy < -0.001) t = Math.min(t, -maxUp / screenUy);
 
       const px = clamp(cx + ux * t, padX, w - padX);
-      const py = clamp(cy + uy * t, padTop, h - padBottom);
+      const py = clamp(cy + screenUy * t, padTop, h - padBottom);
       const distLabel = dist >= 1000 ? `${(dist / 1000).toFixed(1)}k` : `${Math.round(dist)}`;
       const shortName = item.label.length > 14 ? `${item.label.slice(0, 13)}…` : item.label;
+      const deg = (Math.atan2(screenUy, ux) * 180) / Math.PI;
 
-      el.textContent = `${item.glyph} ${shortName} ${distLabel}`;
+      const arrowEl = el.firstElementChild as HTMLElement | null;
+      const textEl = el.lastElementChild as HTMLElement | null;
+      if (arrowEl) {
+        arrowEl.style.transform = `rotate(${deg.toFixed(1)}deg)`;
+      }
+      if (textEl) {
+        textEl.textContent = `${item.glyph} ${shortName} ${distLabel}`;
+      }
       el.style.transform = `translate3d(${Math.round(px)}px, ${Math.round(py)}px, 0) translate(-50%, -50%)`;
     }
 

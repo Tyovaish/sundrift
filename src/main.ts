@@ -6,7 +6,9 @@ import type { FactionId, GameEvent, GameState } from './core/types';
 import { InputController } from './input/InputController';
 import { LocalTransport } from './net/LocalTransport';
 import { SceneRenderer } from './render/SceneRenderer';
+import { getLocationById } from './sim/economy';
 import { createInitialGameState } from './sim/galaxyGen';
+import { getRouteCourierPos } from './sim/routes';
 import { HudView, type SheetId } from './ui/HudView';
 import { PlanetDockSheet } from './ui/PlanetDockSheet';
 import { QuestsSheet } from './ui/QuestsSheet';
@@ -23,11 +25,29 @@ interface BeforeInstallPromptEvent extends Event {
 const SHEET_TITLES: Record<SheetId, string> = {
   map: 'Star Map & Relays',
   ship: 'Ship Loadout & Loot',
-  routes: 'Trade & Mfg Routes',
+  routes: 'Trade & Supply Routes',
   tech: 'Technology Trees',
   quests: 'Quests & Bounties',
   dock: 'Port & Colony Control',
 };
+
+function distPointToSegment(
+  px: number,
+  py: number,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+): number {
+  const abx = bx - ax;
+  const aby = by - ay;
+  const lenSq = abx * abx + aby * aby;
+  if (lenSq <= 0.0001) return Math.hypot(px - ax, py - ay);
+  const t = Math.max(0, Math.min(1, ((px - ax) * abx + (py - ay) * aby) / lenSq));
+  const projX = ax + abx * t;
+  const projY = ay + aby * t;
+  return Math.hypot(px - projX, py - projY);
+}
 
 class SundriftApp {
   private renderer: SceneRenderer;
@@ -415,23 +435,78 @@ class SundriftApp {
     const worldPos = this.renderer.screenToWorld(clientX, clientY);
     const state = this.transport.getState();
 
-    // Tap enemy within 65 world units to focus-fire
-    let pickedEnemyId: string | null = null;
-    let bestDist = 65;
-    for (const enemy of state.enemies) {
-      const d = Math.hypot(enemy.x - worldPos.x, enemy.y - worldPos.y);
-      if (d < bestDist) {
-        bestDist = d;
-        pickedEnemyId = enemy.id;
+    // 1. Tap any ship within 68 world units
+    let pickedShip: (typeof state.enemies)[number] | null = null;
+    let bestShipDist = 68;
+    for (const ship of state.enemies) {
+      const d = Math.hypot(ship.x - worldPos.x, ship.y - worldPos.y);
+      if (d < bestShipDist) {
+        bestShipDist = d;
+        pickedShip = ship;
       }
     }
-    this.focusEnemyId = pickedEnemyId;
-    if (pickedEnemyId) {
-      const target = state.enemies.find((e) => e.id === pickedEnemyId);
-      if (target) {
-        this.renderer.spawnSonarRing(target.x, target.y, 46, 0xd46b54);
+
+    if (pickedShip) {
+      if (pickedShip.disposition !== 'hostile') {
+        this.transport.sendCommand({
+          type: 'attack_ship',
+          playerId: this.transport.localPlayerId,
+          shipId: pickedShip.id,
+        });
+      }
+      this.focusEnemyId = pickedShip.id;
+      this.renderer.spawnSonarRing(pickedShip.x, pickedShip.y, 46, 0xd46b54);
+      return;
+    }
+
+    // 2. Otherwise check active non-disrupted routes (courier within 58 or lane segment within 26)
+    let pickedRouteId: string | null = null;
+    let bestScore = Infinity;
+    for (const route of state.routes) {
+      if (!route.active || route.disrupted) continue;
+      const courierPos = getRouteCourierPos(state, route);
+      const courierDist = courierPos
+        ? Math.hypot(courierPos.x - worldPos.x, courierPos.y - worldPos.y)
+        : Infinity;
+
+      const fromLoc = getLocationById(state, route.fromPlanetId);
+      const toLoc = getLocationById(state, route.toPlanetId);
+      const segDist =
+        fromLoc && toLoc
+          ? distPointToSegment(worldPos.x, worldPos.y, fromLoc.x, fromLoc.y, toLoc.x, toLoc.y)
+          : Infinity;
+
+      if (courierDist <= 58 || segDist <= 26) {
+        const score = courierDist <= 58 ? courierDist : 58 + segDist;
+        if (score < bestScore) {
+          bestScore = score;
+          pickedRouteId = route.id;
+        }
       }
     }
+
+    if (pickedRouteId) {
+      this.transport.sendCommand({
+        type: 'attack_route',
+        playerId: this.transport.localPlayerId,
+        routeId: pickedRouteId,
+      });
+      const updated = this.transport.getState();
+      const syncedFocus =
+        updated.players[this.transport.localPlayerId]?.input.focusEnemyId ?? null;
+      this.focusEnemyId = syncedFocus;
+      const targetEnemy = syncedFocus
+        ? updated.enemies.find((e) => e.id === syncedFocus)
+        : undefined;
+      if (targetEnemy) {
+        this.renderer.spawnSonarRing(targetEnemy.x, targetEnemy.y, 46, 0xd46b54);
+      } else {
+        this.renderer.spawnSonarRing(worldPos.x, worldPos.y, 46, 0xd46b54);
+      }
+      return;
+    }
+
+    this.focusEnemyId = null;
   }
 
   private handleSimEvents(events: GameEvent[]): void {

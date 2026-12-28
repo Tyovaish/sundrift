@@ -6,12 +6,14 @@ import {
   RELAY_BUILD_COST,
   RELAY_WARP_FUEL_COST,
 } from '../src/core/constants';
+import { getProbeCost } from '../src/sim/colonies';
 import { GameEngine } from '../src/sim/engine';
 import { createInitialGameState } from '../src/sim/galaxyGen';
+import { getRouteCourierPos } from '../src/sim/routes';
 
-describe('SUNDRIFT Routes, Colonies, Tech, Quests & Victory', () => {
+describe('SUNDRIFT V2 Routes, Colonies, Tech, Quests & Victory', () => {
   describe('Probing & Colonization', () => {
-    it('progresses launched probes via step, reveals resources, grants RP, and allows colonizing, changing focus, and upgrading tiers', () => {
+    it('deducts paid probe cost, progresses launched probes via step, reveals resources, grants RP, and supports all 4 V2 focuses & tier upgrades', () => {
       const state = createInitialGameState('solstice', 2001);
       const engine = new GameEngine(state);
       const player = state.players[state.localPlayerId];
@@ -21,12 +23,17 @@ describe('SUNDRIFT Routes, Colonies, Tech, Quests & Victory', () => {
       expect(target).toBeDefined();
 
       const rpBefore = player.researchPoints;
+      const creditsBefore = player.credits;
+      const probeCost = getProbeCost('solstice');
+      expect(probeCost).toBeGreaterThan(0);
+
       engine.dispatch({
         type: 'launch_probe',
         playerId: player.id,
         planetId: target.id,
       });
       expect(state.probes).toHaveLength(1);
+      expect(player.credits).toBe(creditsBefore - probeCost);
 
       // Step until probe arrives
       for (let i = 0; i < 300; i++) {
@@ -38,9 +45,7 @@ describe('SUNDRIFT Routes, Colonies, Tech, Quests & Victory', () => {
       expect(target.probed).toBe(true);
       expect(target.discovered).toBe(true);
       expect(player.researchPoints).toBeGreaterThan(rpBefore);
-      expect(
-        RAW_RESOURCES.some((r) => target.richness[r] > 0),
-      ).toBe(true);
+      expect(RAW_RESOURCES.some((r) => target.richness[r] > 0)).toBe(true);
 
       // Colonize neutral probed world
       player.credits = 2000;
@@ -56,8 +61,8 @@ describe('SUNDRIFT Routes, Colonies, Tech, Quests & Victory', () => {
       expect(target.focus).toBe('extraction');
       expect(target.colonyTier).toBe(1);
 
-      // Switch focus through all 4 options
-      for (const focus of ['industrial', 'science', 'culture', 'extraction'] as const) {
+      // Switch focus through all 4 V2 options
+      for (const focus of ['refining', 'science', 'manufacturing', 'extraction'] as const) {
         engine.dispatch({
           type: 'set_colony_focus',
           playerId: player.id,
@@ -92,8 +97,8 @@ describe('SUNDRIFT Routes, Colonies, Tech, Quests & Victory', () => {
     });
   });
 
-  describe('Colony Production', () => {
-    it('generates raw resources on Extraction, Alloys on Industrial, RP on Science, and Credits on Culture colonies', () => {
+  describe('Colony Production (V2 Focuses)', () => {
+    it('collects raw ores on Extraction, produces Alloys on Refining, generates RP & Relics on Science, and stocks equipment on Manufacturing', () => {
       const state = createInitialGameState('solstice', 2002);
       const engine = new GameEngine(state);
       const player = state.players[state.localPlayerId];
@@ -101,13 +106,15 @@ describe('SUNDRIFT Routes, Colonies, Tech, Quests & Victory', () => {
 
       const colony = state.planets[0];
 
-      // 1. Extraction
+      // 1. Extraction -> raw ores in stockpile
       engine.dispatch({
         type: 'set_colony_focus',
         playerId: player.id,
         planetId: colony.id,
         focus: 'extraction',
       });
+      colony.stockpile.silica = 0;
+      colony.stockpile.helium = 0;
       colony.productionTimer = 0;
       for (let i = 0; i < 90; i++) engine.step(0.05); // 4.5s
       const rawProduced = RAW_RESOURCES.reduce(
@@ -116,72 +123,93 @@ describe('SUNDRIFT Routes, Colonies, Tech, Quests & Victory', () => {
       );
       expect(rawProduced).toBeGreaterThan(0);
 
-      // 2. Industrial
+      // 2. Refining -> Refined Alloys in stockpile
       engine.dispatch({
         type: 'set_colony_focus',
         playerId: player.id,
         planetId: colony.id,
-        focus: 'industrial',
+        focus: 'refining',
       });
       const alloysBefore = colony.stockpile.alloys;
       colony.productionTimer = 0;
       for (let i = 0; i < 90; i++) engine.step(0.05);
       expect(colony.stockpile.alloys).toBeGreaterThan(alloysBefore);
 
-      // 3. Science
+      // 3. Science -> Research Points & Quantum Relics
       engine.dispatch({
         type: 'set_colony_focus',
         playerId: player.id,
         planetId: colony.id,
         focus: 'science',
       });
+      colony.colonyTier = 3;
       const rpBefore = player.researchPoints;
+      const relicsBefore = colony.stockpile.relics;
       colony.productionTimer = 0;
-      for (let i = 0; i < 90; i++) engine.step(0.05);
+      for (let i = 0; i < 500; i++) {
+        engine.step(0.05); // 25s across multiple 4s science ticks
+        if (player.researchPoints > rpBefore && colony.stockpile.relics > relicsBefore) {
+          break;
+        }
+      }
       expect(player.researchPoints).toBeGreaterThan(rpBefore);
+      expect(colony.stockpile.relics).toBeGreaterThan(relicsBefore);
 
-      // 4. Culture
+      // 4. Manufacturing -> stocks weapons/ship equipment into planet.shopParts
       engine.dispatch({
         type: 'set_colony_focus',
         playerId: player.id,
         planetId: colony.id,
-        focus: 'culture',
+        focus: 'manufacturing',
       });
-      const creditsBefore = player.credits;
-      colony.productionTimer = 0;
-      for (let i = 0; i < 90; i++) engine.step(0.05);
-      expect(player.credits).toBeGreaterThan(creditsBefore);
+      colony.shopParts = [];
+      colony.craftTimer = 0;
+      for (let i = 0; i < 700; i++) {
+        engine.step(0.05); // up to 35s (> 32s craftPeriod)
+        if (colony.shopParts.length > 0) break;
+      }
+      expect(colony.shopParts.length).toBeGreaterThan(0);
+      expect(colony.shopParts[0].energyCost).toBeGreaterThan(0);
     });
   });
 
-  describe('Trade & Manufacturing Routes + Raids', () => {
-    it('moves trade couriers and generates credits, refines manufacturing output, and clears raids via escort or combat', () => {
+  describe('Extraction -> Refining -> Manufacturing Supply Chain, attack_route & Raids', () => {
+    it('boosts target supplyBonus, alloys, and credits along Extraction -> Refining -> Manufacturing routes and supports trade routes', () => {
       const state = createInitialGameState('meridian', 2003);
       const engine = new GameEngine(state);
       const player = state.players[state.localPlayerId];
       state.enemies = [];
+      state.raidCooldown = 9999;
 
-      const homeworld = state.planets[0];
-      const secondPlanet = state.planets.find(
-        (p) => p.id !== homeworld.id && p.ring === 1,
-      )!;
-      secondPlanet.probed = true;
-      secondPlanet.discovered = true;
-      secondPlanet.owner = 'meridian';
-      secondPlanet.focus = 'industrial';
+      const extractPlanet = state.planets[0];
+      extractPlanet.focus = 'extraction';
+      extractPlanet.stockpile.silica = 12;
+
+      const ring1Planets = state.planets.filter(
+        (p) => p.id !== extractPlanet.id && p.ring === 1,
+      );
+      const refinePlanet = ring1Planets[0];
+      refinePlanet.probed = true;
+      refinePlanet.discovered = true;
+      refinePlanet.owner = 'meridian';
+      refinePlanet.focus = 'refining';
+      refinePlanet.stockpile.alloys = 0;
+
+      const mfgPlanet = ring1Planets[1];
+      mfgPlanet.probed = true;
+      mfgPlanet.discovered = true;
+      mfgPlanet.owner = 'meridian';
+      mfgPlanet.focus = 'manufacturing';
 
       const station = state.stations[0];
       station.discovered = true;
 
-      // Keep raid timer high while testing normal courier runs
-      state.raidCooldown = 9999;
-
-      // 1. Trade route
+      // 1. Trade route (Planet -> Station)
       engine.dispatch({
         type: 'create_route',
         playerId: player.id,
         kind: 'trade',
-        fromPlanetId: homeworld.id,
+        fromPlanetId: extractPlanet.id,
         toPlanetId: station.id,
         resourceId: 'aether',
       });
@@ -193,62 +221,136 @@ describe('SUNDRIFT Routes, Colonies, Tech, Quests & Victory', () => {
         engine.step(0.05);
         if (tradeRoute.totalGenerated > 0) break;
       }
-      expect(tradeRoute.courierProgress).toBeGreaterThan(0);
       expect(tradeRoute.totalGenerated).toBeGreaterThan(0);
       expect(player.credits).toBeGreaterThan(creditsBeforeTrade);
 
-      // 2. Manufacturing route
-      homeworld.stockpile.silica = 10;
-      const alloysBeforeMfg = secondPlanet.stockpile.alloys;
+      // 2. Refining route (Extraction -> Refining)
+      extractPlanet.stockpile.silica = 12;
+      refinePlanet.stockpile.alloys = 0;
+      engine.dispatch({
+        type: 'create_route',
+        playerId: player.id,
+        kind: 'refining',
+        fromPlanetId: extractPlanet.id,
+        toPlanetId: refinePlanet.id,
+        resourceId: 'silica',
+      });
+      expect(state.routes).toHaveLength(2);
+      const refiningRoute = state.routes[1];
+
+      const creditsBeforeRefining = player.credits;
+      let silicaJustBeforeArrival = extractPlanet.stockpile.silica;
+      for (let i = 0; i < 600; i++) {
+        silicaJustBeforeArrival = extractPlanet.stockpile.silica;
+        extractPlanet.productionTimer = 0;
+        engine.step(0.05);
+        if (refiningRoute.totalGenerated > 0) break;
+      }
+      expect(refinePlanet.supplyBonus).toBeGreaterThanOrEqual(1.0);
+      expect(refiningRoute.totalGenerated).toBeGreaterThan(0);
+      expect(refinePlanet.stockpile.alloys).toBeGreaterThan(0);
+      expect(extractPlanet.stockpile.silica).toBe(silicaJustBeforeArrival - 2);
+      expect(player.credits).toBeGreaterThan(creditsBeforeRefining);
+
+      // 3. Manufacturing route (Refining -> Manufacturing)
+      refinePlanet.stockpile.alloys = Math.max(refinePlanet.stockpile.alloys, 6);
+      const creditsBeforeMfg = player.credits;
       engine.dispatch({
         type: 'create_route',
         playerId: player.id,
         kind: 'manufacturing',
+        fromPlanetId: refinePlanet.id,
+        toPlanetId: mfgPlanet.id,
+        resourceId: 'alloys',
+      });
+      expect(state.routes).toHaveLength(3);
+      const mfgRoute = state.routes[2];
+
+      let alloysJustBeforeArrival = refinePlanet.stockpile.alloys;
+      for (let i = 0; i < 600; i++) {
+        alloysJustBeforeArrival = refinePlanet.stockpile.alloys;
+        refinePlanet.productionTimer = 0;
+        engine.step(0.05);
+        if (mfgRoute.totalGenerated > 0) break;
+      }
+      expect(mfgPlanet.supplyBonus).toBeGreaterThanOrEqual(1.25);
+      expect(mfgRoute.totalGenerated).toBeGreaterThan(0);
+      expect(refinePlanet.stockpile.alloys).toBe(alloysJustBeforeArrival - 2);
+      expect(player.credits).toBeGreaterThan(creditsBeforeMfg);
+    });
+
+    it('spawns a hostile cargo freighter at courier position on attack_route, and clears route raids via escort or combat', () => {
+      const state = createInitialGameState('meridian', 2008);
+      const engine = new GameEngine(state);
+      const player = state.players[state.localPlayerId];
+      state.enemies = [];
+      state.raidCooldown = 9999;
+
+      const homeworld = state.planets[0];
+      const secondPlanet = state.planets.find(
+        (p) => p.id !== homeworld.id && p.ring === 1,
+      )!;
+      secondPlanet.probed = true;
+      secondPlanet.discovered = true;
+      secondPlanet.owner = 'meridian';
+      secondPlanet.focus = 'refining';
+
+      engine.dispatch({
+        type: 'create_route',
+        playerId: player.id,
+        kind: 'refining',
         fromPlanetId: homeworld.id,
         toPlanetId: secondPlanet.id,
         resourceId: 'silica',
       });
-      expect(state.routes).toHaveLength(2);
-      const mfgRoute = state.routes[1];
+      const route = state.routes[0];
 
-      for (let i = 0; i < 500; i++) {
+      // Advance courier partway along the route
+      for (let i = 0; i < 30; i++) {
         engine.step(0.05);
-        if (mfgRoute.totalGenerated > 0) break;
       }
-      expect(mfgRoute.totalGenerated).toBeGreaterThan(0);
-      expect(secondPlanet.stockpile.alloys).toBeGreaterThan(alloysBeforeMfg);
-      expect(homeworld.stockpile.silica).toBeLessThan(10);
+      const expectedPos = getRouteCourierPos(state, route)!;
 
-      // 3. Route raid disruption & clearing via escort_clear_raid
-      state.raidCooldown = 0.01;
+      // 1. Dispatch attack_route
+      engine.dispatch({
+        type: 'attack_route',
+        playerId: player.id,
+        routeId: route.id,
+      });
+
+      expect(route.disrupted).toBe(true);
+      const freighter = state.enemies.find((e) => e.routeRaidId === route.id);
+      expect(freighter).toBeDefined();
+      if (!freighter) return;
+
+      expect(freighter.kind).toBe('trader');
+      expect(freighter.disposition).toBe('hostile');
+      expect(freighter.provoked).toBe(true);
+      expect(freighter.x).toBeCloseTo(expectedPos.x, 3);
+      expect(freighter.y).toBeCloseTo(expectedPos.y, 3);
+      expect(freighter.stolenCargo.silica).toBeGreaterThan(0);
+      expect(player.input.focusEnemyId).toBe(freighter.id);
+
+      // Clear via escort_clear_raid
+      const progressWhileDisrupted = route.courierProgress;
       engine.step(0.05);
-
-      const disruptedRoute = state.routes.find((r) => r.disrupted);
-      expect(disruptedRoute).toBeDefined();
-      if (!disruptedRoute) return;
-
-      const raiders = state.enemies.filter((e) => e.routeRaidId === disruptedRoute.id);
-      expect(raiders.length).toBeGreaterThan(0);
-
-      const progressWhileDisrupted = disruptedRoute.courierProgress;
-      engine.step(0.05);
-      expect(disruptedRoute.courierProgress).toBe(progressWhileDisrupted);
+      expect(route.courierProgress).toBe(progressWhileDisrupted);
 
       player.credits = 1000;
       engine.dispatch({
         type: 'escort_clear_raid',
         playerId: player.id,
-        routeId: disruptedRoute.id,
+        routeId: route.id,
       });
 
       expect(player.credits).toBe(1000 - ESCORT_CLEAR_COST);
-      expect(disruptedRoute.disrupted).toBe(false);
-      expect(state.enemies.filter((e) => e.routeRaidId === disruptedRoute.id)).toHaveLength(0);
+      expect(route.disrupted).toBe(false);
+      expect(state.enemies.filter((e) => e.routeRaidId === route.id)).toHaveLength(0);
 
       engine.step(0.05);
-      expect(disruptedRoute.courierProgress).not.toBe(progressWhileDisrupted);
+      expect(route.courierProgress).not.toBe(progressWhileDisrupted);
 
-      // 4. Route raid disruption & clearing by destroying raiders in combat
+      // 2. Periodic route raid disruption & clearing by destroying raiders in combat
       state.raidCooldown = 0.01;
       engine.step(0.05);
 
@@ -259,8 +361,8 @@ describe('SUNDRIFT Routes, Colonies, Tech, Quests & Victory', () => {
       const raidEnemies = state.enemies.filter((e) => e.routeRaidId === secondDisrupted.id);
       expect(raidEnemies.length).toBeGreaterThan(0);
 
-      // Place player beside raiders with one-shot lethal weapon & low raider HP
       for (const re of raidEnemies) {
+        re.shield = 0;
         re.hp = 5;
         re.x = player.x + 80;
         re.y = player.y;
@@ -275,38 +377,37 @@ describe('SUNDRIFT Routes, Colonies, Tech, Quests & Victory', () => {
     });
   });
 
-  describe('Tech Tree & Subspace Relay Warp', () => {
-    it('enforces prerequisites and allows building a Relay Beacon and warping with fuel cost', () => {
+  describe('Tech Tree (V2 Nodes) & Subspace Relay Warp', () => {
+    it('enforces prerequisites for col_refining, col_manufacturing, and rel_network, and supports Relay Beacon warp', () => {
       const state = createInitialGameState('solstice', 2004);
       const engine = new GameEngine(state);
       const player = state.players[state.localPlayerId];
       state.enemies = [];
 
-      player.researchPoints = 500;
-      player.credits = 5000;
+      player.researchPoints = 1000;
+      player.credits = 10000;
 
-      // Cannot unlock rel_network without rel_sensors
-      engine.dispatch({
-        type: 'unlock_tech',
-        playerId: player.id,
-        techId: 'rel_network',
-      });
+      // Cannot unlock V2 colony branch or relay nodes without prerequisites
+      engine.dispatch({ type: 'unlock_tech', playerId: player.id, techId: 'col_refining' });
+      engine.dispatch({ type: 'unlock_tech', playerId: player.id, techId: 'col_manufacturing' });
+      engine.dispatch({ type: 'unlock_tech', playerId: player.id, techId: 'rel_network' });
+      expect(state.unlockedTechs).not.toContain('col_refining');
+      expect(state.unlockedTechs).not.toContain('col_manufacturing');
       expect(state.unlockedTechs).not.toContain('rel_network');
-      expect(player.credits).toBe(5000);
+      expect(player.credits).toBe(10000);
 
-      // Unlock prerequisite rel_sensors first, then rel_network
-      engine.dispatch({
-        type: 'unlock_tech',
-        playerId: player.id,
-        techId: 'rel_sensors',
-      });
-      expect(state.unlockedTechs).toContain('rel_sensors');
+      // Unlock Colony V2 chain: col_drills -> col_logistics -> col_refining, and col_defense -> col_manufacturing
+      engine.dispatch({ type: 'unlock_tech', playerId: player.id, techId: 'col_drills' });
+      engine.dispatch({ type: 'unlock_tech', playerId: player.id, techId: 'col_logistics' });
+      engine.dispatch({ type: 'unlock_tech', playerId: player.id, techId: 'col_refining' });
+      engine.dispatch({ type: 'unlock_tech', playerId: player.id, techId: 'col_defense' });
+      engine.dispatch({ type: 'unlock_tech', playerId: player.id, techId: 'col_manufacturing' });
+      expect(state.unlockedTechs).toContain('col_refining');
+      expect(state.unlockedTechs).toContain('col_manufacturing');
 
-      engine.dispatch({
-        type: 'unlock_tech',
-        playerId: player.id,
-        techId: 'rel_network',
-      });
+      // Unlock rel_sensors -> rel_network
+      engine.dispatch({ type: 'unlock_tech', playerId: player.id, techId: 'rel_sensors' });
+      engine.dispatch({ type: 'unlock_tech', playerId: player.id, techId: 'rel_network' });
       expect(state.unlockedTechs).toContain('rel_network');
 
       // Build Relay Beacon on a newly owned planet without a relay
@@ -343,14 +444,13 @@ describe('SUNDRIFT Routes, Colonies, Tech, Quests & Victory', () => {
     });
   });
 
-  describe('Quests & Bounties', () => {
+  describe('Quests & Named Bounties', () => {
     it('completes an accepted Delivery quest upon delivering required cargo and pays rewards', () => {
       const state = createInitialGameState('solstice', 2005);
       const engine = new GameEngine(state);
       const player = state.players[state.localPlayerId];
       state.enemies = [];
 
-      // Refresh quests so we get unaccepted quests and explicitly test accept_quest
       state.quests = [];
       engine.dispatch({ type: 'refresh_quests', playerId: player.id });
 
@@ -384,7 +484,7 @@ describe('SUNDRIFT Routes, Colonies, Tech, Quests & Victory', () => {
       expect(player.researchPoints).toBe(rpBefore + delivery.rewardRp);
     });
 
-    it('spawns the named Bounty mini-boss when approaching its target planet and awards Rare/Relic part + credits on defeat', () => {
+    it('spawns the shielded named Bounty mini-boss when approaching its target planet and awards Rare/Relic part + credits on defeat', () => {
       const state = createInitialGameState('vesper', 2006);
       const engine = new GameEngine(state);
       const player = state.players[state.localPlayerId];
@@ -401,7 +501,6 @@ describe('SUNDRIFT Routes, Colonies, Tech, Quests & Victory', () => {
       expect(bounty.accepted).toBe(true);
 
       const target = state.planets.find((p) => p.id === bounty.targetPlanetId)!;
-      // Approach target planet within spawn radius (<= 550)
       player.x = target.x + 250;
       player.y = target.y;
 
@@ -414,12 +513,23 @@ describe('SUNDRIFT Routes, Colonies, Tech, Quests & Victory', () => {
 
       expect(boss.kind).toBe('bounty');
       expect(boss.name).toBe(bounty.bountyTargetName);
+      expect(boss.maxShield).toBeGreaterThan(0);
+      expect(boss.shield).toBe(boss.maxShield);
 
-      // Move boss close to player and make killable within a short combat exchange
+      // Verify boss shield absorbs initial damage before HP, then finish off
       boss.x = player.x + 80;
       boss.y = player.y;
-      boss.hp = 12;
       boss.fireCooldown = 99;
+      const bossStartHp = boss.hp;
+      for (let i = 0; i < 15; i++) {
+        engine.step(0.05);
+        if (boss.shield < boss.maxShield) break;
+      }
+      expect(boss.shield).toBeLessThan(boss.maxShield);
+      expect(boss.hp).toBe(bossStartHp);
+
+      boss.shield = 0;
+      boss.hp = 12;
 
       const creditsBefore = player.credits;
       const invBefore = player.inventory.length;
@@ -445,14 +555,13 @@ describe('SUNDRIFT Routes, Colonies, Tech, Quests & Victory', () => {
     });
   });
 
-  describe('Victory Condition', () => {
+  describe('Full-Sector Victory (18/18)', () => {
     it('sets state.victoryAchieved to true when all 18 planets belong to the player faction', () => {
       const state = createInitialGameState('solstice', 2007);
       const engine = new GameEngine(state);
       const player = state.players[state.localPlayerId];
       state.enemies = [];
 
-      // Own 17 of 18 planets, leave 1 neutral probed world
       for (let i = 0; i < state.planets.length - 1; i++) {
         state.planets[i].owner = player.faction;
         state.planets[i].probed = true;
@@ -470,9 +579,10 @@ describe('SUNDRIFT Routes, Colonies, Tech, Quests & Victory', () => {
         type: 'colonize_planet',
         playerId: player.id,
         planetId: lastPlanet.id,
-        focus: 'culture',
+        focus: 'science',
       });
 
+      expect(state.planets).toHaveLength(18);
       expect(state.planets.every((p) => p.owner === player.faction)).toBe(true);
       expect(state.victoryAchieved).toBe(true);
     });

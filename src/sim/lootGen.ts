@@ -1,4 +1,5 @@
 import {
+  BASE_SHIP_MAX_ENERGY,
   FACTIONS,
   RARITY_META,
   RESOURCE_LIST,
@@ -75,6 +76,7 @@ export function generateShipPart(
   let weaponArchetype: WeaponArchetype | undefined;
   let baseName = '';
   let affixLabel: string | undefined;
+  let energyCost = 4;
 
   if (rarity !== 'common') {
     affixLabel = rng.pick(AFFIX_PREFIXES);
@@ -84,12 +86,14 @@ export function generateShipPart(
     weaponArchetype = rng.pick(WEAPON_TYPES);
     const arch = WEAPON_ARCHETYPES[weaponArchetype];
     baseName = arch.name;
+    energyCost = arch.baseEnergy + (t - 1) * 2;
     stats.damage = Math.round(arch.baseDamage * mult * rng.range(0.92, 1.1));
     stats.fireRate = Number((arch.baseRate * (1 + (rarityMeta.statMult - 1) * 0.28) * rng.range(0.95, 1.08)).toFixed(2));
     stats.range = Math.round(arch.range * (1 + (t - 1) * 0.06) * rng.range(0.96, 1.06));
     stats.projectileSpeed = Math.round(arch.speed * (1 + (t - 1) * 0.05));
   } else if (slot === 'storage') {
     baseName = rng.pick(SLOT_BASE_NAMES.storage);
+    energyCost = 2 + t;
     stats.cargoCapacity = Math.round(10 * mult * rng.range(0.9, 1.15));
     if (rarity === 'rare' || rarity === 'relic' || rng.next() < 0.35) {
       stats.miningRate = Number((0.25 * mult).toFixed(2));
@@ -99,19 +103,26 @@ export function generateShipPart(
     }
   } else if (slot === 'thruster') {
     baseName = rng.pick(SLOT_BASE_NAMES.thruster);
+    energyCost = 4 + t;
     stats.speedBonus = Math.round(22 * mult * rng.range(0.9, 1.12));
     stats.boostBonus = Math.round(36 * mult * rng.range(0.9, 1.12));
     stats.fuelCapacity = Math.round(16 * mult);
     stats.fuelRegen = Number((2.2 * mult).toFixed(1));
   } else if (slot === 'hull') {
     baseName = rng.pick(SLOT_BASE_NAMES.hull);
+    energyCost = 3 + t;
     stats.maxHp = Math.round(34 * mult * rng.range(0.92, 1.12));
     stats.maxShield = Math.round(14 * mult * rng.range(0.9, 1.15));
     if (rarity === 'rare' || rarity === 'relic' || rng.next() < 0.3) {
       stats.hullRegen = Number((0.8 * mult).toFixed(1));
     }
+    if (rng.next() < (rarity === 'common' ? 0.16 : 0.32)) {
+      stats.maxEnergy = rng.int(2, 4);
+      affixLabel = 'Reactor Cell';
+    }
   } else {
     baseName = rng.pick(SLOT_BASE_NAMES.utility);
+    energyCost = 3 + t;
     const focusRoll = rng.next();
     if (focusRoll < 0.38) {
       stats.miningRate = Number((0.55 * mult).toFixed(2));
@@ -122,6 +133,10 @@ export function generateShipPart(
     } else {
       stats.contrabandBonus = Number((0.09 * rarityMeta.statMult * (1 + (t - 1) * 0.15)).toFixed(2));
       stats.scanRadius = Math.round(70 * mult);
+    }
+    if (rng.next() < (rarity === 'common' ? 0.22 : 0.42)) {
+      stats.maxEnergy = rng.int(2, 4);
+      affixLabel = 'Reactor Cell';
     }
   }
 
@@ -134,6 +149,7 @@ export function generateShipPart(
     slot,
     rarity,
     tier: t,
+    energyCost,
     weaponArchetype,
     stats,
     affixLabel,
@@ -154,6 +170,7 @@ export function createStarterLoadout(faction: FactionId): EquippedLoadout {
     slot: 'weapon',
     rarity: 'common',
     tier: 1,
+    energyCost: pulse.baseEnergy,
     weaponArchetype: 'pulse',
     stats: {
       damage: faction === 'meridian' ? pulse.baseDamage + 2 : pulse.baseDamage,
@@ -170,6 +187,7 @@ export function createStarterLoadout(faction: FactionId): EquippedLoadout {
     slot: 'storage',
     rarity: 'common',
     tier: 1,
+    energyCost: 2,
     stats: {
       cargoCapacity: faction === 'meridian' ? 10 : 8,
     },
@@ -182,6 +200,7 @@ export function createStarterLoadout(faction: FactionId): EquippedLoadout {
     slot: 'thruster',
     rarity: 'common',
     tier: 1,
+    energyCost: 3,
     stats: {
       speedBonus: faction === 'vesper' ? 18 : 12,
       boostBonus: faction === 'vesper' ? 28 : 20,
@@ -197,6 +216,7 @@ export function createStarterLoadout(faction: FactionId): EquippedLoadout {
     slot: 'hull',
     rarity: 'common',
     tier: 1,
+    energyCost: 2,
     stats: {
       maxHp: faction === 'meridian' ? 28 : 20,
       maxShield: faction === 'solstice' ? 14 : 10,
@@ -210,6 +230,7 @@ export function createStarterLoadout(faction: FactionId): EquippedLoadout {
     slot: 'utility',
     rarity: 'common',
     tier: 1,
+    energyCost: 2,
     stats: {
       miningRate: 0.3,
       scanRadius: 60,
@@ -242,6 +263,8 @@ export function computeShipStats(
 
   let maxHp = 120;
   let maxShield = 30;
+  let maxEnergy = BASE_SHIP_MAX_ENERGY;
+  let usedEnergy = 0;
   let hullRegen = 0;
   let speed = 225;
   let boostSpeed = 390;
@@ -258,6 +281,7 @@ export function computeShipStats(
     const s = part.stats;
     if (s.maxHp) maxHp += s.maxHp;
     if (s.maxShield) maxShield += s.maxShield;
+    if (s.maxEnergy) maxEnergy += s.maxEnergy;
     if (s.hullRegen) hullRegen += s.hullRegen;
     if (s.speedBonus) speed += s.speedBonus;
     if (s.boostBonus) boostSpeed += s.boostBonus;
@@ -289,6 +313,14 @@ export function computeShipStats(
     applyPartStats(player.loadout.utility[i]);
   }
 
+  for (const arr of Object.values(player.loadout)) {
+    for (const part of arr) {
+      if (part) {
+        usedEnergy += part.energyCost ?? 0;
+      }
+    }
+  }
+
   // Faction perks
   const factionMeta = FACTIONS[player.faction];
   speed *= factionMeta.speedMult;
@@ -296,10 +328,14 @@ export function computeShipStats(
   miningRate *= factionMeta.extractSpeedMult;
 
   // Tech bonuses
+  if (techSet.has('ship_twin_guns')) maxEnergy += 4;
+  if (techSet.has('ship_hull_frame')) maxEnergy += 6;
   if (techSet.has('ship_hyperfuel')) {
     fuelMax *= 1.4;
     fuelRegen *= 1.45;
+    maxEnergy += 3;
   }
+  if (techSet.has('ship_tri_guns')) maxEnergy += 8;
   if (techSet.has('col_drills')) {
     miningRate *= 1.35;
   }
@@ -313,6 +349,8 @@ export function computeShipStats(
   return {
     maxHp: Math.round(maxHp),
     maxShield: Math.round(maxShield),
+    maxEnergy: Math.round(maxEnergy),
+    usedEnergy: Math.round(usedEnergy),
     hullRegen: Number(hullRegen.toFixed(2)),
     speed: Math.round(speed),
     boostSpeed: Math.round(boostSpeed),
@@ -329,6 +367,53 @@ export function computeShipStats(
   };
 }
 
+export function canEquipPart(
+  player: PlayerShip,
+  unlockedTechs: string[],
+  part: ShipPart,
+  slotIndex?: number,
+): { ok: boolean; resultingEnergy: number; maxEnergy: number; reason?: string } {
+  const stats = computeShipStats(player, unlockedTechs);
+  const maxSlots =
+    part.slot === 'weapon'
+      ? stats.weaponSlots
+      : part.slot === 'storage'
+        ? stats.storageSlots
+        : part.slot === 'utility'
+          ? stats.utilitySlots
+          : 1;
+
+  const arr = player.loadout[part.slot];
+  let targetIdx = 0;
+  if (slotIndex !== undefined && slotIndex >= 0 && slotIndex < maxSlots) {
+    targetIdx = slotIndex;
+  } else {
+    let emptyIdx = -1;
+    for (let i = 0; i < maxSlots; i++) {
+      if (!arr[i]) {
+        emptyIdx = i;
+        break;
+      }
+    }
+    targetIdx = emptyIdx !== -1 ? emptyIdx : 0;
+  }
+
+  const replaced = arr[targetIdx] ?? null;
+  const resultingEnergy = stats.usedEnergy - (replaced?.energyCost ?? 0) + part.energyCost;
+  const newMaxEnergy =
+    stats.maxEnergy - (replaced?.stats.maxEnergy ?? 0) + (part.stats.maxEnergy ?? 0);
+  const ok = resultingEnergy <= newMaxEnergy;
+
+  return {
+    ok,
+    resultingEnergy,
+    maxEnergy: newMaxEnergy,
+    reason: ok
+      ? undefined
+      : `Exceeds ship energy (${resultingEnergy}/${newMaxEnergy}⚡).`,
+  };
+}
+
 export function getCargoUsed(cargo: Record<ResourceId, number>): number {
   let total = 0;
   for (const id of RESOURCE_LIST) {
@@ -339,7 +424,8 @@ export function getCargoUsed(cargo: Record<ResourceId, number>): number {
 
 export function formatPartSummary(part: ShipPart): string {
   const s = part.stats;
-  const pieces: string[] = [];
+  const pieces: string[] = [`⚡${part.energyCost}`];
+  if (s.maxEnergy !== undefined) pieces.push(`+${s.maxEnergy}⚡ Max`);
   if (s.damage !== undefined) pieces.push(`${s.damage} DMG`);
   if (s.fireRate !== undefined) pieces.push(`${s.fireRate}/s`);
   if (s.range !== undefined) pieces.push(`${s.range} RNG`);

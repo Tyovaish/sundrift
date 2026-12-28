@@ -1186,3 +1186,157 @@ body {
   background: rgba(232, 168, 99, 0.32);
   border-radius: 999px;
 }
+
+/* ==========================================================================
+   Sundrift V2 Polished Additions
+   ========================================================================== */
+
+/* Reactor Energy Budget */
+.sd-energy-card {
+  padding: 12px;
+  border-radius: var(--radius-md);
+  background: var(--bg-slate);
+  border: 1px solid var(--border-warm);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sd-energy-track {
+  position: relative;
+  width: 100%;
+  height: 10px;
+  background: var(--bg-inset);
+  border-radius: 999px;
+  overflow: hidden;
+  border: 1px solid var(--border-subtle);
+}
+
+.sd-energy-fill {
+  height: 100%;
+  width: 0%;
+  background: var(--sage);
+  border-radius: 999px;
+  transition: width 0.3s ease, background-color 0.3s ease;
+}
+
+.sd-energy-fill.warn {
+  background: var(--amber);
+}
+
+.sd-energy-fill.over {
+  background: var(--terracotta);
+}
+
+/* Compact Energy Cost Pill */
+.sd-energy-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  border-radius: 999px;
+  background: var(--amber-dim);
+  color: var(--amber);
+  border: 1px solid rgba(232, 168, 99, 0.25);
+  white-space: nowrap;
+}
+
+/* Ship Schematic Card */
+.sd-ship-schematic {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  border-radius: var(--radius-md);
+  background: radial-gradient(circle at 50% 50%, rgba(30, 34, 51, 0.9) 0%, var(--bg-inset) 100%);
+  border: 1px solid var(--border-warm);
+  box-shadow: inset 0 2px 12px rgba(0, 0, 0, 0.4);
+  margin-bottom: 12px;
+  min-height: 140px;
+  position: relative;
+  overflow: hidden;
+}
+
+.sd-ship-schematic svg {
+  max-width: 100%;
+  height: auto;
+  filter: drop-shadow(0 4px 12px rgba(232, 168, 99, 0.2));
+}
+
+/* Supply Chain Route Pins & Badges */
+.sd-chain-tip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--cream);
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-slate);
+  border: 1px solid var(--border-sage);
+}
+
+.sd-chain-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  font-size: 10px;
+  font-family: var(--font-mono);
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  border-radius: 999px;
+  background: var(--sage-dim);
+  color: var(--sage);
+  border: 1px solid var(--border-sage);
+}
+
+/* Waypoint Directional Arrow */
+.sd-waypoint-arrow {
+  display: inline-block;
+  font-size: 14px;
+  line-height: 1;
+  transition: transform 0.2s ease;
+  color: var(--amber);
+  filter: drop-shadow(0 0 4px rgba(232, 168, 99, 0.4));
+}
+
+/* Low-Hull Terracotta Pulse Animation */
+@keyframes sd-hull-pulse {
+  0% {
+    background-color: var(--terracotta);
+    box-shadow: 0 0 0 0 rgba(212, 107, 84, 0.6);
+  }
+  50% {
+    background-color: #f08068;
+    box-shadow: 0 0 10px 3px rgba(212, 107, 84, 0.8);
+  }
+  100% {
+    background-color: var(--terracotta);
+    box-shadow: 0 0 0 0 rgba(212, 107, 84, 0.6);
+  }
+}
+
+.meter-fill.hull.low,
+.sd-hull-pulse {
+  animation: sd-hull-pulse 1.8s infinite ease-in-out;
+}
+
+/* Smooth Micro-Hover & Active Polish */
+button:hover,
+.sd-energy-card:hover,
+.tech-node:hover,
+.slot-card:hover,
+.part-row:hover {
+  border-color: var(--border-warm);
+  transform: translateY(-1px);
+  transition: all 0.2s ease;
+}
+
+button:active {
+  transform: translateY(0);
+}
+

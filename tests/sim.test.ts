@@ -2,12 +2,11 @@ import { describe, expect, it } from 'vitest';
 import {
   FACTIONS,
   PLANET_COUNT,
-  PROBE_COST,
   RESOURCE_LIST,
 } from '../src/core/constants';
 import { SeededRng } from '../src/core/rng';
-import type { ShipPart } from '../src/core/types';
-import { getColonizeCost } from '../src/sim/colonies';
+import type { ColonyFocus, FactionId, ShipPart } from '../src/core/types';
+import { getColonizeCost, getProbeCost } from '../src/sim/colonies';
 import { getResourcePrice } from '../src/sim/economy';
 import { GameEngine } from '../src/sim/engine';
 import { createInitialGameState } from '../src/sim/galaxyGen';
@@ -17,9 +16,16 @@ import {
   getCargoUsed,
 } from '../src/sim/lootGen';
 
-describe('SUNDRIFT Core Simulation', () => {
+const V2_FOCUSES: ColonyFocus[] = [
+  'extraction',
+  'refining',
+  'science',
+  'manufacturing',
+];
+
+describe('SUNDRIFT V2 Core Simulation', () => {
   describe('Galaxy generation', () => {
-    it('creates 18 planets across rings 1-4, 3 stations including 1 black market, non-overlapping planets, and a ready homeworld', () => {
+    it('creates 18 planets across rings 1-4 with V2 focuses, 3 stations, and ambient ships with dispositions and shields', () => {
       const state = createInitialGameState('solstice', 101);
 
       expect(state.planets).toHaveLength(PLANET_COUNT);
@@ -29,6 +35,7 @@ describe('SUNDRIFT Core Simulation', () => {
       for (const planet of state.planets) {
         expect(planet.ring).toBeGreaterThanOrEqual(1);
         expect(planet.ring).toBeLessThanOrEqual(4);
+        expect(V2_FOCUSES).toContain(planet.focus);
         ringCounts.set(planet.ring, (ringCounts.get(planet.ring) ?? 0) + 1);
       }
       expect(ringCounts.get(1)).toBe(4);
@@ -56,6 +63,27 @@ describe('SUNDRIFT Core Simulation', () => {
       expect(homeworld.discovered).toBe(true);
       expect(homeworld.probed).toBe(true);
       expect(homeworld.hasRelay).toBe(true);
+
+      // Initial ambient friendly, neutral, and hostile ships with disposition & shields
+      const friendlyShips = state.enemies.filter((e) => e.disposition === 'friendly');
+      const neutralShips = state.enemies.filter((e) => e.disposition === 'neutral');
+      const hostileShips = state.enemies.filter((e) => e.disposition === 'hostile');
+
+      expect(friendlyShips.length).toBeGreaterThan(0);
+      expect(neutralShips.length).toBeGreaterThan(0);
+      expect(hostileShips.length).toBeGreaterThan(0);
+
+      for (const ship of [...friendlyShips, ...neutralShips]) {
+        expect(ship.provoked).toBe(false);
+        expect(ship.maxShield).toBeGreaterThan(0);
+        expect(ship.shield).toBe(ship.maxShield);
+      }
+
+      const shieldedHostiles = hostileShips.filter((e) => e.maxShield > 0);
+      expect(shieldedHostiles.length).toBeGreaterThan(0);
+      for (const ship of shieldedHostiles) {
+        expect(ship.shield).toBe(ship.maxShield);
+      }
     });
   });
 
@@ -100,10 +128,49 @@ describe('SUNDRIFT Core Simulation', () => {
     });
   });
 
-  describe('Three Factions & Economy', () => {
-    it('gives Solstice Accord -35% colonize cost and free probes', () => {
-      const solsticeState = createInitialGameState('solstice', 303);
-      const meridianState = createInitialGameState('meridian', 303);
+  describe('Three Factions, Paid Probes & Economy', () => {
+    it('requires paid probes for all 3 factions (Solstice discounted, never 0) and deducts credits on launch_probe', () => {
+      const factions: FactionId[] = ['solstice', 'meridian', 'vesper'];
+      for (const faction of factions) {
+        const cost = getProbeCost(faction);
+        expect(cost).toBeGreaterThan(0);
+
+        const state = createInitialGameState(faction, 303);
+        const engine = new GameEngine(state);
+        const player = state.players[state.localPlayerId];
+        const target = state.planets.find((p) => p.owner === 'neutral' && !p.probed)!;
+
+        const startCredits = player.credits;
+        engine.dispatch({
+          type: 'launch_probe',
+          playerId: player.id,
+          planetId: target.id,
+        });
+
+        expect(state.probes).toHaveLength(1);
+        expect(player.credits).toBe(startCredits - cost);
+
+        // Rejects probe launch when credits are insufficient
+        const nextTarget = state.planets.find(
+          (p) => p.owner === 'neutral' && !p.probed && p.id !== target.id,
+        )!;
+        player.credits = cost - 1;
+        engine.dispatch({
+          type: 'launch_probe',
+          playerId: player.id,
+          planetId: nextTarget.id,
+        });
+        expect(state.probes).toHaveLength(1);
+        expect(player.credits).toBe(cost - 1);
+      }
+
+      expect(getProbeCost('solstice')).toBeLessThan(getProbeCost('vesper'));
+      expect(getProbeCost('vesper')).toBeLessThan(getProbeCost('meridian'));
+    });
+
+    it('gives Solstice Accord -35% colonize cost compared to Iron Meridian', () => {
+      const solsticeState = createInitialGameState('solstice', 304);
+      const meridianState = createInitialGameState('meridian', 304);
 
       const sPlanet = solsticeState.planets.find((p) => p.owner === 'neutral')!;
       const mPlanet = meridianState.planets.find((p) => p.owner === 'neutral')!;
@@ -112,78 +179,67 @@ describe('SUNDRIFT Core Simulation', () => {
       const mCost = getColonizeCost(mPlanet, 'meridian');
       expect(FACTIONS.solstice.colonizeCostMult).toBe(0.65);
       expect(sCost.credits).toBe(Math.round(mCost.credits * 0.65));
-
-      const sEngine = new GameEngine(solsticeState);
-      const sPlayer = solsticeState.players[solsticeState.localPlayerId];
-      const sStartCredits = sPlayer.credits;
-      sEngine.dispatch({
-        type: 'launch_probe',
-        playerId: sPlayer.id,
-        planetId: sPlanet.id,
-      });
-      expect(solsticeState.probes).toHaveLength(1);
-      expect(sPlayer.credits).toBe(sStartCredits);
-
-      const mEngine = new GameEngine(meridianState);
-      const mPlayer = meridianState.players[meridianState.localPlayerId];
-      const mStartCredits = mPlayer.credits;
-      mEngine.dispatch({
-        type: 'launch_probe',
-        playerId: mPlayer.id,
-        planetId: mPlanet.id,
-      });
-      expect(meridianState.probes).toHaveLength(1);
-      expect(mPlayer.credits).toBe(mStartCredits - PROBE_COST);
     });
 
-    it('allows Iron Meridian to Strip-Mine a probed planet for massive yield and sets stripMined = true', () => {
+    it('allows Iron Meridian to Strip-Mine an owned planet for stockpile bursts and mercenary heat, and sets stripMined = true', () => {
       const state = createInitialGameState('meridian', 404);
       const engine = new GameEngine(state);
       const player = state.players[state.localPlayerId];
 
-      const target = state.planets.find((p) => p.owner === 'neutral')!;
-      target.probed = true;
-      target.discovered = true;
-      // Place player in orbit
-      player.x = target.x + target.orbitRadius * 0.5;
-      player.y = target.y;
+      // Neutral planets cannot be strip-mined
+      const neutralTarget = state.planets.find((p) => p.owner === 'neutral')!;
+      neutralTarget.probed = true;
+      player.x = neutralTarget.x;
+      player.y = neutralTarget.y;
+      engine.dispatch({
+        type: 'strip_mine',
+        playerId: player.id,
+        planetId: neutralTarget.id,
+      });
+      expect(neutralTarget.stripMined).toBe(false);
+
+      // Owned colony can be strip-mined
+      const ownedColony = state.planets[0];
+      player.x = ownedColony.x + ownedColony.orbitRadius * 0.5;
+      player.y = ownedColony.y;
 
       const creditsBefore = player.credits;
-      const cargoBefore = getCargoUsed(player.cargo);
+      const stockpileBefore = getCargoUsed(ownedColony.stockpile);
+      const heatBefore = player.mercenaryHeat;
 
       engine.dispatch({
         type: 'strip_mine',
         playerId: player.id,
-        planetId: target.id,
+        planetId: ownedColony.id,
       });
 
-      expect(target.stripMined).toBe(true);
+      expect(ownedColony.stripMined).toBe(true);
       expect(player.credits).toBeGreaterThan(creditsBefore + 100);
-      expect(getCargoUsed(player.cargo)).toBeGreaterThan(cargoBefore);
+      expect(getCargoUsed(ownedColony.stockpile)).toBeGreaterThan(stockpileBefore);
+      expect(player.mercenaryHeat).toBeGreaterThan(heatBefore);
 
       // Cannot strip-mine the same planet twice
       const creditsAfterFirst = player.credits;
       engine.dispatch({
         type: 'strip_mine',
         playerId: player.id,
-        planetId: target.id,
+        planetId: ownedColony.id,
       });
       expect(player.credits).toBe(creditsAfterFirst);
 
-      // Solstice Accord cannot strip-mine
+      // Solstice Accord cannot strip-mine even an owned colony
       const solsticeState = createInitialGameState('solstice', 404);
       const solsticeEngine = new GameEngine(solsticeState);
       const sPlayer = solsticeState.players[solsticeState.localPlayerId];
-      const sTarget = solsticeState.planets.find((p) => p.owner === 'neutral')!;
-      sTarget.probed = true;
-      sPlayer.x = sTarget.x;
-      sPlayer.y = sTarget.y;
+      const sOwned = solsticeState.planets[0];
+      sPlayer.x = sOwned.x;
+      sPlayer.y = sOwned.y;
       solsticeEngine.dispatch({
         type: 'strip_mine',
         playerId: sPlayer.id,
-        planetId: sTarget.id,
+        planetId: sOwned.id,
       });
-      expect(sTarget.stripMined).toBe(false);
+      expect(sOwned.stripMined).toBe(false);
     });
 
     it('gives Vesper Freebooters higher Contraband sell prices at non-black-market ports', () => {
@@ -242,7 +298,6 @@ describe('SUNDRIFT Core Simulation', () => {
       const silicaBuyPrice = getResourcePrice(state, port.id, 'silica', 'buy', player);
       const silicaSellPrice = getResourcePrice(state, port.id, 'silica', 'sell', player);
 
-      // Give enough credits to test capacity limit cleanly
       player.credits = 5000;
 
       // Attempt to buy more than cargoCapacity -> rejected
@@ -308,13 +363,102 @@ describe('SUNDRIFT Core Simulation', () => {
     });
   });
 
-  describe('Loot-style Ship Parts', () => {
-    it('dynamically updates computeShipStats when equipping extra parts across all slots', () => {
+  describe('Colony-Only Extraction, Drive-By Pickup & Mercenary Heat', () => {
+    it('does NOT extract resources when orbiting a probed neutral planet', () => {
+      const state = createInitialGameState('solstice', 650);
+      const engine = new GameEngine(state);
+      const player = state.players[state.localPlayerId];
+      state.enemies = [];
+
+      const neutralPlanet = state.planets.find((p) => p.owner === 'neutral')!;
+      neutralPlanet.probed = true;
+      neutralPlanet.discovered = true;
+      neutralPlanet.stockpile.silica = 10;
+
+      player.x = neutralPlanet.x + neutralPlanet.orbitRadius * 0.5;
+      player.y = neutralPlanet.y;
+
+      for (let i = 0; i < 60; i++) {
+        engine.step(0.05);
+      }
+
+      expect(getCargoUsed(player.cargo)).toBe(0);
+      expect(player.extractingPlanetId).toBeNull();
+      expect(neutralPlanet.stockpile.silica).toBe(10);
+      expect(player.mercenaryHeat).toBe(0);
+    });
+
+    it('transfers stockpile cargo into player.cargo on drive-by past an owned colony and raises mercenaryHeat to spawn mercenary interceptors', () => {
+      const state = createInitialGameState('meridian', 651);
+      const engine = new GameEngine(state);
+      const player = state.players[state.localPlayerId];
+      state.enemies = [];
+
+      const homeworld = state.planets[0];
+      homeworld.stockpile.silica = 10;
+      homeworld.stockpile.helium = 5;
+
+      // Fly into owned colony orbit
+      player.x = homeworld.x + homeworld.orbitRadius * 0.6;
+      player.y = homeworld.y;
+
+      for (let i = 0; i < 40; i++) {
+        engine.step(0.05);
+      }
+
+      const pickedUp = getCargoUsed(player.cargo);
+      expect(pickedUp).toBeGreaterThan(0);
+      expect(homeworld.stockpile.silica + homeworld.stockpile.helium).toBeLessThan(15);
+      expect(player.mercenaryHeat).toBeGreaterThan(0);
+
+      // Elevate heat and step across 2.5s intervals until mercenary interceptor spawns
+      player.mercenaryHeat = 0.95;
+      player.cargo.alloys = 12;
+      state.patrolSpawnCooldown = 9999;
+
+      for (let i = 0; i < 400; i++) {
+        engine.step(0.05);
+        if (state.enemies.some((e) => e.kind === 'mercenary')) break;
+      }
+
+      const merc = state.enemies.find((e) => e.kind === 'mercenary');
+      expect(merc).toBeDefined();
+      expect(merc?.disposition).toBe('hostile');
+      expect(merc?.provoked).toBe(true);
+      expect(merc?.maxShield).toBeGreaterThan(0);
+      expect(player.mercenaryHeat).toBeLessThan(0.95);
+    });
+  });
+
+  describe('Ship Energy Budget & Loot-style Ship Parts', () => {
+    it('assigns energyCost > 0 to all parts, computes usedEnergy & maxEnergy, and rejects overweight parts via equip_part', () => {
       const state = createInitialGameState('solstice', 707);
       const engine = new GameEngine(state);
       const player = state.players[state.localPlayerId];
-      const baseStats = computeShipStats(player, state.unlockedTechs);
+      const rng = new SeededRng(707);
 
+      // Starter parts have energyCost > 0
+      for (const slotArr of Object.values(player.loadout)) {
+        for (const part of slotArr) {
+          if (part) {
+            expect(part.energyCost).toBeGreaterThan(0);
+          }
+        }
+      }
+
+      // Generated parts across all slots and tiers have energyCost > 0
+      for (const slot of ['weapon', 'storage', 'thruster', 'hull', 'utility'] as const) {
+        for (let tier = 1; tier <= 4; tier++) {
+          const generated = generateShipPart(rng, `gen_${slot}_${tier}`, tier, 0.2, slot);
+          expect(generated.energyCost).toBeGreaterThan(0);
+        }
+      }
+
+      const baseStats = computeShipStats(player, state.unlockedTechs);
+      expect(baseStats.usedEnergy).toBeGreaterThan(0);
+      expect(baseStats.maxEnergy).toBeGreaterThanOrEqual(baseStats.usedEnergy);
+
+      // Equip custom parts across all 5 slots (with energyCost > 0 that fits budget)
       const customParts: ShipPart[] = [
         {
           id: 'test_wpn',
@@ -322,6 +466,7 @@ describe('SUNDRIFT Core Simulation', () => {
           slot: 'weapon',
           rarity: 'rare',
           tier: 3,
+          energyCost: 6,
           weaponArchetype: 'rail',
           stats: { damage: 60, fireRate: 1.5, range: 600, projectileSpeed: 1000 },
           value: 400,
@@ -332,6 +477,7 @@ describe('SUNDRIFT Core Simulation', () => {
           slot: 'storage',
           rarity: 'rare',
           tier: 3,
+          energyCost: 3,
           stats: { cargoCapacity: 28, miningRate: 0.6 },
           value: 320,
         },
@@ -341,6 +487,7 @@ describe('SUNDRIFT Core Simulation', () => {
           slot: 'thruster',
           rarity: 'rare',
           tier: 3,
+          energyCost: 4,
           stats: { speedBonus: 55, boostBonus: 90, fuelCapacity: 40, fuelRegen: 5 },
           value: 350,
         },
@@ -350,7 +497,8 @@ describe('SUNDRIFT Core Simulation', () => {
           slot: 'hull',
           rarity: 'rare',
           tier: 3,
-          stats: { maxHp: 95, maxShield: 45, hullRegen: 2.0 },
+          energyCost: 3,
+          stats: { maxHp: 95, maxShield: 45, hullRegen: 2.0, maxEnergy: 4 },
           value: 380,
         },
         {
@@ -359,6 +507,7 @@ describe('SUNDRIFT Core Simulation', () => {
           slot: 'utility',
           rarity: 'rare',
           tier: 3,
+          energyCost: 4,
           stats: { scanRadius: 220, miningRate: 1.1, contrabandBonus: 0.14 },
           value: 310,
         },
@@ -375,6 +524,9 @@ describe('SUNDRIFT Core Simulation', () => {
 
       const updated = computeShipStats(player, state.unlockedTechs);
       expect(updated.weapons[0].id).toBe('test_wpn');
+      expect(updated.usedEnergy).toBe(20);
+      expect(updated.maxEnergy).toBe(22);
+      expect(updated.usedEnergy).toBeLessThanOrEqual(updated.maxEnergy);
       expect(updated.cargoCapacity).toBeGreaterThan(baseStats.cargoCapacity);
       expect(updated.speed).toBeGreaterThan(baseStats.speed);
       expect(updated.boostSpeed).toBeGreaterThan(baseStats.boostSpeed);
@@ -385,18 +537,46 @@ describe('SUNDRIFT Core Simulation', () => {
       expect(updated.scanRadius).toBeGreaterThan(baseStats.scanRadius);
       expect(updated.miningRate).toBeGreaterThan(baseStats.miningRate);
       expect(updated.contrabandBonus).toBe(0.14);
+
+      // Attempt to equip an overweight part -> rejected, loadout & inventory unchanged
+      const overweightWeapon: ShipPart = {
+        id: 'overweight_wpn',
+        name: 'Overload Siege Cannon Mk.4',
+        slot: 'weapon',
+        rarity: 'relic',
+        tier: 4,
+        energyCost: 99,
+        weaponArchetype: 'rail',
+        stats: { damage: 200, fireRate: 2.0, range: 700, projectileSpeed: 1200 },
+        value: 999,
+      };
+      player.inventory.push(overweightWeapon);
+      const invCountBefore = player.inventory.length;
+      const weaponBefore = player.loadout.weapon[0]?.id;
+
+      const events = engine.dispatch({
+        type: 'equip_part',
+        playerId: player.id,
+        partId: overweightWeapon.id,
+        slotIndex: 0,
+      });
+
+      expect(player.loadout.weapon[0]?.id).toBe(weaponBefore);
+      expect(player.inventory).toHaveLength(invCountBefore);
+      expect(player.inventory.some((p) => p.id === overweightWeapon.id)).toBe(true);
+      expect(events.some((e) => e.kind === 'alert')).toBe(true);
     });
 
-    it('expands weapon slots to 2 when unlocking ship_twin_guns and allows equipping 2 weapons simultaneously', () => {
+    it('expands weapon slots to 2 and increases maxEnergy when unlocking ship_twin_guns', () => {
       const state = createInitialGameState('meridian', 808);
       const engine = new GameEngine(state);
       const player = state.players[state.localPlayerId];
-      const rng = new SeededRng(808);
 
       player.researchPoints = 100;
       player.credits = 1000;
 
-      expect(computeShipStats(player, state.unlockedTechs).weaponSlots).toBe(1);
+      const statsBefore = computeShipStats(player, state.unlockedTechs);
+      expect(statsBefore.weaponSlots).toBe(1);
 
       engine.dispatch({
         type: 'unlock_tech',
@@ -406,9 +586,22 @@ describe('SUNDRIFT Core Simulation', () => {
 
       expect(state.unlockedTechs).toContain('ship_twin_guns');
       expect(player.loadout.weapon).toHaveLength(2);
-      expect(computeShipStats(player, state.unlockedTechs).weaponSlots).toBe(2);
 
-      const secondWeapon = generateShipPart(rng, 'extra_wpn_1', 2, 0.2, 'weapon', 'rare');
+      const statsAfterUnlock = computeShipStats(player, state.unlockedTechs);
+      expect(statsAfterUnlock.weaponSlots).toBe(2);
+      expect(statsAfterUnlock.maxEnergy).toBe(statsBefore.maxEnergy + 4);
+
+      const secondWeapon: ShipPart = {
+        id: 'extra_wpn_1',
+        name: 'Amber Pulse Cannon Mk.2',
+        slot: 'weapon',
+        rarity: 'rare',
+        tier: 2,
+        energyCost: 5,
+        weaponArchetype: 'pulse',
+        stats: { damage: 24, fireRate: 3.1, range: 450, projectileSpeed: 720 },
+        value: 280,
+      };
       player.inventory.push(secondWeapon);
 
       engine.dispatch({
@@ -422,6 +615,178 @@ describe('SUNDRIFT Core Simulation', () => {
       expect(stats.weapons).toHaveLength(2);
       expect(stats.weapons[0]?.id).toBe('starter_wpn_meridian');
       expect(stats.weapons[1]?.id).toBe('extra_wpn_1');
+      expect(stats.usedEnergy).toBeLessThanOrEqual(stats.maxEnergy);
+    });
+  });
+
+  describe('Friendly/Neutral Ships, Piracy (attack_ship) & Rechargeable Shields', () => {
+    it('keeps friendly and neutral ships peaceful until attack_ship provokes them into combat', () => {
+      const state = createInitialGameState('solstice', 850);
+      const engine = new GameEngine(state);
+      const player = state.players[state.localPlayerId];
+
+      state.enemies = [
+        {
+          id: 'friendly_1',
+          name: 'Accord Hauler',
+          kind: 'trader',
+          faction: 'solstice',
+          disposition: 'friendly',
+          provoked: false,
+          x: player.x + 110,
+          y: player.y,
+          vx: 0,
+          vy: 0,
+          angle: Math.PI,
+          hp: 90,
+          maxHp: 90,
+          shield: 25,
+          maxShield: 25,
+          shieldCooldown: 0,
+          speed: 0,
+          damage: 10,
+          range: 320,
+          fireRate: 2.0,
+          fireCooldown: 0,
+          tier: 1,
+          homeX: player.x + 110,
+          homeY: player.y,
+          stolenCargo: { silica: 3 },
+        },
+        {
+          id: 'neutral_1',
+          name: 'Drift Merchant',
+          kind: 'trader',
+          faction: 'neutral',
+          disposition: 'neutral',
+          provoked: false,
+          x: player.x - 110,
+          y: player.y,
+          vx: 0,
+          vy: 0,
+          angle: 0,
+          hp: 100,
+          maxHp: 100,
+          shield: 30,
+          maxShield: 30,
+          shieldCooldown: 0,
+          speed: 0,
+          damage: 12,
+          range: 320,
+          fireRate: 2.0,
+          fireCooldown: 0,
+          tier: 1,
+          homeX: player.x - 110,
+          homeY: player.y,
+          stolenCargo: { alloys: 2 },
+        },
+      ];
+
+      const playerHpBefore = player.hp;
+      const playerShieldBefore = player.shield;
+
+      // Step 2s: neither unprovoked ship fires, nor does player auto-fire at them
+      for (let i = 0; i < 40; i++) {
+        engine.step(0.05);
+      }
+
+      const friendly = state.enemies.find((e) => e.id === 'friendly_1')!;
+      const neutral = state.enemies.find((e) => e.id === 'neutral_1')!;
+      expect(friendly.provoked).toBe(false);
+      expect(friendly.disposition).toBe('friendly');
+      expect(friendly.hp).toBe(90);
+      expect(neutral.provoked).toBe(false);
+      expect(neutral.disposition).toBe('neutral');
+      expect(neutral.hp).toBe(100);
+      expect(player.hp).toBe(playerHpBefore);
+      expect(player.shield).toBe(playerShieldBefore);
+
+      // Dispatch attack_ship on the neutral merchant
+      engine.dispatch({
+        type: 'attack_ship',
+        playerId: player.id,
+        shipId: neutral.id,
+      });
+
+      expect(neutral.provoked).toBe(true);
+      expect(neutral.disposition).toBe('hostile');
+      expect(player.input.focusEnemyId).toBe(neutral.id);
+
+      // Keep neutral merchant close and verify combat erupts on both sides
+      neutral.x = player.x - 110;
+      neutral.y = player.y;
+      for (let i = 0; i < 20; i++) {
+        engine.step(0.05);
+      }
+      expect(neutral.shield).toBeLessThan(30);
+    });
+
+    it('absorbs enemy projectile damage into shield first before HP and recharges shield after shieldCooldown expires', () => {
+      const state = createInitialGameState('solstice', 860);
+      const engine = new GameEngine(state);
+      const player = state.players[state.localPlayerId];
+
+      state.enemies = [
+        {
+          id: 'shielded_target',
+          name: 'Shielded Raider',
+          kind: 'patrol',
+          faction: 'meridian',
+          disposition: 'hostile',
+          provoked: true,
+          x: player.x + 120,
+          y: player.y,
+          vx: 0,
+          vy: 0,
+          angle: Math.PI,
+          hp: 150,
+          maxHp: 150,
+          shield: 40,
+          maxShield: 40,
+          shieldCooldown: 0,
+          speed: 0,
+          damage: 0,
+          range: 300,
+          fireRate: 0.5,
+          fireCooldown: 99,
+          tier: 2,
+          homeX: player.x + 120,
+          homeY: player.y,
+          stolenCargo: {},
+        },
+      ];
+
+      const enemy = state.enemies[0];
+      // Step until first hit lands on shield
+      for (let i = 0; i < 20; i++) {
+        engine.step(0.05);
+        if (enemy.shield < 40) break;
+      }
+
+      // First hit (~14 dmg) absorbed fully by 40 shield -> HP untouched
+      expect(enemy.shield).toBeLessThan(40);
+      expect(enemy.shield).toBeGreaterThan(0);
+      expect(enemy.hp).toBe(150);
+      expect(enemy.shieldCooldown).toBeGreaterThan(0);
+
+      // Keep firing until shield breaks and spills into HP
+      for (let i = 0; i < 40; i++) {
+        engine.step(0.05);
+        if (enemy.hp < 150) break;
+      }
+      expect(enemy.shield).toBe(0);
+      expect(enemy.hp).toBeLessThan(150);
+
+      // Pause player fire & wait past 4.5s shieldCooldown for recharge
+      player.weaponCooldowns = [999];
+      state.projectiles = [];
+      for (let i = 0; i < 120; i++) {
+        engine.step(0.05); // 6.0s total
+      }
+
+      expect(enemy.shieldCooldown).toBe(0);
+      expect(enemy.shield).toBeGreaterThan(0);
+      expect(enemy.shield).toBeLessThanOrEqual(enemy.maxShield);
     });
   });
 
@@ -431,13 +796,15 @@ describe('SUNDRIFT Core Simulation', () => {
       const engine = new GameEngine(state);
       const player = state.players[state.localPlayerId];
 
-      // Isolate a single low-HP bandit within range
+      // Isolate a single low-HP unshielded bandit within range
       state.enemies = [
         {
           id: 'enemy_target',
           name: 'Test Skiff',
           kind: 'bandit',
           faction: 'bandit',
+          disposition: 'hostile',
+          provoked: false,
           x: player.x + 120,
           y: player.y,
           vx: 0,
@@ -445,6 +812,9 @@ describe('SUNDRIFT Core Simulation', () => {
           angle: Math.PI,
           hp: 10,
           maxHp: 60,
+          shield: 0,
+          maxShield: 0,
+          shieldCooldown: 0,
           speed: 0,
           damage: 0,
           range: 200,
@@ -460,7 +830,6 @@ describe('SUNDRIFT Core Simulation', () => {
       const creditsBefore = player.credits;
       const destroyedBefore = player.stats.enemiesDestroyed;
 
-      // Step enough for auto-fire projectile to kill enemy and spawn drops
       for (let i = 0; i < 30; i++) {
         engine.step(0.05);
         if (player.stats.enemiesDestroyed > destroyedBefore) break;
@@ -470,7 +839,6 @@ describe('SUNDRIFT Core Simulation', () => {
       expect(state.enemies.find((e) => e.id === 'enemy_target')).toBeUndefined();
       expect(state.lootDrops.length).toBeGreaterThan(0);
 
-      // Move toward drop or step magnetic pull if nearby; fly to first loot drop to collect credits
       const drop = state.lootDrops[0];
       player.x = drop.x;
       player.y = drop.y;
@@ -484,7 +852,6 @@ describe('SUNDRIFT Core Simulation', () => {
       const engine = new GameEngine(state);
       const player = state.players[state.localPlayerId];
 
-      // Move player out near a hostile enemy so death is clearly away from homeworld
       const enemyX = 2400;
       const enemyY = 0;
       player.x = enemyX - 60;
@@ -492,6 +859,7 @@ describe('SUNDRIFT Core Simulation', () => {
       player.shield = 0;
       player.hp = 5;
       player.credits = 777;
+      player.mercenaryHeat = 0.7;
       player.cargo.silica = 7;
       player.cargo.alloys = 4;
       player.cargo.contraband = 2;
@@ -505,7 +873,6 @@ describe('SUNDRIFT Core Simulation', () => {
         utility: player.loadout.utility.map((p) => p?.id ?? null),
       };
 
-      // Prevent player from killing the enemy before enemy fires
       player.weaponCooldowns = [99];
       state.enemies = [
         {
@@ -513,6 +880,8 @@ describe('SUNDRIFT Core Simulation', () => {
           name: 'Apex Raider',
           kind: 'bandit',
           faction: 'bandit',
+          disposition: 'hostile',
+          provoked: true,
           x: enemyX,
           y: enemyY,
           vx: 0,
@@ -520,6 +889,9 @@ describe('SUNDRIFT Core Simulation', () => {
           angle: Math.PI,
           hp: 500,
           maxHp: 500,
+          shield: 40,
+          maxShield: 40,
+          shieldCooldown: 0,
           speed: 0,
           damage: 45,
           range: 300,
@@ -543,6 +915,7 @@ describe('SUNDRIFT Core Simulation', () => {
       }
       expect(getCargoUsed(player.cargo)).toBe(0);
       expect(player.lastDeathLostCargo).toEqual(expectedLostCargo);
+      expect(player.mercenaryHeat).toBe(0);
       expect(player.credits).toBe(777);
 
       expect(player.loadout.weapon.map((p) => p?.id ?? null)).toEqual(equippedBefore.weapon);

@@ -12,10 +12,23 @@ import type {
   GameState,
   Planet,
   PlayerShip,
+  Rarity,
+  ShipPart,
 } from '../core/types';
 import { revealFogAt } from './galaxyGen';
 import { computeShipStats, generateShipPart, getCargoUsed } from './lootGen';
 import { onPlanetCapturedForQuest } from './quests';
+
+const RARITY_RANK: Record<Rarity, number> = {
+  common: 0,
+  uncommon: 1,
+  rare: 2,
+  relic: 3,
+};
+
+function partScore(part: ShipPart): number {
+  return RARITY_RANK[part.rarity] * 10000 + part.tier * 1000 + part.value;
+}
 
 function hasTechLocal(state: GameState, techId: string): boolean {
   return state.unlockedTechs.includes(techId);
@@ -28,6 +41,10 @@ function findPlayerByFaction(
   const local = state.players[state.localPlayerId];
   if (local && local.faction === faction) return local;
   return Object.values(state.players).find((p) => p.faction === faction);
+}
+
+export function getProbeCost(faction: FactionId): number {
+  return Math.max(10, Math.round(PROBE_COST * FACTIONS[faction].probeCostMult));
 }
 
 export function getColonizeCost(
@@ -68,7 +85,7 @@ export function launchProbe(
   );
   if (alreadyFlying) return false;
 
-  const cost = FACTIONS[player.faction].freeProbes ? 0 : PROBE_COST;
+  const cost = getProbeCost(player.faction);
   if (player.credits < cost) return false;
 
   player.credits -= cost;
@@ -85,7 +102,7 @@ export function launchProbe(
 
   emit({
     kind: 'info',
-    text: `Survey probe launched toward ${planet.name}.`,
+    text: `Survey probe launched toward ${planet.name} (-${cost} CR).`,
     sfx: 'probe',
     worldX: player.x,
     worldY: player.y,
@@ -287,19 +304,12 @@ export function stripMinePlanet(
   if (!FACTIONS[player.faction].canStripMine) return false;
   const planet = state.planets.find((p) => p.id === planetId);
   if (!planet || !planet.probed || planet.stripMined) return false;
-  if (
-    planet.owner !== 'neutral' &&
-    planet.owner !== player.faction &&
-    planet.defenseHp > 0
-  ) {
-    return false;
-  }
+  if (planet.owner !== player.faction) return false;
 
   const dist = Math.hypot(player.x - planet.x, player.y - planet.y);
   if (dist > planet.orbitRadius + 45) return false;
 
   planet.stripMined = true;
-  const stats = computeShipStats(player, state.unlockedTechs);
 
   let bestRes: 'silica' | 'helium' | 'aether' | 'biospice' = 'silica';
   let bestVal = -1;
@@ -311,30 +321,20 @@ export function stripMinePlanet(
     planet.richness[r] = 0.15;
   }
 
-  const rawBurst = Math.round(8 + planet.ring * 4);
-  const alloyBurst = Math.round(2 + planet.ring);
-  const creditBurst = 75 + planet.ring * 35;
+  const rawBurst = Math.round(10 + planet.ring * 4);
+  const alloyBurst = Math.round(3 + planet.ring);
+  const creditBurst = 85 + planet.ring * 35;
 
-  const freeSpace = Math.max(0, stats.cargoCapacity - getCargoUsed(player.cargo));
-  const rawToCargo = Math.min(rawBurst, freeSpace);
-  player.cargo[bestRes] = (player.cargo[bestRes] ?? 0) + rawToCargo;
-  if (rawBurst > rawToCargo) {
-    planet.stockpile[bestRes] = (planet.stockpile[bestRes] ?? 0) + (rawBurst - rawToCargo);
-  }
-
-  const freeAfter = Math.max(0, stats.cargoCapacity - getCargoUsed(player.cargo));
-  const alloysToCargo = Math.min(alloyBurst, freeAfter);
-  player.cargo.alloys = (player.cargo.alloys ?? 0) + alloysToCargo;
-  if (alloyBurst > alloysToCargo) {
-    planet.stockpile.alloys = (planet.stockpile.alloys ?? 0) + (alloyBurst - alloysToCargo);
-  }
+  planet.stockpile[bestRes] = (planet.stockpile[bestRes] ?? 0) + rawBurst;
+  planet.stockpile.alloys = (planet.stockpile.alloys ?? 0) + alloyBurst;
 
   player.credits += creditBurst;
   player.stats.creditsEarned += creditBurst;
+  player.mercenaryHeat = Math.min(1, player.mercenaryHeat + 0.35);
 
   emit({
     kind: 'colony',
-    text: `Strip-mined ${planet.name}: +${rawBurst} ${bestRes.toUpperCase()}, +${alloyBurst} ALY, +${creditBurst} CR.`,
+    text: `Strip-mined ${planet.name}: +${rawBurst} ${bestRes.toUpperCase()}, +${alloyBurst} ALY stockpiled, +${creditBurst} CR.`,
     sfx: 'extract',
     worldX: planet.x,
     worldY: planet.y,
@@ -352,7 +352,7 @@ export function assimilatePlanet(
   if (!planet || !planet.probed || planet.owner === player.faction) return false;
 
   if (planet.assimilationProgress >= 100) {
-    finalizeColonize(state, player, planet, 'culture', emit);
+    finalizeColonize(state, player, planet, 'science', emit);
     return true;
   }
 
@@ -365,7 +365,7 @@ export function assimilatePlanet(
   planet.assimilationProgress = Math.min(100, planet.assimilationProgress + boost);
 
   if (planet.assimilationProgress >= 100) {
-    finalizeColonize(state, player, planet, 'culture', emit);
+    finalizeColonize(state, player, planet, 'science', emit);
   } else {
     emit({
       kind: 'colony',
@@ -425,9 +425,9 @@ export function tickColonies(
   emit: (ev: Omit<GameEvent, 'id' | 'time'>) => void,
 ): void {
   const drillsMult = hasTechLocal(state, 'col_drills') ? 1.35 : 1.0;
-  const cultureTechMult = hasTechLocal(state, 'col_culture') ? 1.25 : 1.0;
-  const assimilationMult = hasTechLocal(state, 'col_culture') ? 2.0 : 1.0;
-  const foundryFast = hasTechLocal(state, 'col_foundry');
+  const refiningTechMult = hasTechLocal(state, 'col_refining') ? 1.4 : 1.0;
+  const assimilationMult = hasTechLocal(state, 'col_refining') ? 1.65 : 1.0;
+  const mfgFast = hasTechLocal(state, 'col_manufacturing');
 
   for (const planet of state.planets) {
     if (planet.owner === 'neutral' || planet.owner === 'bandit') continue;
@@ -446,50 +446,72 @@ export function tickColonies(
     planet.productionTimer += dt;
     if (planet.productionTimer >= 4.0) {
       planet.productionTimer -= 4.0;
-      const cap = 45 * planet.colonyTier;
+      const cap = 48 * planet.colonyTier;
 
       if (planet.focus === 'extraction') {
-        let bestRes: 'silica' | 'helium' | 'aether' | 'biospice' = 'silica';
-        let bestRich = -1;
+        // Collect multiple native raw resources weighted by planet richness
+        const ranked = [...RAW_RESOURCES].sort(
+          (a, b) => planet.richness[b] - planet.richness[a],
+        );
+        const primary = ranked[0];
+        const secondary = ranked[1];
+        const gain1 = Math.max(
+          1,
+          Math.round(planet.richness[primary] * 2.2 * tierMult * drillsMult * faction.extractYieldMult),
+        );
+        planet.stockpile[primary] = Math.min(cap, (planet.stockpile[primary] ?? 0) + gain1);
+
+        if (planet.richness[secondary] >= 0.42 || rng.next() < planet.richness[secondary]) {
+          const gain2 = Math.max(
+            1,
+            Math.round(planet.richness[secondary] * 1.4 * tierMult * drillsMult * faction.extractYieldMult),
+          );
+          planet.stockpile[secondary] = Math.min(cap, (planet.stockpile[secondary] ?? 0) + gain2);
+        }
+      } else if (planet.focus === 'refining') {
+        let rawConsumed = 0;
         for (const r of RAW_RESOURCES) {
-          if (planet.richness[r] > bestRich) {
-            bestRich = planet.richness[r];
-            bestRes = r;
+          const avail = planet.stockpile[r] ?? 0;
+          if (avail > 0) {
+            const take = Math.min(2 - rawConsumed, avail);
+            planet.stockpile[r] = avail - take;
+            rawConsumed += take;
+            if (rawConsumed >= 2) break;
           }
         }
+        const bestRich = Math.max(...RAW_RESOURCES.map((r) => planet.richness[r]));
+        const rawMult = rawConsumed > 0 ? 1.45 : 0.75 + bestRich * 0.55;
+        const supplyMult = 1 + planet.supplyBonus * 0.65;
         const gain = Math.max(
           1,
-          Math.round(bestRich * 2.2 * tierMult * drillsMult * faction.extractYieldMult),
+          Math.round(1.4 * tierMult * refiningTechMult * faction.scienceRefiningMult * supplyMult * rawMult),
         );
-        planet.stockpile[bestRes] = Math.min(cap, (planet.stockpile[bestRes] ?? 0) + gain);
-      } else if (planet.focus === 'industrial') {
-        const gain = Math.max(1, Math.round(1 * tierMult * (drillsMult > 1 ? 1.25 : 1)));
         planet.stockpile.alloys = Math.min(cap, (planet.stockpile.alloys ?? 0) + gain);
-      } else if (planet.focus === 'science') {
-        const rpGain = Number(
-          ((1.8 + planet.colonyTier * 1.1) * faction.scienceCultureMult).toFixed(1),
-        );
-        ownerPlayer.researchPoints += rpGain;
-        if (rng.next() < 0.25 * tierMult) {
-          planet.stockpile.relics = Math.min(cap, (planet.stockpile.relics ?? 0) + 1);
-        }
-      } else if (planet.focus === 'culture') {
-        const crGain = Math.round(
-          (7 + planet.colonyTier * 5) * faction.scienceCultureMult * cultureTechMult,
-        );
+
+        const crGain = Math.round((4 + planet.colonyTier * 3) * faction.scienceRefiningMult);
         ownerPlayer.credits += crGain;
         ownerPlayer.stats.creditsEarned += crGain;
+      } else if (planet.focus === 'science') {
+        const rpGain = Number(
+          ((2.0 + planet.colonyTier * 1.2) * faction.scienceRefiningMult).toFixed(1),
+        );
+        ownerPlayer.researchPoints += rpGain;
+        if (rng.next() < 0.28 * tierMult * faction.scienceRefiningMult) {
+          planet.stockpile.relics = Math.min(cap, (planet.stockpile.relics ?? 0) + 1);
+        }
 
-        // Culture projects peaceful assimilation onto nearby non-owned worlds
+        // Science gently raises diplomatic assimilation on nearby rival worlds
         const assimGain =
-          (planet.owner === 'solstice' ? 4.2 : 2.2) *
+          (planet.owner === 'solstice' ? 3.8 : 2.0) *
           planet.colonyTier *
+          faction.scienceRefiningMult *
           assimilationMult;
         for (const other of state.planets) {
           if (other.owner === planet.owner) continue;
           if (!other.discovered && !other.probed) continue;
+          if (other.owner === 'neutral' || other.owner === 'bandit') continue;
           const dist = Math.hypot(other.x - planet.x, other.y - planet.y);
-          if (dist <= 1350) {
+          if (dist <= 1400) {
             other.assimilationProgress = Math.min(
               100,
               other.assimilationProgress + assimGain,
@@ -499,26 +521,44 @@ export function tickColonies(
       }
     }
 
-    if (planet.focus === 'industrial') {
-      const craftPeriod = foundryFast ? 22 : 36;
+    if (planet.focus === 'manufacturing') {
+      const supplySpeed = 1 + planet.supplyBonus * 0.25;
+      const craftPeriod = (mfgFast ? 20 : 32) / supplySpeed;
       planet.craftTimer += dt;
       if (planet.craftTimer >= craftPeriod) {
         planet.craftTimer -= craftPeriod;
-        const partTier = Math.min(4, planet.ring + (planet.colonyTier >= 3 ? 1 : 0));
-        const rarityBonus =
-          (foundryFast ? 0.22 : 0.04) + faction.lootRarityBonus;
-        const part = generateShipPart(rng, nextId('part'), partTier, rarityBonus);
-        if (ownerPlayer.inventory.length < 36) {
-          ownerPlayer.inventory.push(part);
+        const tierBoost =
+          (planet.colonyTier >= 2 ? 1 : 0) +
+          (planet.colonyTier >= 3 || planet.supplyBonus >= 1.0 ? 1 : 0);
+        const partTier = Math.min(4, Math.max(1, planet.ring + tierBoost));
+        const rarityBonus = Math.min(
+          0.45,
+          (planet.colonyTier - 1) * 0.08 +
+            Math.min(0.24, planet.supplyBonus * 0.14) +
+            (mfgFast ? 0.14 : 0.04) +
+            faction.lootRarityBonus,
+        );
+        const forcedSlot = rng.next() < 0.45 ? ('weapon' as const) : undefined;
+        const part = generateShipPart(
+          rng,
+          nextId('part'),
+          partTier,
+          rarityBonus,
+          forcedSlot,
+        );
+        planet.shopParts.push(part);
+        if (planet.shopParts.length > 6) {
+          planet.shopParts.sort((a, b) => partScore(b) - partScore(a));
+          planet.shopParts.length = 6;
+        }
+        if (part.rarity === 'rare' || part.rarity === 'relic') {
           emit({
             kind: 'loot',
-            text: `${planet.name} foundry fabricated ${part.name}.`,
+            text: `${planet.name} manufactured ${part.name} (${part.rarity.toUpperCase()}) for sale!`,
             sfx: 'loot',
             worldX: planet.x,
             worldY: planet.y,
           });
-        } else {
-          planet.shopParts.push(part);
         }
       }
     }

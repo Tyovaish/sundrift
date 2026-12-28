@@ -434,11 +434,141 @@ export function buildEnemyShipGroup(enemy: EnemyShip): THREE.Group {
         0.15
       )
     );
-    group.add(makeRectMesh(8, 2.8, accent, -2, 8.2, 0.22));
-    group.add(makeRectMesh(8, 2.8, accent, -2, -8.2, 0.22));
-    group.add(makeRectMesh(4.5, 2.2, accent, 5, 0, 0.25));
+    group.add(makeRectMesh(8.5, 3.2, accent, -2, 8.2, 0.22));
+    group.add(makeRectMesh(8.5, 3.2, accent, -2, -8.2, 0.22));
+    group.add(makeRectMesh(5.5, 2.6, accent, 4.8, 0, 0.25));
+    group.add(makeRectMesh(3.2, 4.8, accent, -6.5, 0, 0.24));
     group.add(createThrusterFlame(-11.5, 3.5, 0.65));
     group.add(createThrusterFlame(-11.5, -3.5, 0.65));
+
+    if (enemy.disposition === 'friendly') {
+      const friendlyGeo = new THREE.RingGeometry(16.4, 17.8, 32);
+      const friendlyMat = new THREE.MeshBasicMaterial({
+        color: 0x7ea88e,
+        transparent: true,
+        opacity: 0.45,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      });
+      const friendlyRing = new THREE.Mesh(friendlyGeo, friendlyMat);
+      friendlyRing.position.z = -0.2;
+      group.add(friendlyRing);
+    }
+  } else if (enemy.kind === 'trader') {
+    // Wider chunky cargo freighter barge with twin warm cargo containers on flanks
+    const hullTint =
+      enemy.disposition === 'friendly'
+        ? 0x7ea88e
+        : enemy.disposition === 'neutral'
+        ? 0xd8ceb8
+        : 0xd46b54;
+
+    // Dark under-chassis
+    group.add(
+      makeShapeMesh(
+        [
+          [16, 0],
+          [11, 7.5],
+          [-12, 8.5],
+          [-14, 5.5],
+          [-14, -5.5],
+          [-12, -8.5],
+          [11, -7.5],
+        ],
+        0x2a3142,
+        0
+      )
+    );
+    // Tinted central freighter deck
+    group.add(
+      makeShapeMesh(
+        [
+          [13.5, 0],
+          [9, 5.2],
+          [-10.5, 5.8],
+          [-10.5, -5.8],
+          [9, -5.2],
+        ],
+        hullTint,
+        0.15
+      )
+    );
+    // Twin warm cargo containers mounted on flanks
+    for (const sign of [1, -1]) {
+      group.add(makeRectMesh(4.8, 3.0, 0x454e63, -1.5, 7.4 * sign, 0.1));
+      group.add(makeRectMesh(14.0, 5.0, 0x382f35, -1.5, 10.4 * sign, 0.18));
+      group.add(makeRectMesh(5.6, 3.2, 0xe8a863, 1.8, 10.4 * sign, 0.25));
+      group.add(makeRectMesh(5.4, 3.2, hullTint, -4.8, 10.4 * sign, 0.25));
+    }
+    // Bridge cockpit
+    group.add(makeRectMesh(5.6, 4.2, 0x222736, 6.4, 0, 0.24));
+    group.add(makeRectMesh(3.4, 2.4, 0xf2e7d3, 7.0, 0, 0.3));
+    group.add(createThrusterFlame(-14.6, 3.4, 0.78));
+    group.add(createThrusterFlame(-14.6, -3.4, 0.78));
+  } else if (enemy.kind === 'mercenary') {
+    // Sharp twin-wing interceptor painted dusk bronze & amber-red (0xe07b53 / 0xe8a863)
+    group.add(
+      makeShapeMesh(
+        [
+          [17, 0],
+          [8, 4.5],
+          [-4, 6.5],
+          [-12, 4.2],
+          [-10, 0],
+          [-12, -4.2],
+          [-4, -6.5],
+          [8, -4.5],
+        ],
+        0x543830,
+        0
+      )
+    );
+    // Upper & lower swept twin wings in amber-red
+    group.add(
+      makeShapeMesh(
+        [
+          [9, 3.6],
+          [-1, 13.8],
+          [-11.5, 12.0],
+          [-5, 5.0],
+        ],
+        0xe07b53,
+        0.14
+      )
+    );
+    group.add(
+      makeShapeMesh(
+        [
+          [9, -3.6],
+          [-1, -13.8],
+          [-11.5, -12.0],
+          [-5, -5.0],
+        ],
+        0xe07b53,
+        0.14
+      )
+    );
+    // Warm amber fuselage spine & wing trim
+    group.add(
+      makeShapeMesh(
+        [
+          [15, 0],
+          [6, 2.6],
+          [-8, 3.0],
+          [-8, -3.0],
+          [6, -2.6],
+        ],
+        0xe8a863,
+        0.2
+      )
+    );
+    group.add(makeRectMesh(7.5, 1.8, 0xe8a863, -2.5, 9.8, 0.24));
+    group.add(makeRectMesh(7.5, 1.8, 0xe8a863, -2.5, -9.8, 0.24));
+    // Cockpit visor
+    group.add(makeRectMesh(5.2, 2.2, 0x221b24, 5.5, 0, 0.28));
+    group.add(makeRectMesh(3.4, 1.2, 0xf2e7d3, 6.2, 0, 0.32));
+    group.add(createThrusterFlame(-11.8, 2.6, 0.82));
+    group.add(createThrusterFlame(-11.8, -2.6, 0.82));
   } else {
     // 'bounty': larger menacing gunship with glowing amber crown ring
     group.add(
@@ -497,6 +627,24 @@ export function buildEnemyShipGroup(enemy: EnemyShip): THREE.Group {
     group.add(createThrusterFlame(-16.5, 5, 1.1));
     group.add(createThrusterFlame(-16.5, -5, 1.1));
   }
+
+  // Subtle pale-ice shield ring for any ship with rechargeable shields
+  let shieldRing: THREE.Mesh | null = null;
+  if (enemy.maxShield > 0) {
+    const innerR = enemy.kind === 'bounty' ? 28.5 : enemy.kind === 'trader' ? 21.0 : 19.2;
+    const shieldGeo = new THREE.RingGeometry(innerR, innerR + 2.0, 36);
+    const shieldMat = new THREE.MeshBasicMaterial({
+      color: 0x8ecde0,
+      transparent: true,
+      opacity: 0.26,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    shieldRing = new THREE.Mesh(shieldGeo, shieldMat);
+    shieldRing.position.z = 0.45;
+    group.add(shieldRing);
+  }
+  group.userData.shieldRing = shieldRing;
 
   return group;
 }
@@ -571,7 +719,37 @@ export function buildStationGroup(station: Station): THREE.Group {
  */
 export function buildCourierGroup(kind: RouteKind): THREE.Group {
   const group = new THREE.Group();
-  const cargoColor = kind === 'trade' ? 0x7ea88e : 0xd98c5f;
+  const cargoColor =
+    kind === 'trade' ? 0xe8a863 : kind === 'refining' ? 0x9ec4a3 : 0xd98c5f;
+
+  if (kind === 'trade') {
+    const haloDisc = new THREE.Mesh(
+      new THREE.CircleGeometry(13.5, 24),
+      new THREE.MeshBasicMaterial({
+        color: 0xe8a863,
+        transparent: true,
+        opacity: 0.14,
+        depthWrite: false,
+      })
+    );
+    haloDisc.position.z = -0.15;
+    group.add(haloDisc);
+
+    const haloRing = new THREE.Mesh(
+      new THREE.RingGeometry(12.2, 13.5, 24),
+      new THREE.MeshBasicMaterial({
+        color: 0xe8a863,
+        transparent: true,
+        opacity: 0.48,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      })
+    );
+    haloRing.position.z = -0.1;
+    group.add(haloRing);
+
+    group.scale.setScalar(1.25);
+  }
 
   group.add(
     makeShapeMesh(
@@ -587,7 +765,7 @@ export function buildCourierGroup(kind: RouteKind): THREE.Group {
     )
   );
   group.add(makeRectMesh(4.2, 4.6, cargoColor, -1.5, 0, 0.12));
-  group.add(makeRectMesh(3.0, 4.6, 0xe8a863, -5.6, 0, 0.12));
+  group.add(makeRectMesh(3.0, 4.6, kind === 'trade' ? 0xf2e7d3 : 0xe8a863, -5.6, 0, 0.12));
 
   const glowGeo = new THREE.CircleGeometry(2.1, 10);
   const glowMat = new THREE.MeshBasicMaterial({

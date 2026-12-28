@@ -2,7 +2,6 @@ import {
   BIOME_PALETTES,
   COLONY_FOCUSES,
   FACTIONS,
-  PROBE_COST,
   RARITY_META,
   RAW_RESOURCES,
   RELAY_BUILD_COST,
@@ -19,12 +18,19 @@ import type {
   ResourceId,
 } from '../core/types';
 import type { IGameTransport } from '../net/transport';
-import { getColonizeCost, getUpgradeColonyCost } from '../sim/colonies';
+import { getColonizeCost, getProbeCost, getUpgradeColonyCost } from '../sim/colonies';
 import { getLocationById, getResourcePrice } from '../sim/economy';
 import { computeShipStats, formatPartSummary, getCargoUsed } from '../sim/lootGen';
 import { hasTech } from '../sim/techTree';
 
 type DockTab = 'market' | 'colony' | 'salvage';
+
+const FOCUS_OPTIONS: ColonyFocus[] = [
+  'extraction',
+  'refining',
+  'science',
+  'manufacturing',
+];
 
 function esc(value: string | number): string {
   return String(value)
@@ -100,6 +106,10 @@ export class PlanetDockSheet {
       loc.owner !== 'neutral' &&
       loc.owner !== player.faction &&
       loc.defenseHp > 0;
+    const isManufacturing = isPlanet && loc.focus === 'manufacturing';
+    const shopTabLabel = isManufacturing
+      ? `Equipment (${loc.shopParts.length})`
+      : `Salvage (${loc.shopParts.length})`;
 
     const subtitle = isPlanet
       ? `${ownerLabel(loc.owner, player.faction)} · Ring ${loc.ring}`
@@ -134,7 +144,7 @@ export class PlanetDockSheet {
               : ''
           }
           <button type="button" class="sd-tab ${this.activeTab === 'salvage' ? 'active' : ''}" data-dock-tab="salvage">
-            Salvage (${loc.shopParts.length})
+            ${esc(shopTabLabel)}
           </button>
         </div>
 
@@ -144,7 +154,7 @@ export class PlanetDockSheet {
               ? this.renderMarketTab(state, player, resolvedId, stats.cargoCapacity, cargoUsed, stats.maxHp, isHostileShielded)
               : this.activeTab === 'colony' && isPlanet
                 ? this.renderColonyTab(state, player, loc)
-                : this.renderSalvageTab(player, loc.shopParts)
+                : this.renderSalvageTab(player, loc.shopParts, isManufacturing)
           }
         </div>
       </div>
@@ -167,7 +177,7 @@ export class PlanetDockSheet {
     if (isPlanet) {
       const p = loc as Planet;
       const stockSig = RESOURCE_LIST.map((r) => p.stockpile[r] ?? 0).join(',');
-      return `${this.activeTab}:${this.selectedFocus}:${Math.floor(player.credits)}:${Math.round(player.hp)}:${cargoSig}:${techSig}:${p.probed}:${p.owner}:${p.focus}:${p.colonyTier}:${Math.round(p.defenseHp)}:${Math.round(p.assimilationProgress)}:${p.hasRelay}:${p.stripMined}:${stockSig}:${p.shopParts.map((sp) => sp.id).join(',')}`;
+      return `${this.activeTab}:${this.selectedFocus}:${Math.floor(player.credits)}:${Math.round(player.hp)}:${cargoSig}:${techSig}:${p.probed}:${p.owner}:${p.focus}:${p.colonyTier}:${p.supplyBonus}:${Math.round(p.defenseHp)}:${Math.round(p.assimilationProgress)}:${p.hasRelay}:${p.stripMined}:${stockSig}:${p.shopParts.map((sp) => sp.id).join(',')}`;
     }
     return `${this.activeTab}:${Math.floor(player.credits)}:${Math.round(player.hp)}:${cargoSig}:${techSig}:${loc.shopParts.map((sp) => sp.id).join(',')}`;
   }
@@ -244,16 +254,16 @@ export class PlanetDockSheet {
     const factionMeta = FACTIONS[player.faction];
 
     if (!planet.probed) {
-      const probeCost = factionMeta.freeProbes ? 0 : PROBE_COST;
+      const probeCost = getProbeCost(player.faction);
       const canProbe = player.credits >= probeCost;
       return `
         <div class="sd-card">
           <div class="sd-title">Unprobed Frontier World</div>
           <p class="sd-sub" style="margin:6px 0 10px;">
-            Launch a surface survey probe to map mineral deposits, check for ancient ruins, and unlock colonization or extraction.
+            Launch a surface survey probe to map mineral deposits, check for ancient ruins, and unlock colonization.
           </p>
           <button type="button" class="sd-btn primary block" id="dock-launch-probe" ${canProbe ? '' : 'disabled'}>
-            Launch Survey Probe (${probeCost === 0 ? 'FREE' : `${probeCost} CR`})
+            Launch Survey Probe (${probeCost} CR)
           </button>
         </div>
       `;
@@ -309,21 +319,38 @@ export class PlanetDockSheet {
       const canBuildRelay =
         !planet.hasRelay && relayTech && player.credits >= RELAY_BUILD_COST;
 
-      const focusBtns = (Object.keys(COLONY_FOCUSES) as ColonyFocus[])
-        .map((f) => {
-          const meta = COLONY_FOCUSES[f];
-          const active = planet.focus === f;
-          return `
-            <button type="button" class="sd-card" data-set-focus="${esc(f)}" style="text-align:left;cursor:pointer;border-color:${active ? meta.color : 'rgba(242,231,211,0.14)'};background:${active ? 'rgba(42,48,70,0.95)' : 'rgba(22,26,40,0.85)'};">
-              <div class="sd-between">
-                <span class="sd-title" style="color:${esc(meta.color)};font-size:13px;">${esc(meta.short)}</span>
-                ${active ? `<span class="sd-badge sage">ACTIVE</span>` : ''}
-              </div>
-              <div class="sd-sub" style="font-size:11px;margin-top:4px;">${esc(meta.desc)}</div>
-            </button>
-          `;
-        })
-        .join('');
+      const showSupplyCard =
+        planet.focus === 'refining' || planet.focus === 'manufacturing';
+      const supplyActive = planet.supplyBonus > 0;
+      const supplyCard = showSupplyCard
+        ? `
+          <div class="sd-card ${supplyActive ? 'amber' : ''}" style="padding:9px 10px;">
+            <div class="sd-between">
+              <span class="sd-title" style="font-size:12px;">Supply Chain Boost</span>
+              <span class="sd-badge ${supplyActive ? 'amber' : ''}">
+                ${supplyActive ? `ACTIVE +${Math.round(planet.supplyBonus * 100)}%` : 'UNLINKED'}
+              </span>
+            </div>
+            <div class="sd-sub" style="font-size:11px;margin-top:4px;">
+              Best chain: Extraction → Refining → Manufacturing
+            </div>
+          </div>
+        `
+        : '';
+
+      const focusBtns = FOCUS_OPTIONS.map((f) => {
+        const meta = COLONY_FOCUSES[f];
+        const active = planet.focus === f;
+        return `
+          <button type="button" class="sd-card" data-set-focus="${esc(f)}" style="text-align:left;cursor:pointer;border-color:${active ? meta.color : 'rgba(242,231,211,0.14)'};background:${active ? 'rgba(42,48,70,0.95)' : 'rgba(22,26,40,0.85)'};">
+            <div class="sd-between">
+              <span class="sd-title" style="color:${esc(meta.color)};font-size:13px;">${esc(meta.short)}</span>
+              ${active ? `<span class="sd-badge sage">ACTIVE</span>` : ''}
+            </div>
+            <div class="sd-sub" style="font-size:11px;margin-top:4px;">${esc(meta.desc)}</div>
+          </button>
+        `;
+      }).join('');
 
       return `
         ${richnessHtml}
@@ -332,10 +359,14 @@ export class PlanetDockSheet {
             <span class="sd-title">Colony Management · Tier ${planet.colonyTier}/3</span>
             <span class="sd-badge ${planet.hasRelay ? 'ice' : ''}">${planet.hasRelay ? 'Relay Online' : 'No Relay'}</span>
           </div>
+          <div class="sd-sub" style="font-size:11px;margin-top:5px;">
+            Best chain: Extraction → Refining → Manufacturing
+          </div>
           <div class="sd-section-hdr" style="margin-top:10px;">Colony Focus</div>
           <div class="sd-grid-2">${focusBtns}</div>
 
           <div class="sd-stack" style="margin-top:10px;">
+            ${supplyCard}
             ${
               planet.colonyTier < 3
                 ? `<button type="button" class="sd-btn primary block" id="dock-upgrade-colony" ${canUpgrade ? '' : 'disabled'}>
@@ -396,38 +427,31 @@ export class PlanetDockSheet {
         player.credits >= colCost.credits &&
         (player.cargo.alloys ?? 0) >= colCost.alloys;
 
-      const focusCards = (Object.keys(COLONY_FOCUSES) as ColonyFocus[])
-        .map((f) => {
-          const meta = COLONY_FOCUSES[f];
-          const selected = this.selectedFocus === f;
-          return `
-            <button type="button" class="sd-card" data-pick-focus="${esc(f)}" style="text-align:left;cursor:pointer;border-color:${selected ? meta.color : 'rgba(242,231,211,0.14)'};background:${selected ? 'rgba(42,48,70,0.95)' : 'rgba(22,26,40,0.85)'};">
-              <div class="sd-between">
-                <span class="sd-title" style="color:${esc(meta.color)};font-size:13px;">${esc(meta.name)}</span>
-                ${selected ? `<span class="sd-badge amber">SELECTED</span>` : ''}
-              </div>
-              <div class="sd-sub" style="font-size:11px;margin-top:4px;">${esc(meta.desc)}</div>
-            </button>
-          `;
-        })
-        .join('');
+      const focusCards = FOCUS_OPTIONS.map((f) => {
+        const meta = COLONY_FOCUSES[f];
+        const selected = this.selectedFocus === f;
+        return `
+          <button type="button" class="sd-card" data-pick-focus="${esc(f)}" style="text-align:left;cursor:pointer;border-color:${selected ? meta.color : 'rgba(242,231,211,0.14)'};background:${selected ? 'rgba(42,48,70,0.95)' : 'rgba(22,26,40,0.85)'};">
+            <div class="sd-between">
+              <span class="sd-title" style="color:${esc(meta.color)};font-size:13px;">${esc(meta.name)}</span>
+              ${selected ? `<span class="sd-badge amber">SELECTED</span>` : ''}
+            </div>
+            <div class="sd-sub" style="font-size:11px;margin-top:4px;">${esc(meta.desc)}</div>
+          </button>
+        `;
+      }).join('');
 
       return `
         ${richnessHtml}
         <div class="sd-card amber">
           <div class="sd-title">Ready for Colonization</div>
-          <div class="sd-sub" style="margin:4px 0 8px;">Select an initial Colony Focus and claim ${esc(planet.name)}.</div>
+          <div class="sd-sub" style="margin:4px 0 8px;">
+            Select an initial Colony Focus and claim ${esc(planet.name)}. Best chain: Extraction → Refining → Manufacturing.
+          </div>
           <div class="sd-grid-2">${focusCards}</div>
           <button type="button" class="sd-btn primary block" id="dock-colonize" style="margin-top:10px;" ${canColonize ? '' : 'disabled'}>
             Colonize Planet (${colCost.credits} CR${colCost.alloys > 0 ? ` + ${colCost.alloys} Alloys` : ''})
           </button>
-          ${
-            factionMeta.canStripMine
-              ? `<button type="button" class="sd-btn danger block" id="dock-strip-mine" style="margin-top:8px;" ${planet.stripMined ? 'disabled' : ''}>
-                  ${planet.stripMined ? 'World Already Strip-Mined' : 'Strip-Mine World'}
-                </button>`
-              : ''
-          }
         </div>
       `;
     }
@@ -443,7 +467,7 @@ export class PlanetDockSheet {
         <div class="sd-title">Contested World — Siege or Assimilate</div>
         <p class="sd-sub" style="margin:6px 0 10px;">
           <strong>Orbital Siege:</strong> Fire weapons at planetary defense turrets in orbit until Defense HP hits 0, then colonize by force.<br/>
-          <strong>Diplomatic Assimilation:</strong> Broadcast cultural influence from nearby Culture colonies or fund diplomatic outreach below to convert peacefully at 100%.
+          <strong>Diplomatic Assimilation:</strong> Fund diplomatic outreach below to convert peacefully at 100%.
         </p>
 
         <div style="margin-bottom:10px;">
@@ -463,16 +487,35 @@ export class PlanetDockSheet {
     `;
   }
 
-  private renderSalvageTab(player: PlayerShip, parts: Planet['shopParts']): string {
+  private renderSalvageTab(
+    player: PlayerShip,
+    parts: Planet['shopParts'],
+    isManufacturing: boolean,
+  ): string {
+    const headerNote = isManufacturing
+      ? `<div class="sd-card amber" style="padding:9px 11px;">
+          <div class="sd-sub" style="color:#f6dfc0;">
+            Manufacturing produces higher-tier weapons & ship equipment to buy. Best chain: Extraction → Refining → Manufacturing.
+          </div>
+        </div>`
+      : '';
+
     if (parts.length === 0) {
       return `
+        ${headerNote}
         <div class="sd-card">
-          <div class="sd-sub">No salvage parts currently stocked at this port.</div>
+          <div class="sd-sub">
+            ${
+              isManufacturing
+                ? 'Manufacturing plant is fabricating new weapons & ship equipment...'
+                : 'No salvage parts currently stocked at this port.'
+            }
+          </div>
         </div>
       `;
     }
 
-    return parts
+    const partCards = parts
       .map((part) => {
         const rarity = RARITY_META[part.rarity];
         const canAfford = player.credits >= part.value;
@@ -483,7 +526,10 @@ export class PlanetDockSheet {
                 <div class="sd-title" style="color:${esc(rarity.color)};">${esc(part.name)}</div>
                 <div class="sd-sub" style="text-transform:uppercase;font-size:11px;">${esc(part.slot)} · Tier ${part.tier}</div>
               </div>
-              <span class="sd-badge" style="color:${esc(rarity.color)};border-color:${esc(rarity.color)};">${esc(rarity.name)}</span>
+              <div class="sd-row" style="gap:5px;">
+                <span class="sd-badge amber sd-mono">⚡${part.energyCost}</span>
+                <span class="sd-badge" style="color:${esc(rarity.color)};border-color:${esc(rarity.color)};">${esc(rarity.name)}</span>
+              </div>
             </div>
             <div class="sd-mono" style="font-size:11px;color:#d6d0c4;margin-top:6px;">
               ${esc(formatPartSummary(part))}
@@ -498,6 +544,8 @@ export class PlanetDockSheet {
         `;
       })
       .join('');
+
+    return `${headerNote}${partCards}`;
   }
 
   private dispatchAndRefresh(state: GameState, cmd: Parameters<IGameTransport['sendCommand']>[0]): void {

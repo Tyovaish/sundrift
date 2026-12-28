@@ -45,11 +45,11 @@ export function createRoute(
   if (isPlanet(fromLoc) && (!fromLoc.probed || fromLoc.owner !== player.faction)) {
     return false;
   }
-  if (!isPlanet(fromLoc) && kind === 'manufacturing') {
+  if (!isPlanet(fromLoc) && (kind === 'refining' || kind === 'manufacturing')) {
     return false;
   }
 
-  if (kind === 'manufacturing') {
+  if (kind === 'refining' || kind === 'manufacturing') {
     if (!isPlanet(toLoc) || !toLoc.probed || toLoc.owner !== player.faction) {
       return false;
     }
@@ -80,9 +80,11 @@ export function createRoute(
   };
 
   state.routes.push(route);
+  const kindLabel =
+    kind === 'trade' ? 'Trade' : kind === 'refining' ? 'Refining' : 'Manufacturing';
   emit({
     kind: 'colony',
-    text: `${kind === 'trade' ? 'Trade' : 'Manufacturing'} route established: ${fromLoc.name} <-> ${toLoc.name} (${RESOURCES[resourceId].short}).`,
+    text: `${kindLabel} route established: ${fromLoc.name} <-> ${toLoc.name} (${RESOURCES[resourceId].short}).`,
     sfx: 'trade',
     worldX: fromLoc.x,
     worldY: fromLoc.y,
@@ -153,6 +155,71 @@ export function getRouteCourierPos(
   };
 }
 
+export function attackRouteCourier(
+  state: GameState,
+  player: PlayerShip,
+  routeId: string,
+  nextId: (p: string) => string,
+  rng: SeededRng,
+  emit: (ev: Omit<GameEvent, 'id' | 'time'>) => void,
+): EnemyShip | null {
+  if (!player.alive) return null;
+  const route = state.routes.find((r) => r.id === routeId && r.active);
+  if (!route || route.disrupted) return null;
+
+  const pos = getRouteCourierPos(state, route);
+  const fromLoc = getLocationById(state, route.fromPlanetId);
+  const toLoc = getLocationById(state, route.toPlanetId);
+  if (!pos || !fromLoc || !toLoc) return null;
+
+  const tier = Math.max(1, Math.min(4, Math.max(fromLoc.ring, toLoc.ring)));
+  const maxHp = 95 + tier * 25;
+  const freighter: EnemyShip = {
+    id: nextId('enemy'),
+    name: `${RESOURCES[route.resourceId].short} Cargo Freighter`,
+    kind: 'trader',
+    faction: 'neutral',
+    disposition: 'hostile',
+    provoked: true,
+    x: pos.x,
+    y: pos.y,
+    vx: 0,
+    vy: 0,
+    angle: Math.atan2(toLoc.y - fromLoc.y, toLoc.x - fromLoc.x),
+    hp: maxHp,
+    maxHp,
+    shield: 35,
+    maxShield: 35,
+    shieldCooldown: 0,
+    speed: 140,
+    damage: 9 + tier * 2,
+    range: 340,
+    fireRate: 1.25,
+    fireCooldown: 0.5,
+    tier,
+    homeX: pos.x,
+    homeY: pos.y,
+    routeRaidId: route.id,
+    stolenCargo: {
+      [route.resourceId]: 6 + rng.int(2, 6),
+    },
+  };
+
+  state.enemies.push(freighter);
+  route.disrupted = true;
+  route.disruptTimer = 0;
+
+  emit({
+    kind: 'alert',
+    text: `Attacking ${freighter.name} between ${fromLoc.name} & ${toLoc.name}! Destroy to claim cargo.`,
+    sfx: 'alert',
+    worldX: pos.x,
+    worldY: pos.y,
+  });
+
+  return freighter;
+}
+
 function spawnRouteRaid(
   state: GameState,
   route: TradeRoute,
@@ -175,12 +242,15 @@ function spawnRouteRaid(
     const ey = pos.y + Math.sin(angle) * offset;
     const isSmuggler = i === 1 && rng.next() < 0.5;
     const hp = 70 + tier * 38;
+    const maxShield = 12 + tier * 8;
 
     const raider: EnemyShip = {
       id: nextId('enemy'),
       name: isSmuggler ? 'Route Hijacker' : 'Convoy Raider',
       kind: isSmuggler ? 'smuggler' : 'bandit',
       faction: 'bandit',
+      disposition: 'hostile',
+      provoked: true,
       x: ex,
       y: ey,
       vx: 0,
@@ -188,6 +258,9 @@ function spawnRouteRaid(
       angle: angle + Math.PI,
       hp,
       maxHp: hp,
+      shield: maxShield,
+      maxShield,
+      shieldCooldown: 0,
       speed: 165 + tier * 10,
       damage: 9 + tier * 3,
       range: 340,
@@ -226,6 +299,36 @@ export function tickRoutes(
   const speedMult = convoyTech ? 1.5 : 1.0;
   const payoutMult = convoyTech ? 1.25 : 1.0;
 
+  // Recompute supplyBonus cleanly across active non-disrupted routes
+  const computedSupplyBonus = new Map<string, number>();
+  for (const route of state.routes) {
+    if (!route.active || route.disrupted) continue;
+    const fromLoc = getLocationById(state, route.fromPlanetId);
+    const toLoc = getLocationById(state, route.toPlanetId);
+    if (!fromLoc || !toLoc || !('biome' in fromLoc) || !('biome' in toLoc)) continue;
+
+    if (fromLoc.focus === 'extraction' && toLoc.focus === 'refining') {
+      computedSupplyBonus.set(
+        toLoc.id,
+        (computedSupplyBonus.get(toLoc.id) ?? 0) + 1.0,
+      );
+    } else if (fromLoc.focus === 'refining' && toLoc.focus === 'manufacturing') {
+      computedSupplyBonus.set(
+        toLoc.id,
+        (computedSupplyBonus.get(toLoc.id) ?? 0) + 1.25,
+      );
+    }
+  }
+
+  for (const planet of state.planets) {
+    const targetBonus = computedSupplyBonus.get(planet.id);
+    if (targetBonus !== undefined) {
+      planet.supplyBonus = Math.min(2, targetBonus);
+    } else if (planet.supplyBonus > 0) {
+      planet.supplyBonus = Math.max(0, planet.supplyBonus - 0.1 * dt);
+    }
+  }
+
   for (const route of state.routes) {
     if (!route.active) continue;
 
@@ -263,46 +366,75 @@ export function tickRoutes(
       const owner = state.players[route.ownerId] ?? state.players[state.localPlayerId];
       if (!owner) continue;
 
-      if (route.kind === 'trade') {
-        const baseRes = RESOURCES[route.resourceId].basePrice;
-        const distBonus = Math.round(dist * 0.032);
-        const payout = Math.round((baseRes * 1.45 + distBonus) * payoutMult);
+      const fromIsPlanet = 'biome' in fromLoc;
+      const toIsPlanet = 'biome' in toLoc;
+      const isOptimalRefining =
+        fromIsPlanet &&
+        toIsPlanet &&
+        fromLoc.focus === 'extraction' &&
+        toLoc.focus === 'refining';
+      const isOptimalMfg =
+        fromIsPlanet &&
+        toIsPlanet &&
+        fromLoc.focus === 'refining' &&
+        toLoc.focus === 'manufacturing';
+
+      const baseRes = RESOURCES[route.resourceId].basePrice;
+      const distBonus = Math.round(dist * 0.032);
+      const basePayout = baseRes * 1.45 + distBonus;
+
+      if (isOptimalRefining) {
+        let hauledBonus = 1.0;
+        if (arrivedAtTarget && (fromLoc.stockpile[route.resourceId] ?? 0) >= 2) {
+          fromLoc.stockpile[route.resourceId] -= 2;
+          hauledBonus = 1.35;
+        }
+        if (arrivedAtTarget) {
+          const alloys = Math.max(1, Math.round(2 * hauledBonus * payoutMult));
+          toLoc.stockpile.alloys = (toLoc.stockpile.alloys ?? 0) + alloys;
+        }
+        const payout = Math.round(basePayout * 1.4 * payoutMult);
+        owner.credits += payout;
+        owner.stats.creditsEarned += payout;
+        route.totalGenerated += payout;
+      } else if (isOptimalMfg) {
+        let hauledBonus = 1.0;
+        const mfgRes = (fromLoc.stockpile.alloys ?? 0) >= 2 ? 'alloys' : route.resourceId;
+        if (arrivedAtTarget && (fromLoc.stockpile[mfgRes] ?? 0) >= 2) {
+          fromLoc.stockpile[mfgRes] -= 2;
+          hauledBonus = 1.25;
+        }
+        const payout = Math.round(basePayout * 1.5 * payoutMult * hauledBonus);
+        owner.credits += payout;
+        owner.stats.creditsEarned += payout;
+        route.totalGenerated += payout;
+      } else if (route.kind === 'trade') {
+        const payout = Math.round(basePayout * payoutMult);
         owner.credits += payout;
         owner.stats.creditsEarned += payout;
         route.totalGenerated += payout;
       } else {
-        // Manufacturing route
-        const fromIsPlanet = 'biome' in fromLoc;
-        const toIsPlanet = 'biome' in toLoc;
+        // Non-optimal refining/manufacturing route still earns normal credits + modest cargo haul
         let hauledBonus = 1.0;
-
         if (arrivedAtTarget && fromIsPlanet && (fromLoc.stockpile[route.resourceId] ?? 0) >= 2) {
           fromLoc.stockpile[route.resourceId] -= 2;
-          hauledBonus = 1.6;
+          hauledBonus = 1.25;
         }
-
         if (arrivedAtTarget && toIsPlanet) {
           if (toLoc.focus === 'science') {
-            const rp = Math.round(5 * payoutMult * hauledBonus);
+            const rp = Math.round(4 * payoutMult * hauledBonus);
             owner.researchPoints += rp;
-            if (rng.next() < 0.35) {
+            if (rng.next() < 0.3) {
               toLoc.stockpile.relics = (toLoc.stockpile.relics ?? 0) + 1;
             }
-            route.totalGenerated += rp * 12;
-          } else {
-            const alloys = Math.max(1, Math.round(2 * hauledBonus));
-            toLoc.stockpile.alloys = (toLoc.stockpile.alloys ?? 0) + alloys;
-            const cr = Math.round(32 * payoutMult * hauledBonus);
-            owner.credits += cr;
-            owner.stats.creditsEarned += cr;
-            route.totalGenerated += cr;
+          } else if (toLoc.focus === 'refining') {
+            toLoc.stockpile.alloys = (toLoc.stockpile.alloys ?? 0) + 1;
           }
-        } else {
-          const cr = Math.round(22 * payoutMult);
-          owner.credits += cr;
-          owner.stats.creditsEarned += cr;
-          route.totalGenerated += cr;
         }
+        const payout = Math.round(basePayout * payoutMult * hauledBonus);
+        owner.credits += payout;
+        owner.stats.creditsEarned += payout;
+        route.totalGenerated += payout;
       }
     }
   }
@@ -312,10 +444,10 @@ export function tickRoutes(
   if (eligibleRoutes.length > 0) {
     state.raidCooldown -= dt;
     if (state.raidCooldown <= 0) {
-      const cultureCount = state.planets.filter(
-        (p) => p.owner !== 'neutral' && p.owner !== 'bandit' && p.focus === 'culture',
+      const scienceCount = state.planets.filter(
+        (p) => p.owner !== 'neutral' && p.owner !== 'bandit' && p.focus === 'science',
       ).length;
-      const baseCd = 54 + cultureCount * 8;
+      const baseCd = 54 + scienceCount * 8;
       state.raidCooldown = baseCd * (stealthTech ? 1.8 : 1.0);
       const targetRoute = rng.pick(eligibleRoutes);
       spawnRouteRaid(state, targetRoute, nextId, rng, emit);

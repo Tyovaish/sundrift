@@ -1,4 +1,5 @@
 import {
+  COLONY_FOCUSES,
   ESCORT_CLEAR_COST,
   RESOURCE_LIST,
   RESOURCES,
@@ -22,9 +23,32 @@ function esc(value: string | number): string {
     .replace(/'/g, '&#39;');
 }
 
+function hasSupplyChainBonus(state: GameState, fromId: string, toId: string): boolean {
+  const fromLoc = getLocationById(state, fromId);
+  const toLoc = getLocationById(state, toId);
+  if (!fromLoc || !toLoc || !('biome' in fromLoc) || !('biome' in toLoc)) {
+    return false;
+  }
+  return (
+    (fromLoc.focus === 'extraction' && toLoc.focus === 'refining') ||
+    (fromLoc.focus === 'refining' && toLoc.focus === 'manufacturing')
+  );
+}
+
+function routeKindBadge(kind: RouteKind): { label: string; cls: string } {
+  switch (kind) {
+    case 'refining':
+      return { label: 'REFINING CHAIN', cls: 'amber' };
+    case 'manufacturing':
+      return { label: 'MFG CHAIN', cls: 'terra' };
+    case 'trade':
+      return { label: 'TRADE', cls: 'sage' };
+  }
+}
+
 export class RoutesSheet {
   private container: HTMLElement | null = null;
-  private draftKind: RouteKind = 'trade';
+  private draftKind: RouteKind = 'refining';
   private draftFromId = '';
   private draftToId = '';
   private draftResourceId: ResourceId = 'silica';
@@ -77,7 +101,7 @@ export class RoutesSheet {
 
     const routesHtml =
       myRoutes.length === 0
-        ? `<div class="sd-card"><div class="sd-sub">No active automated routes. Establish a Trade or Manufacturing convoy below to generate passive credits, alloys, or RP.</div></div>`
+        ? `<div class="sd-card"><div class="sd-sub">No active automated routes. Establish a Refining Chain, Manufacturing Chain, or Trade route below.</div></div>`
         : myRoutes
             .map((r) => {
               const fromName = getLocationById(state, r.fromPlanetId)?.name ?? r.fromPlanetId;
@@ -86,13 +110,16 @@ export class RoutesSheet {
               const pct = Math.max(0, Math.min(100, Math.round(r.courierProgress * 100)));
               const dirArrow = r.courierDirection >= 0 ? '→' : '←';
               const canEscort = player.credits >= ESCORT_CLEAR_COST;
+              const kindBadge = routeKindBadge(r.kind);
+              const chainBonus = hasSupplyChainBonus(state, r.fromPlanetId, r.toPlanetId);
 
               return `
                 <div class="sd-card ${r.disrupted ? 'alert' : ''}">
                   <div class="sd-between">
                     <div class="sd-row" style="gap:6px;">
-                      <span class="sd-badge ${r.kind === 'manufacturing' ? 'amber' : 'sage'}">${esc(r.kind.toUpperCase())}</span>
+                      <span class="sd-badge ${esc(kindBadge.cls)}">${esc(kindBadge.label)}</span>
                       <span class="sd-badge" style="color:${esc(resMeta.color)};">${esc(resMeta.name)}</span>
+                      ${chainBonus ? `<span class="sd-badge amber">CHAIN BONUS</span>` : ''}
                     </div>
                     <span class="sd-mono" style="font-size:12px;color:#e8a863;">+${Math.round(r.totalGenerated)} CR</span>
                   </div>
@@ -145,15 +172,32 @@ export class RoutesSheet {
       this.draftToId !== '' &&
       this.draftFromId !== this.draftToId;
 
+    const draftHasChainBonus =
+      canLaunch && hasSupplyChainBonus(state, this.draftFromId, this.draftToId);
+
+    const isColonyChain = this.draftKind === 'refining' || this.draftKind === 'manufacturing';
     const formNote =
-      this.draftKind === 'manufacturing' && (fromOptions.length === 0 || filteredTo.length === 0)
-        ? `<div class="sd-sub" style="color:#e8a863;">Manufacturing routes require at least 2 probed colonies owned by your faction.</div>`
+      isColonyChain && (fromOptions.length === 0 || filteredTo.length === 0)
+        ? `<div class="sd-sub" style="color:#e8a863;">${this.draftKind === 'refining' ? 'Refining Chain' : 'Manufacturing Chain'} routes require at least 2 probed colonies owned by your faction.</div>`
         : fromOptions.length === 0 || filteredTo.length === 0
           ? `<div class="sd-sub" style="color:#e8a863;">Discover another station or colonize/probe a world to link a Trade Route.</div>`
           : '';
 
+    const kindDesc =
+      this.draftKind === 'refining'
+        ? 'Recommended: Extraction → Refining. Hauls raw ores into refineries to boost Refined Alloys.'
+        : this.draftKind === 'manufacturing'
+          ? 'Recommended: Refining → Manufacturing. Supplies alloys to upgrade weapons & ship equipment.'
+          : 'Port-to-port credits between colonies and stations.';
+
     container.innerHTML = `
       <div class="sd-stack">
+        <div class="sd-card amber" style="padding:10px 12px;">
+          <div class="sd-sub" style="color:#f6dfc0;">
+            Best supply chain: Extraction → Refining → Manufacturing for Refined Alloys &amp; high-tier manufactured weapons/gear.
+          </div>
+        </div>
+
         <div class="sd-between">
           <div class="sd-section-hdr" style="margin:0;">Active Routes (${myRoutes.length} / ${maxRoutes})</div>
           <span class="sd-mono" style="font-size:11px;color:#a9b0c2;">${Math.floor(player.credits)} CR</span>
@@ -164,16 +208,14 @@ export class RoutesSheet {
         <div class="sd-section-hdr">Establish New Route</div>
         <div class="sd-card">
           <div class="sd-tabs" style="margin-bottom:10px;">
-            <button type="button" class="sd-tab ${this.draftKind === 'trade' ? 'active' : ''}" data-route-kind="trade">Trade Route</button>
-            <button type="button" class="sd-tab ${this.draftKind === 'manufacturing' ? 'active' : ''}" data-route-kind="manufacturing">Manufacturing Route</button>
+            <button type="button" class="sd-tab ${this.draftKind === 'refining' ? 'active' : ''}" data-route-kind="refining">Refining Chain</button>
+            <button type="button" class="sd-tab ${this.draftKind === 'manufacturing' ? 'active' : ''}" data-route-kind="manufacturing">Manufacturing Chain</button>
+            <button type="button" class="sd-tab ${this.draftKind === 'trade' ? 'active' : ''}" data-route-kind="trade">Trade</button>
           </div>
 
-          <div class="sd-sub" style="font-size:11px;margin-bottom:8px;">
-            ${
-              this.draftKind === 'trade'
-                ? 'Hauls goods between colonies and stations for recurring Credits.'
-                : 'Transfers stockpiles between your colonies to boost Alloy output or Science RP.'
-            }
+          <div class="sd-between" style="margin-bottom:8px;">
+            <span class="sd-sub" style="font-size:11px;">${esc(kindDesc)}</span>
+            ${draftHasChainBonus ? `<span class="sd-badge amber">CHAIN BONUS</span>` : ''}
           </div>
 
           <div class="sd-stack" style="gap:8px;">
@@ -239,9 +281,12 @@ export class RoutesSheet {
   ): { fromOptions: LocationOption[]; toOptions: LocationOption[] } {
     const ownedPlanets: LocationOption[] = state.planets
       .filter((p) => p.probed && p.owner === player.faction)
-      .map((p) => ({ id: p.id, label: `★ ${p.name} (Your Colony)` }));
+      .map((p) => ({
+        id: p.id,
+        label: `★ ${p.name} (${COLONY_FOCUSES[p.focus].short})`,
+      }));
 
-    if (this.draftKind === 'manufacturing') {
+    if (this.draftKind === 'refining' || this.draftKind === 'manufacturing') {
       return { fromOptions: ownedPlanets, toOptions: ownedPlanets };
     }
 
@@ -256,7 +301,10 @@ export class RoutesSheet {
       .filter((p) => p.probed && (p.owner === player.faction || p.owner === 'neutral'))
       .map((p) => ({
         id: p.id,
-        label: p.owner === player.faction ? `★ ${p.name} (Your Colony)` : `${p.name} (Neutral)`,
+        label:
+          p.owner === player.faction
+            ? `★ ${p.name} (${COLONY_FOCUSES[p.focus].short})`
+            : `${p.name} (Neutral)`,
       }));
 
     return {
@@ -277,7 +325,7 @@ export class RoutesSheet {
       .filter((r) => r.ownerId === player.id)
       .map(
         (r) =>
-          `${r.id}:${r.disrupted ? 1 : 0}:${Math.round(r.courierProgress * 20)}:${r.courierDirection}:${Math.round(r.totalGenerated)}`,
+          `${r.id}:${r.kind}:${r.disrupted ? 1 : 0}:${Math.round(r.courierProgress * 20)}:${r.courierDirection}:${Math.round(r.totalGenerated)}`,
       )
       .join('|');
     return `${this.draftKind}:${this.draftFromId}:${this.draftToId}:${this.draftResourceId}:${count}/${maxRoutes}:${Math.floor(player.credits)}:${fromOptions.map((o) => o.id).join(',')}:${toOptions.map((o) => o.id).join(',')}:${rSig}`;
@@ -315,6 +363,9 @@ export class RoutesSheet {
 
     container.querySelector<HTMLSelectElement>('#route-to-sel')?.addEventListener('change', (ev) => {
       this.draftToId = (ev.target as HTMLSelectElement).value;
+      this.lastSig = '';
+      this.lastRenderMs = 0;
+      this.render(container, this.transport.getState());
     });
 
     container.querySelector<HTMLSelectElement>('#route-res-sel')?.addEventListener('change', (ev) => {
