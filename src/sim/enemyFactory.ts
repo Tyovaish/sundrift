@@ -1,0 +1,335 @@
+import {
+  ENEMY_CLASS_VISION,
+  MINE_DEFAULTS,
+} from '../core/constants';
+import type { SeededRng } from '../core/rng';
+import type {
+  EnemyBreakablePart,
+  EnemyClass,
+  EnemyKind,
+  EnemyShip,
+  GameState,
+  OwnerFactionId,
+  Planet,
+  PlayerShip,
+  ResourceId,
+  ShipDisposition,
+  SpaceMine,
+  WeaponArchetype,
+} from '../core/types';
+import { computeShipStats } from './lootGen';
+
+export function getEffectiveVisionRadius(
+  enemy: EnemyShip,
+  player: PlayerShip,
+  unlockedTechs: string[],
+): number {
+  const stats = computeShipStats(player, unlockedTechs);
+  const base = enemy.visionRadius > 0 ? enemy.visionRadius : ENEMY_CLASS_VISION[enemy.enemyClass ?? 'standard'];
+  return Math.max(90, Math.round(base * stats.stealthFactor));
+}
+
+export function createDreadnoughtBreakableParts(): EnemyBreakablePart[] {
+  return [
+    {
+      id: 'port_cannon',
+      label: 'Port Heavy Battery',
+      offsetX: 6,
+      offsetY: 22,
+      hpThreshold: 0.78,
+      broken: false,
+      effect: 'damage',
+    },
+    {
+      id: 'starboard_missile',
+      label: 'Starboard Missile Pod',
+      offsetX: 6,
+      offsetY: -22,
+      hpThreshold: 0.56,
+      broken: false,
+      effect: 'missile',
+    },
+    {
+      id: 'shield_pylon',
+      label: 'Aegis Shield Pylon',
+      offsetX: -14,
+      offsetY: 18,
+      hpThreshold: 0.36,
+      broken: false,
+      effect: 'aoe_shield',
+    },
+    {
+      id: 'thruster_wing',
+      label: 'Aft Thruster Wing',
+      offsetX: -14,
+      offsetY: -18,
+      hpThreshold: 0.18,
+      broken: false,
+      effect: 'speed',
+    },
+  ];
+}
+
+export interface CreateEnemyOptions {
+  id: string;
+  name: string;
+  kind: EnemyKind;
+  enemyClass?: EnemyClass;
+  weaponArchetype?: WeaponArchetype;
+  faction: OwnerFactionId;
+  disposition: ShipDisposition;
+  provoked?: boolean;
+  aiState?: EnemyShip['aiState'];
+  visionRadius?: number;
+  squadId?: string;
+  contrabandScanner?: boolean;
+  aoeShieldRadius?: number;
+  aoeShieldDps?: number;
+  breakableParts?: EnemyBreakablePart[];
+  x: number;
+  y: number;
+  angle: number;
+  hp: number;
+  maxShield: number;
+  speed: number;
+  damage: number;
+  range: number;
+  fireRate: number;
+  fireCooldown?: number;
+  tier: number;
+  homeX: number;
+  homeY: number;
+  destX?: number;
+  destY?: number;
+  routeRaidId?: string;
+  bountyQuestId?: string;
+  stolenCargo?: Partial<Record<ResourceId, number>>;
+}
+
+export function createEnemyShip(opts: CreateEnemyOptions): EnemyShip {
+  const enemyClass: EnemyClass = opts.enemyClass ?? 'standard';
+  const defaultVision =
+    opts.kind === 'bounty'
+      ? 380
+      : opts.kind === 'mercenary'
+        ? 340
+        : opts.kind === 'smuggler'
+          ? 250
+          : ENEMY_CLASS_VISION[enemyClass];
+  const weaponArchetype: WeaponArchetype =
+    opts.weaponArchetype ?? (opts.kind === 'bounty' ? 'rail' : 'pulse');
+
+  return {
+    id: opts.id,
+    name: opts.name,
+    kind: opts.kind,
+    enemyClass,
+    weaponArchetype,
+    faction: opts.faction,
+    disposition: opts.disposition,
+    provoked: opts.provoked ?? false,
+    aiState: opts.aiState ?? (opts.provoked ? 'chasing' : 'patrol'),
+    visionRadius: opts.visionRadius ?? defaultVision,
+    loseInterestTimer: 0,
+    disengageCooldown: 0,
+    squadId: opts.squadId,
+    contrabandScanner: opts.contrabandScanner,
+    contrabandAggro: false,
+    aoeShieldRadius: opts.aoeShieldRadius,
+    aoeShieldDps: opts.aoeShieldDps,
+    aoeTickAccum: 0,
+    breakableParts: opts.breakableParts,
+    x: opts.x,
+    y: opts.y,
+    vx: 0,
+    vy: 0,
+    angle: opts.angle,
+    hp: opts.hp,
+    maxHp: opts.hp,
+    shield: opts.maxShield,
+    maxShield: opts.maxShield,
+    shieldCooldown: 0,
+    speed: opts.speed,
+    damage: opts.damage,
+    range: opts.range,
+    fireRate: opts.fireRate,
+    fireCooldown: opts.fireCooldown ?? 0.45,
+    tier: opts.tier,
+    homeX: opts.homeX,
+    homeY: opts.homeY,
+    destX: opts.destX,
+    destY: opts.destY,
+    routeRaidId: opts.routeRaidId,
+    bountyQuestId: opts.bountyQuestId,
+    stolenCargo: opts.stolenCargo ?? {},
+  };
+}
+
+export function createScoutShip(
+  rng: SeededRng,
+  nextId: (p: string) => string,
+  tier: number,
+  x: number,
+  y: number,
+  dest?: { x: number; y: number },
+): EnemyShip {
+  const hp = 42 + tier * 20;
+  return createEnemyShip({
+    id: nextId('enemy'),
+    name: tier >= 3 ? 'Dusk Viper' : 'Dust Dart',
+    kind: 'bandit',
+    enemyClass: 'scout',
+    weaponArchetype: 'pulse',
+    faction: 'bandit',
+    disposition: 'hostile',
+    x,
+    y,
+    angle: rng.range(0, Math.PI * 2),
+    hp,
+    maxShield: tier >= 3 ? 14 + tier * 5 : 0,
+    speed: 205 + tier * 14,
+    damage: 6 + tier * 2,
+    range: 295,
+    fireRate: 1.9,
+    tier,
+    homeX: x,
+    homeY: y,
+    destX: dest?.x,
+    destY: dest?.y,
+    stolenCargo: { [rng.pick(['silica', 'helium'] as const)]: rng.int(1, 2) },
+  });
+}
+
+export function createPackSquad(
+  rng: SeededRng,
+  nextId: (p: string) => string,
+  tier: number,
+  centerX: number,
+  centerY: number,
+  dest: { x: number; y: number },
+  count = 3,
+): EnemyShip[] {
+  const squadId = nextId('squad');
+  const heading = Math.atan2(dest.y - centerY, dest.x - centerX);
+  const ships: EnemyShip[] = [];
+
+  for (let i = 0; i < count; i++) {
+    const spreadAngle = heading + (i === 0 ? 0 : i % 2 === 1 ? 2.3 : -2.3);
+    const offsetDist = i === 0 ? 0 : 48 + Math.floor((i - 1) / 2) * 32;
+    const x = Math.round(centerX + Math.cos(spreadAngle) * offsetDist);
+    const y = Math.round(centerY + Math.sin(spreadAngle) * offsetDist);
+    const hp = 54 + tier * 26;
+    const usesMissile = i === 0 && tier >= 2;
+    ships.push(
+      createEnemyShip({
+        id: nextId('enemy'),
+        name: i === 0 ? 'Pack Alpha' : 'Pack Wingman',
+        kind: 'bandit',
+        enemyClass: 'pack',
+        weaponArchetype: usesMissile ? 'missile' : 'pulse',
+        faction: 'bandit',
+        disposition: 'hostile',
+        squadId,
+        x,
+        y,
+        angle: heading,
+        hp,
+        maxShield: tier >= 2 ? 16 + tier * 6 : 0,
+        speed: 162 + tier * 10,
+        damage: usesMissile ? 12 + tier * 4 : 7 + tier * 3,
+        range: usesMissile ? 420 : 325,
+        fireRate: usesMissile ? 0.85 : 1.45,
+        tier,
+        homeX: centerX,
+        homeY: centerY,
+        destX: dest.x,
+        destY: dest.y,
+        stolenCargo: { [rng.pick(['silica', 'helium', 'alloys'] as const)]: rng.int(1, 2) },
+      }),
+    );
+  }
+  return ships;
+}
+
+export function createDreadnoughtShip(
+  rng: SeededRng,
+  nextId: (p: string) => string,
+  tier: number,
+  x: number,
+  y: number,
+  dest?: { x: number; y: number },
+): EnemyShip {
+  const clampedTier = Math.max(2, Math.min(4, tier));
+  const hp = 260 + clampedTier * 95;
+  const maxShield = 85 + clampedTier * 30;
+  return createEnemyShip({
+    id: nextId('enemy'),
+    name: clampedTier >= 4 ? 'Obsidian Behemoth' : 'Iron Dreadnought',
+    kind: 'bandit',
+    enemyClass: 'dreadnought',
+    weaponArchetype: 'missile',
+    faction: 'bandit',
+    disposition: 'hostile',
+    aoeShieldRadius: 120,
+    aoeShieldDps: 14 + clampedTier * 4,
+    breakableParts: createDreadnoughtBreakableParts(),
+    x,
+    y,
+    angle: rng.range(0, Math.PI * 2),
+    hp,
+    maxShield,
+    speed: 92 + clampedTier * 6,
+    damage: 20 + clampedTier * 7,
+    range: 460,
+    fireRate: 0.95,
+    tier: clampedTier,
+    homeX: x,
+    homeY: y,
+    destX: dest?.x,
+    destY: dest?.y,
+    stolenCargo: {
+      alloys: rng.int(3, 5),
+      relics: rng.int(1, 2),
+    },
+  });
+}
+
+export function spawnPlanetMines(
+  state: GameState,
+  planet: Planet,
+  owner: OwnerFactionId,
+  count: number,
+  rng: SeededRng,
+  nextId: (p: string) => string,
+): SpaceMine[] {
+  const created: SpaceMine[] = [];
+  const baseAngle = rng.range(0, Math.PI * 2);
+  const step = (Math.PI * 2) / Math.max(1, count);
+
+  for (let i = 0; i < count; i++) {
+    const orbitAngle = baseAngle + i * step + rng.range(-0.18, 0.18);
+    const orbitRadius = planet.radius + 36 + (i % 2) * 28;
+    const orbitSpeed = (i % 2 === 0 ? 1 : -1) * rng.range(0.14, 0.24);
+    const mine: SpaceMine = {
+      id: nextId('mine'),
+      planetId: planet.id,
+      owner,
+      orbitAngle,
+      orbitRadius,
+      orbitSpeed,
+      x: planet.x + Math.cos(orbitAngle) * orbitRadius,
+      y: planet.y + Math.sin(orbitAngle) * orbitRadius,
+      hp: MINE_DEFAULTS.baseHp + planet.ring * 6,
+      maxHp: MINE_DEFAULTS.baseHp + planet.ring * 6,
+      triggerRadius: MINE_DEFAULTS.triggerRadius,
+      blastRadius: MINE_DEFAULTS.blastRadius,
+      damage: MINE_DEFAULTS.baseDamage + planet.ring * 9,
+      armed: false,
+      fuseTimer: MINE_DEFAULTS.maxFuse,
+      maxFuse: MINE_DEFAULTS.maxFuse,
+    };
+    state.mines.push(mine);
+    created.push(mine);
+  }
+  return created;
+}

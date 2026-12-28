@@ -329,7 +329,7 @@ export function tickOrbitalExtraction(
     }
 
     if (transferred > 0 && lastRes) {
-      player.mercenaryHeat = Math.min(1, player.mercenaryHeat + 0.14);
+      player.mercenaryHeat = Math.min(0.75, player.mercenaryHeat + 0.035);
       emit({
         kind: 'info',
         text:

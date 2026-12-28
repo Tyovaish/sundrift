@@ -2,6 +2,7 @@ import {
   BIOME_PALETTES,
   COLONY_FOCUSES,
   FACTIONS,
+  PLANET_DEFENSE_LEVELS,
   RARITY_META,
   RAW_RESOURCES,
   RELAY_BUILD_COST,
@@ -18,7 +19,12 @@ import type {
   ResourceId,
 } from '../core/types';
 import type { IGameTransport } from '../net/transport';
-import { getColonizeCost, getProbeCost, getUpgradeColonyCost } from '../sim/colonies';
+import {
+  getColonizeCost,
+  getPlanetDefenseUpgradeCost,
+  getProbeCost,
+  getUpgradeColonyCost,
+} from '../sim/colonies';
 import { getLocationById, getResourcePrice } from '../sim/economy';
 import { computeShipStats, formatPartSummary, getCargoUsed } from '../sim/lootGen';
 import { hasTech } from '../sim/techTree';
@@ -177,7 +183,7 @@ export class PlanetDockSheet {
     if (isPlanet) {
       const p = loc as Planet;
       const stockSig = RESOURCE_LIST.map((r) => p.stockpile[r] ?? 0).join(',');
-      return `${this.activeTab}:${this.selectedFocus}:${Math.floor(player.credits)}:${Math.round(player.hp)}:${cargoSig}:${techSig}:${p.probed}:${p.owner}:${p.focus}:${p.colonyTier}:${p.supplyBonus}:${Math.round(p.defenseHp)}:${Math.round(p.assimilationProgress)}:${p.hasRelay}:${p.stripMined}:${stockSig}:${p.shopParts.map((sp) => sp.id).join(',')}`;
+      return `${this.activeTab}:${this.selectedFocus}:${Math.floor(player.credits)}:${Math.round(player.hp)}:${cargoSig}:${techSig}:${p.probed}:${p.owner}:${p.focus}:${p.colonyTier}:${p.defenseLevel ?? 0}:${p.supplyBonus}:${Math.round(p.defenseHp)}:${Math.round(p.assimilationProgress)}:${p.hasRelay}:${p.stripMined}:${stockSig}:${p.shopParts.map((sp) => sp.id).join(',')}`;
     }
     return `${this.activeTab}:${Math.floor(player.credits)}:${Math.round(player.hp)}:${cargoSig}:${techSig}:${loc.shopParts.map((sp) => sp.id).join(',')}`;
   }
@@ -338,6 +344,20 @@ export class PlanetDockSheet {
         `
         : '';
 
+      const defLevel = planet.defenseLevel ?? 0;
+      const defSpec = PLANET_DEFENSE_LEVELS[defLevel] ?? PLANET_DEFENSE_LEVELS[0];
+      const defCost = getPlanetDefenseUpgradeCost(planet);
+      const canUpgradeDefense =
+        defLevel < 3 &&
+        player.credits >= defCost.credits &&
+        (player.cargo.alloys ?? 0) >= defCost.alloys;
+      const defDesc =
+        defLevel === 0
+          ? 'No active turrets — invest to defend against enemy ships'
+          : defLevel < 3
+            ? 'Auto-turrets attack nearby hostile ships'
+            : 'Citadel batteries + friendly anti-enemy mines active';
+
       const focusBtns = FOCUS_OPTIONS.map((f) => {
         const meta = COLONY_FOCUSES[f];
         const active = planet.focus === f;
@@ -374,6 +394,23 @@ export class PlanetDockSheet {
                   </button>`
                 : `<div class="sd-badge sage" style="justify-content:center;padding:6px;">Maximum Colony Tier 3 Reached</div>`
             }
+
+            <div class="sd-card" style="padding:9px 10px;background:rgba(16,19,29,0.7);">
+              <div class="sd-between">
+                <span class="sd-title" style="font-size:13px;">Orbital Defenses · Defense Lv ${defLevel}/3</span>
+                <span class="sd-badge ${defLevel >= 3 ? 'sage' : defLevel > 0 ? 'amber' : ''}">${esc(defSpec.label)}</span>
+              </div>
+              <div class="sd-sub" style="font-size:11px;margin:4px 0 8px;">
+                ${esc(defDesc)}
+              </div>
+              ${
+                defLevel < 3
+                  ? `<button type="button" class="sd-btn amber block" id="dock-upgrade-defense" ${canUpgradeDefense ? '' : 'disabled'}>
+                      Upgrade Defenses to Lv ${defCost.nextLevel}: ${esc(defCost.label)} (${defCost.credits} CR${defCost.alloys > 0 ? ` + ${defCost.alloys} Alloys` : ''})
+                    </button>`
+                  : `<div class="sd-badge sage" style="justify-content:center;padding:6px;">Maximum Orbital Defense Grid Active</div>`
+              }
+            </div>
 
             <div class="sd-card" style="padding:9px 10px;background:rgba(16,19,29,0.7);">
               <div class="sd-between">
@@ -663,6 +700,14 @@ export class PlanetDockSheet {
     container.querySelector('#dock-upgrade-colony')?.addEventListener('click', () => {
       this.dispatchAndRefresh(state, {
         type: 'upgrade_colony',
+        playerId: pid,
+        planetId: locationId,
+      });
+    });
+
+    container.querySelector('#dock-upgrade-defense')?.addEventListener('click', () => {
+      this.dispatchAndRefresh(state, {
+        type: 'upgrade_planet_defense',
         playerId: pid,
         planetId: locationId,
       });

@@ -18,12 +18,15 @@ import type {
   ProbeEntity,
   RouteKind,
   ShipDisposition,
+  SpaceMine,
   Station,
 } from '../core/types';
+import { getEffectiveVisionRadius } from '../sim/enemyFactory';
 import { createFogOverlayMaterial, createLoFiPlanetMaterial } from './shaders';
 import {
   buildCourierGroup,
   buildEnemyShipGroup,
+  buildMineGroup,
   buildPlayerShipGroup,
   buildProbeGroup,
   buildStationGroup,
@@ -76,7 +79,11 @@ interface EnemyVisual {
   hpBarGroup: THREE.Group;
   hpFill: THREE.Mesh;
   shieldFill: THREE.Mesh | null;
+  visionRing: THREE.LineSegments;
+  aoeShieldGroup: THREE.Group | null;
+  brokenPartIds: Set<string>;
   kind: EnemyShip['kind'];
+  enemyClass: EnemyShip['enemyClass'];
   faction: OwnerFactionId;
   disposition: ShipDisposition;
   hasShieldBar: boolean;
@@ -129,6 +136,18 @@ function makeCircleLoopGeometry(radius: number, segments = 64): THREE.BufferGeom
   for (let i = 0; i < segments; i++) {
     const a = (i / segments) * Math.PI * 2;
     pts.push(new THREE.Vector3(Math.cos(a) * radius, Math.sin(a) * radius, 0));
+  }
+  return new THREE.BufferGeometry().setFromPoints(pts);
+}
+
+function makeDashedUnitCircleGeometry(segments = 48): THREE.BufferGeometry {
+  const pts: THREE.Vector3[] = [];
+  const step = (Math.PI * 2) / segments;
+  for (let i = 0; i < segments; i++) {
+    const a0 = i * step;
+    const a1 = a0 + step * 0.55;
+    pts.push(new THREE.Vector3(Math.cos(a0), Math.sin(a0), 0));
+    pts.push(new THREE.Vector3(Math.cos(a1), Math.sin(a1), 0));
   }
   return new THREE.BufferGeometry().setFromPoints(pts);
 }
@@ -226,6 +245,7 @@ export class SceneRenderer {
   private stationVisuals = new Map<string, StationVisual>();
   private playerVisuals = new Map<PlayerId, PlayerVisual>();
   private enemyVisuals = new Map<string, EnemyVisual>();
+  private mineVisuals = new Map<string, { group: THREE.Group; isFriendly: boolean }>();
   private probeVisuals = new Map<string, THREE.Group>();
   private courierVisuals = new Map<string, CourierVisual>();
   private lootVisuals = new Map<string, LootVisual>();
@@ -746,11 +766,25 @@ export class SceneRenderer {
       }
       orbitMat.opacity = !planet.discovered ? 0.16 : planet.owner === 'neutral' ? 0.36 : 0.62;
 
-      // Defense turret ring when rival defenseHp > 0
+      // Defense turret ring when rival or friendly defenseHp > 0
       const isRivalDefense =
         planet.discovered && planet.defenseHp > 0 && planet.owner !== localFaction;
-      vis.turretRing.visible = isRivalDefense;
-      if (isRivalDefense) {
+      const isFriendlyDefense =
+        planet.discovered &&
+        planet.defenseHp > 0 &&
+        planet.owner === localFaction &&
+        (planet.defenseLevel ?? 0) > 0;
+      vis.turretRing.visible = isRivalDefense || isFriendlyDefense;
+      if (isFriendlyDefense) {
+        vis.turretRing.rotation.z += dt * 0.55;
+        const ratio = Math.max(0, Math.min(1, planet.defenseHp / Math.max(1, planet.maxDefenseHp)));
+        const maxArcs = Math.min(4, Math.max(1, planet.defenseLevel + 1));
+        const activeArcs = Math.ceil(ratio * maxArcs);
+        vis.turretArcs.forEach((arc, i) => {
+          arc.visible = i < activeArcs;
+          (arc.material as THREE.MeshBasicMaterial).color.setHex(factionOwnerColor(planet.owner));
+        });
+      } else if (isRivalDefense) {
         vis.turretRing.rotation.z -= dt * 0.65;
         const ratio = Math.max(0, Math.min(1, planet.defenseHp / Math.max(1, planet.maxDefenseHp)));
         const activeArcs = Math.ceil(ratio * 4);
@@ -1211,9 +1245,81 @@ export class SceneRenderer {
     return { group, hpFill, shieldFill };
   }
 
+  private syncMines(state: GameState, dt: number): void {
+    const activeIds = new Set<string>();
+    const localFaction = state.players[state.localPlayerId]?.faction;
+
+    for (const mine of state.mines as SpaceMine[]) {
+      activeIds.add(mine.id);
+      const isFriendly = mine.owner === localFaction;
+      let vis = this.mineVisuals.get(mine.id);
+
+      if (!vis || vis.isFriendly !== isFriendly) {
+        if (vis) {
+          this.scene.remove(vis.group);
+          disposeObjectTree(vis.group);
+        }
+        const group = buildMineGroup(mine, isFriendly);
+        this.scene.add(group);
+        vis = { group, isFriendly };
+        this.mineVisuals.set(mine.id, vis);
+      }
+
+      vis.group.position.set(mine.x, mine.y, 4.2);
+      const bodyGroup = vis.group.userData.bodyGroup as THREE.Object3D | undefined;
+      if (bodyGroup) {
+        bodyGroup.rotation.z += dt * 0.55;
+      } else {
+        vis.group.rotation.z += dt * 0.55;
+      }
+
+      const coreMesh = vis.group.userData.coreMesh as THREE.Mesh | undefined;
+      const blastWarning = vis.group.userData.blastWarning as THREE.Mesh | undefined;
+      const fuseRing = vis.group.userData.fuseRing as THREE.Mesh | undefined;
+
+      if (mine.armed) {
+        if (coreMesh) {
+          const coreMat = coreMesh.material as THREE.MeshBasicMaterial;
+          const flash = Math.sin(this.animTime * 24) > 0;
+          coreMat.color.setHex(flash ? 0xffffff : 0xff4433);
+          coreMat.opacity = 1;
+        }
+        if (blastWarning) {
+          blastWarning.visible = true;
+          blastWarning.scale.setScalar(mine.blastRadius);
+          const wMat = blastWarning.material as THREE.MeshBasicMaterial;
+          wMat.color.setHex(0xd46b54);
+          wMat.opacity = 0.28 + 0.14 * Math.sin(this.animTime * 12);
+        }
+        if (fuseRing) {
+          fuseRing.visible = true;
+          const ratio = Math.max(0.08, mine.fuseTimer / Math.max(0.1, mine.maxFuse));
+          fuseRing.scale.setScalar(ratio * mine.blastRadius);
+        }
+      } else {
+        if (coreMesh) {
+          const coreMat = coreMesh.material as THREE.MeshBasicMaterial;
+          coreMat.color.setHex(isFriendly ? 0x88b7c4 : 0xe8a863);
+          coreMat.opacity = 0.65 + 0.25 * Math.sin(this.animTime * 4 + mine.orbitAngle);
+        }
+        if (blastWarning) blastWarning.visible = false;
+        if (fuseRing) fuseRing.visible = false;
+      }
+    }
+
+    for (const [id, vis] of this.mineVisuals.entries()) {
+      if (!activeIds.has(id)) {
+        this.scene.remove(vis.group);
+        disposeObjectTree(vis.group);
+        this.mineVisuals.delete(id);
+      }
+    }
+  }
+
   private syncEnemies(state: GameState, dt: number): void {
     const activeIds = new Set<string>();
-    const localFocusId = state.players[state.localPlayerId]?.input.focusEnemyId ?? null;
+    const localPlayer = state.players[state.localPlayerId];
+    const localFocusId = localPlayer?.input.focusEnemyId ?? null;
     let focusedEnemy: EnemyShip | null = null;
 
     for (const enemy of state.enemies) {
@@ -1223,16 +1329,20 @@ export class SceneRenderer {
       }
 
       const hasShieldBar = enemy.maxShield > 0;
+      const needsAoeShield = (enemy.aoeShieldRadius ?? 0) > 0;
       let vis = this.enemyVisuals.get(enemy.id);
       if (
         !vis ||
         vis.kind !== enemy.kind ||
+        vis.enemyClass !== enemy.enemyClass ||
         vis.faction !== enemy.faction ||
         vis.disposition !== enemy.disposition ||
-        vis.hasShieldBar !== hasShieldBar
+        vis.hasShieldBar !== hasShieldBar ||
+        Boolean(vis.aoeShieldGroup) !== needsAoeShield
       ) {
         const prevShield = vis ? vis.prevShield : enemy.shield;
         const shieldFlash = vis ? vis.shieldFlash : 0;
+        const brokenPartIds = vis ? vis.brokenPartIds : new Set<string>();
         if (vis) {
           this.scene.remove(vis.root);
           disposeObjectTree(vis.root);
@@ -1241,13 +1351,74 @@ export class SceneRenderer {
         const shipGroup = buildEnemyShipGroup(enemy);
         root.add(shipGroup);
 
-        const barWidth = enemy.kind === 'bounty' ? 64 : 48;
+        const barWidth =
+          enemy.enemyClass === 'dreadnought'
+            ? 76
+            : enemy.kind === 'bounty'
+            ? 64
+            : enemy.enemyClass === 'scout'
+            ? 36
+            : 48;
+        const barY =
+          enemy.enemyClass === 'dreadnought'
+            ? 48
+            : enemy.kind === 'bounty'
+            ? 39
+            : enemy.enemyClass === 'scout'
+            ? 22
+            : 28;
         const { group: hpBarGroup, hpFill, shieldFill } = this.createEnemyHpBar(
           barWidth,
           hasShieldBar
         );
-        hpBarGroup.position.set(0, enemy.kind === 'bounty' ? 39 : 28, 0.9);
+        hpBarGroup.position.set(0, barY, 0.9);
         root.add(hpBarGroup);
+
+        const visionMat = new THREE.LineBasicMaterial({
+          color: 0xd46b54,
+          transparent: true,
+          opacity: 0.26,
+          depthWrite: false,
+        });
+        const visionRing = new THREE.LineSegments(makeDashedUnitCircleGeometry(48), visionMat);
+        visionRing.position.z = -0.6;
+        visionRing.visible = false;
+        root.add(visionRing);
+
+        let aoeShieldGroup: THREE.Group | null = null;
+        if (needsAoeShield) {
+          aoeShieldGroup = new THREE.Group();
+          aoeShieldGroup.position.z = -0.4;
+          const discMat = new THREE.MeshBasicMaterial({
+            color: 0xd46b54,
+            transparent: true,
+            opacity: 0.14,
+            depthWrite: false,
+            side: THREE.DoubleSide,
+          });
+          const disc = new THREE.Mesh(new THREE.CircleGeometry(1, 48), discMat);
+          const rimMat = new THREE.MeshBasicMaterial({
+            color: 0xf08a5d,
+            transparent: true,
+            opacity: 0.55,
+            depthWrite: false,
+            side: THREE.DoubleSide,
+          });
+          const rim = new THREE.Mesh(new THREE.RingGeometry(0.955, 1.0, 48), rimMat);
+          rim.position.z = 0.05;
+          aoeShieldGroup.add(disc);
+          aoeShieldGroup.add(rim);
+          aoeShieldGroup.userData.discMat = discMat;
+          aoeShieldGroup.userData.rimMat = rimMat;
+          aoeShieldGroup.visible = false;
+          root.add(aoeShieldGroup);
+        }
+
+        if (enemy.breakableParts) {
+          for (const part of enemy.breakableParts) {
+            if (part.broken) brokenPartIds.add(part.id);
+          }
+        }
 
         this.scene.add(root);
         vis = {
@@ -1256,7 +1427,11 @@ export class SceneRenderer {
           hpBarGroup,
           hpFill,
           shieldFill,
+          visionRing,
+          aoeShieldGroup,
+          brokenPartIds,
           kind: enemy.kind,
+          enemyClass: enemy.enemyClass,
           faction: enemy.faction,
           disposition: enemy.disposition,
           hasShieldBar,
@@ -1299,8 +1474,79 @@ export class SceneRenderer {
         }
       }
 
-      // Visible for ALL surrounding ships within 720 world units of camera
       const distToCam = Math.hypot(enemy.x - this.camX, enemy.y - this.camY);
+
+      // Visibility circles
+      const isScannerThreat =
+        enemy.disposition === 'friendly' &&
+        Boolean(enemy.contrabandScanner) &&
+        (localPlayer?.cargo.contraband ?? 0) > 0;
+      const showVision =
+        distToCam <= 1150 &&
+        Boolean(localPlayer) &&
+        (enemy.disposition === 'hostile' || isScannerThreat);
+      vis.visionRing.visible = showVision;
+      if (showVision && localPlayer) {
+        const effectiveR = getEffectiveVisionRadius(enemy, localPlayer, state.unlockedTechs);
+        vis.visionRing.scale.setScalar(effectiveR);
+        const vMat = vis.visionRing.material as THREE.LineBasicMaterial;
+        if (isScannerThreat) {
+          vMat.color.setHex(0xe8a863);
+          vMat.opacity = 0.38;
+        } else if (enemy.aiState === 'chasing') {
+          vMat.color.setHex(0xff6b52);
+          vMat.opacity = 0.45 + 0.12 * Math.sin(this.animTime * 6);
+        } else if (enemy.aiState === 'returning') {
+          vMat.color.setHex(0x8a93ab);
+          vMat.opacity = 0.15;
+        } else {
+          vMat.color.setHex(0xd46b54);
+          vMat.opacity = 0.26;
+        }
+      }
+
+      // AoE damage shield aura
+      if (vis.aoeShieldGroup) {
+        const aoeRadius = enemy.aoeShieldRadius ?? 0;
+        const showAoe = aoeRadius > 0 && enemy.shield > 0 && enemy.disposition === 'hostile';
+        vis.aoeShieldGroup.visible = showAoe;
+        if (showAoe) {
+          vis.aoeShieldGroup.scale.setScalar(aoeRadius);
+          const discMat = vis.aoeShieldGroup.userData.discMat as THREE.MeshBasicMaterial | undefined;
+          const rimMat = vis.aoeShieldGroup.userData.rimMat as THREE.MeshBasicMaterial | undefined;
+          if (discMat) {
+            discMat.opacity = 0.14 + 0.06 * Math.sin(this.animTime * 4.5);
+          }
+          if (rimMat) {
+            rimMat.opacity = 0.55;
+          }
+        }
+      }
+
+      // Breakable Dreadnought pieces
+      const breakableMeshes = vis.shipGroup.userData.breakableMeshes as
+        | Record<string, THREE.Object3D>
+        | undefined;
+      if (enemy.breakableParts && breakableMeshes) {
+        const cos = Math.cos(enemy.angle);
+        const sin = Math.sin(enemy.angle);
+        for (const part of enemy.breakableParts) {
+          const mesh = breakableMeshes[part.id];
+          if (mesh) {
+            mesh.visible = !part.broken;
+          }
+          if (part.broken && !vis.brokenPartIds.has(part.id)) {
+            vis.brokenPartIds.add(part.id);
+            const wx = enemy.x + part.offsetX * cos - part.offsetY * sin;
+            const wy = enemy.y + part.offsetX * sin + part.offsetY * cos;
+            this.spawnBurst(wx, wy, 0xe8a863, 14);
+            this.spawnSonarRing(wx, wy, 48, 0xd46b54);
+            this.triggerHitShake(6);
+          }
+        }
+      }
+
+      // Visible for ALL surrounding ships within 720 world units of camera
       const showBars = distToCam <= 720 || enemy.id === localFocusId;
       vis.hpBarGroup.visible = showBars;
       if (showBars) {
@@ -1339,7 +1585,12 @@ export class SceneRenderer {
       this.focusReticle.visible = true;
       this.focusReticle.position.set(focusedEnemy.x, focusedEnemy.y, 6);
       this.focusReticle.rotation.z += dt * 1.5;
-      const pulse = focusedEnemy.kind === 'bounty' ? 1.35 : 1.0;
+      const pulse =
+        focusedEnemy.enemyClass === 'dreadnought'
+          ? 1.8
+          : focusedEnemy.kind === 'bounty'
+          ? 1.35
+          : 1.0;
       this.focusReticle.scale.setScalar(pulse + 0.08 * Math.sin(this.animTime * 6));
     } else {
       this.focusReticle.visible = false;
@@ -1527,14 +1778,24 @@ export class SceneRenderer {
 
       const bodyMat = grp.userData.bodyMat as THREE.MeshBasicMaterial;
       const archColor = WEAPON_ARCHETYPES[p.archetype]?.color ?? 0xe8a863;
-      bodyMat.color.setHex(p.fromPlayer ? archColor : p.faction === 'bandit' ? 0xd46b54 : archColor);
+      if (p.fromFriendlyPlanet) {
+        bodyMat.color.setHex(factionOwnerColor(p.faction));
+      } else if (!p.fromPlayer && p.archetype === 'missile') {
+        bodyMat.color.setHex(0xff7755);
+      } else {
+        bodyMat.color.setHex(p.fromPlayer ? archColor : p.faction === 'bandit' ? 0xd46b54 : archColor);
+      }
 
       if (p.archetype === 'rail') {
         grp.scale.set(1.65, 0.85, 1);
       } else if (p.archetype === 'flak') {
         grp.scale.set(0.62, 1.15, 1);
       } else if (p.archetype === 'missile') {
-        grp.scale.set(1.1, 1.35, 1);
+        if (!p.fromPlayer) {
+          grp.scale.set(1.2, 1.45, 1);
+        } else {
+          grp.scale.set(1.1, 1.35, 1);
+        }
       } else {
         grp.scale.set(1.0, 1.0, 1);
       }
@@ -1679,6 +1940,7 @@ export class SceneRenderer {
     this.syncStations(state, safeDt);
     this.syncRoutesAndRelays(state);
     this.syncTethersProbesCouriersLoot(state, safeDt);
+    this.syncMines(state, safeDt);
     this.syncEnemies(state, safeDt);
     this.syncPlayers(state, safeDt);
     this.syncProjectiles(state);
@@ -1717,6 +1979,12 @@ export class SceneRenderer {
       disposeObjectTree(vis.root);
     }
     this.enemyVisuals.clear();
+
+    for (const vis of this.mineVisuals.values()) {
+      this.scene.remove(vis.group);
+      disposeObjectTree(vis.group);
+    }
+    this.mineVisuals.clear();
 
     for (const grp of this.probeVisuals.values()) {
       this.scene.remove(grp);

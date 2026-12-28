@@ -1,6 +1,7 @@
 import {
   BASE_SHIP_MAX_ENERGY,
   FACTIONS,
+  MIN_STEALTH_FACTOR,
   RARITY_META,
   RESOURCE_LIST,
   WEAPON_ARCHETYPES,
@@ -26,7 +27,14 @@ const SLOT_BASE_NAMES: Record<Exclude<PartSlotType, 'weapon'>, string[]> = {
   storage: ['Cargo Bay', 'Ore Hold', 'Smuggler Vault', 'Modular Pod'],
   thruster: ['Drift Thruster', 'Ion Drive', 'Hyper-Burner', 'Vector Jet'],
   hull: ['Ceramic Plating', 'Composite Bulkhead', 'Aegis Frame', 'Reactive Armor'],
-  utility: ['Deep Scanner', 'Core Extractor', 'Relay Booster', 'Signal Dampener'],
+  utility: [
+    'Deep Scanner',
+    'Core Extractor',
+    'Relay Booster',
+    'Signal Dampener',
+    'Cloak Emitter',
+    'Thermal Shroud',
+  ],
 };
 
 const AFFIX_PREFIXES = [
@@ -108,6 +116,12 @@ export function generateShipPart(
     stats.boostBonus = Math.round(36 * mult * rng.range(0.9, 1.12));
     stats.fuelCapacity = Math.round(16 * mult);
     stats.fuelRegen = Number((2.2 * mult).toFixed(1));
+    if (rarity !== 'common' && rng.next() < 0.25) {
+      affixLabel = rng.pick(['Shadow', 'Whisper']);
+      stats.stealthReduction = Number(
+        Math.min(0.22, 0.08 + (t - 1) * 0.03 + (rarityMeta.statMult - 1) * 0.06).toFixed(2),
+      );
+    }
   } else if (slot === 'hull') {
     baseName = rng.pick(SLOT_BASE_NAMES.hull);
     energyCost = 3 + t;
@@ -116,7 +130,12 @@ export function generateShipPart(
     if (rarity === 'rare' || rarity === 'relic' || rng.next() < 0.3) {
       stats.hullRegen = Number((0.8 * mult).toFixed(1));
     }
-    if (rng.next() < (rarity === 'common' ? 0.16 : 0.32)) {
+    if (rarity !== 'common' && rng.next() < 0.25) {
+      affixLabel = rng.pick(['Shadow', 'Whisper']);
+      stats.stealthReduction = Number(
+        Math.min(0.22, 0.08 + (t - 1) * 0.03 + (rarityMeta.statMult - 1) * 0.06).toFixed(2),
+      );
+    } else if (rng.next() < (rarity === 'common' ? 0.16 : 0.32)) {
       stats.maxEnergy = rng.int(2, 4);
       affixLabel = 'Reactor Cell';
     }
@@ -124,10 +143,19 @@ export function generateShipPart(
     baseName = rng.pick(SLOT_BASE_NAMES.utility);
     energyCost = 3 + t;
     const focusRoll = rng.next();
-    if (focusRoll < 0.38) {
+    if (focusRoll < 0.35) {
+      baseName = rng.pick(['Signal Dampener', 'Cloak Emitter', 'Thermal Shroud']);
+      stats.stealthReduction = Number(
+        Math.min(0.35, 0.12 + (t - 1) * 0.04 + (rarityMeta.statMult - 1) * 0.12).toFixed(2),
+      );
+      stats.scanRadius = Math.round(55 * mult);
+      if (rng.next() < 0.35) {
+        stats.contrabandBonus = Number((0.06 * rarityMeta.statMult).toFixed(2));
+      }
+    } else if (focusRoll < 0.60) {
       stats.miningRate = Number((0.55 * mult).toFixed(2));
       stats.scanRadius = Math.round(65 * mult);
-    } else if (focusRoll < 0.72) {
+    } else if (focusRoll < 0.82) {
       stats.scanRadius = Math.round(120 * mult);
       stats.fuelRegen = Number((1.8 * mult).toFixed(1));
     } else {
@@ -274,6 +302,7 @@ export function computeShipStats(
   let miningRate = 1.8;
   let scanRadius = 420;
   let contrabandBonus = 0;
+  let stealthReduction = 0;
   const weapons: ShipPart[] = [];
 
   const applyPartStats = (part: ShipPart | null | undefined): void => {
@@ -291,6 +320,7 @@ export function computeShipStats(
     if (s.miningRate) miningRate += s.miningRate;
     if (s.scanRadius) scanRadius += s.scanRadius;
     if (s.contrabandBonus) contrabandBonus += s.contrabandBonus;
+    if (s.stealthReduction) stealthReduction += s.stealthReduction;
   };
 
   for (let i = 0; i < weaponSlots; i++) {
@@ -326,6 +356,9 @@ export function computeShipStats(
   speed *= factionMeta.speedMult;
   boostSpeed *= factionMeta.speedMult;
   miningRate *= factionMeta.extractSpeedMult;
+  if (player.faction === 'vesper') {
+    stealthReduction += 0.10;
+  }
 
   // Tech bonuses
   if (techSet.has('ship_twin_guns')) maxEnergy += 4;
@@ -344,7 +377,10 @@ export function computeShipStats(
   }
   if (techSet.has('rel_stealth')) {
     contrabandBonus += 0.15;
+    stealthReduction += 0.18;
   }
+
+  const stealthFactor = Number(Math.max(MIN_STEALTH_FACTOR, 1 - stealthReduction).toFixed(2));
 
   return {
     maxHp: Math.round(maxHp),
@@ -360,6 +396,7 @@ export function computeShipStats(
     miningRate: Number(miningRate.toFixed(2)),
     scanRadius: Math.round(scanRadius),
     contrabandBonus: Number(contrabandBonus.toFixed(2)),
+    stealthFactor,
     weapons,
     weaponSlots,
     storageSlots,
@@ -441,6 +478,9 @@ export function formatPartSummary(part: ShipPart): string {
   if (s.scanRadius !== undefined) pieces.push(`+${s.scanRadius} Scan`);
   if (s.contrabandBonus !== undefined) {
     pieces.push(`+${Math.round(s.contrabandBonus * 100)}% BlackMkt`);
+  }
+  if (s.stealthReduction !== undefined && s.stealthReduction > 0) {
+    pieces.push(`-${Math.round(s.stealthReduction * 100)}% Detect`);
   }
   return pieces.join(', ');
 }

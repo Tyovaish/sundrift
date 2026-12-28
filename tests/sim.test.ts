@@ -8,6 +8,7 @@ import { SeededRng } from '../src/core/rng';
 import type { ColonyFocus, FactionId, ShipPart } from '../src/core/types';
 import { getColonizeCost, getProbeCost } from '../src/sim/colonies';
 import { getResourcePrice } from '../src/sim/economy';
+import { createEnemyShip } from '../src/sim/enemyFactory';
 import { GameEngine } from '../src/sim/engine';
 import { createInitialGameState } from '../src/sim/galaxyGen';
 import {
@@ -411,12 +412,18 @@ describe('SUNDRIFT V2 Core Simulation', () => {
       expect(homeworld.stockpile.silica + homeworld.stockpile.helium).toBeLessThan(15);
       expect(player.mercenaryHeat).toBeGreaterThan(0);
 
-      // Elevate heat and step across 2.5s intervals until mercenary interceptor spawns
+      // Move away from defended homeworld so colony turrets/defense zone don't suppress spawns
+      player.x = homeworld.x + 600;
+      player.y = homeworld.y;
       player.mercenaryHeat = 0.95;
       player.cargo.alloys = 12;
       state.patrolSpawnCooldown = 9999;
 
-      for (let i = 0; i < 400; i++) {
+      // Step across enough 8s intervals until mercenary interceptor spawns
+      for (let i = 0; i < 1600; i++) {
+        if (player.mercenaryHeat < 0.85) {
+          player.mercenaryHeat = 0.95;
+        }
         engine.step(0.05);
         if (state.enemies.some((e) => e.kind === 'mercenary')) break;
       }
@@ -424,7 +431,7 @@ describe('SUNDRIFT V2 Core Simulation', () => {
       const merc = state.enemies.find((e) => e.kind === 'mercenary');
       expect(merc).toBeDefined();
       expect(merc?.disposition).toBe('hostile');
-      expect(merc?.provoked).toBe(true);
+      expect(merc?.aiState).toBe('chasing');
       expect(merc?.maxShield).toBeGreaterThan(0);
       expect(player.mercenaryHeat).toBeLessThan(0.95);
     });
@@ -626,7 +633,7 @@ describe('SUNDRIFT V2 Core Simulation', () => {
       const player = state.players[state.localPlayerId];
 
       state.enemies = [
-        {
+        createEnemyShip({
           id: 'friendly_1',
           name: 'Accord Hauler',
           kind: 'trader',
@@ -635,14 +642,9 @@ describe('SUNDRIFT V2 Core Simulation', () => {
           provoked: false,
           x: player.x + 110,
           y: player.y,
-          vx: 0,
-          vy: 0,
           angle: Math.PI,
           hp: 90,
-          maxHp: 90,
-          shield: 25,
           maxShield: 25,
-          shieldCooldown: 0,
           speed: 0,
           damage: 10,
           range: 320,
@@ -652,8 +654,8 @@ describe('SUNDRIFT V2 Core Simulation', () => {
           homeX: player.x + 110,
           homeY: player.y,
           stolenCargo: { silica: 3 },
-        },
-        {
+        }),
+        createEnemyShip({
           id: 'neutral_1',
           name: 'Drift Merchant',
           kind: 'trader',
@@ -662,14 +664,9 @@ describe('SUNDRIFT V2 Core Simulation', () => {
           provoked: false,
           x: player.x - 110,
           y: player.y,
-          vx: 0,
-          vy: 0,
           angle: 0,
           hp: 100,
-          maxHp: 100,
-          shield: 30,
           maxShield: 30,
-          shieldCooldown: 0,
           speed: 0,
           damage: 12,
           range: 320,
@@ -679,7 +676,7 @@ describe('SUNDRIFT V2 Core Simulation', () => {
           homeX: player.x - 110,
           homeY: player.y,
           stolenCargo: { alloys: 2 },
-        },
+        }),
       ];
 
       const playerHpBefore = player.hp;
@@ -727,7 +724,7 @@ describe('SUNDRIFT V2 Core Simulation', () => {
       const player = state.players[state.localPlayerId];
 
       state.enemies = [
-        {
+        createEnemyShip({
           id: 'shielded_target',
           name: 'Shielded Raider',
           kind: 'patrol',
@@ -736,14 +733,9 @@ describe('SUNDRIFT V2 Core Simulation', () => {
           provoked: true,
           x: player.x + 120,
           y: player.y,
-          vx: 0,
-          vy: 0,
           angle: Math.PI,
           hp: 150,
-          maxHp: 150,
-          shield: 40,
           maxShield: 40,
-          shieldCooldown: 0,
           speed: 0,
           damage: 0,
           range: 300,
@@ -753,7 +745,7 @@ describe('SUNDRIFT V2 Core Simulation', () => {
           homeX: player.x + 120,
           homeY: player.y,
           stolenCargo: {},
-        },
+        }),
       ];
 
       const enemy = state.enemies[0];
@@ -799,31 +791,29 @@ describe('SUNDRIFT V2 Core Simulation', () => {
       // Isolate a single low-HP unshielded bandit within range
       state.enemies = [
         {
-          id: 'enemy_target',
-          name: 'Test Skiff',
-          kind: 'bandit',
-          faction: 'bandit',
-          disposition: 'hostile',
-          provoked: false,
-          x: player.x + 120,
-          y: player.y,
-          vx: 0,
-          vy: 0,
-          angle: Math.PI,
-          hp: 10,
+          ...createEnemyShip({
+            id: 'enemy_target',
+            name: 'Test Skiff',
+            kind: 'bandit',
+            faction: 'bandit',
+            disposition: 'hostile',
+            provoked: false,
+            x: player.x + 120,
+            y: player.y,
+            angle: Math.PI,
+            hp: 10,
+            maxShield: 0,
+            speed: 0,
+            damage: 0,
+            range: 200,
+            fireRate: 0.5,
+            fireCooldown: 99,
+            tier: 1,
+            homeX: player.x + 120,
+            homeY: player.y,
+            stolenCargo: {},
+          }),
           maxHp: 60,
-          shield: 0,
-          maxShield: 0,
-          shieldCooldown: 0,
-          speed: 0,
-          damage: 0,
-          range: 200,
-          fireRate: 0.5,
-          fireCooldown: 99,
-          tier: 1,
-          homeX: player.x + 120,
-          homeY: player.y,
-          stolenCargo: {},
         },
       ];
 
@@ -847,7 +837,7 @@ describe('SUNDRIFT V2 Core Simulation', () => {
       expect(player.credits).toBeGreaterThan(creditsBefore);
     });
 
-    it('wipes 100% of cargo, records lastDeathLostCargo, keeps loadout & credits, and respawns with full HP at friendly location on death', () => {
+    it('wipes 100% of cargo & upgraded equipment, despawns chasing/nearby hostiles, keeps credits & colonies, and clears modal via dismiss_death', () => {
       const state = createInitialGameState('solstice', 1010);
       const engine = new GameEngine(state);
       const player = state.players[state.localPlayerId];
@@ -864,18 +854,38 @@ describe('SUNDRIFT V2 Core Simulation', () => {
       player.cargo.alloys = 4;
       player.cargo.contraband = 2;
 
-      const expectedLostCargo = { ...player.cargo };
-      const equippedBefore = {
-        weapon: player.loadout.weapon.map((p) => p?.id ?? null),
-        storage: player.loadout.storage.map((p) => p?.id ?? null),
-        thruster: player.loadout.thruster.map((p) => p?.id ?? null),
-        hull: player.loadout.hull.map((p) => p?.id ?? null),
-        utility: player.loadout.utility.map((p) => p?.id ?? null),
+      const upgradedWeapon: ShipPart = {
+        id: 'upgraded_rail_mk3',
+        name: 'Amber Railbeam Mk.3',
+        slot: 'weapon',
+        rarity: 'rare',
+        tier: 3,
+        energyCost: 6,
+        weaponArchetype: 'rail',
+        stats: { damage: 52, fireRate: 1.4, range: 580, projectileSpeed: 980 },
+        value: 390,
       };
+      const unequippedPart: ShipPart = {
+        id: 'spare_hull_mk2',
+        name: 'Composite Bulkhead Mk.2',
+        slot: 'hull',
+        rarity: 'uncommon',
+        tier: 2,
+        energyCost: 4,
+        stats: { maxHp: 55, maxShield: 24 },
+        value: 210,
+      };
+      player.loadout.weapon[0] = upgradedWeapon;
+      player.inventory.push(unequippedPart);
+
+      const expectedLostCargo = { ...player.cargo };
+      const ownedColonyIdsBefore = state.planets
+        .filter((p) => p.owner === player.faction)
+        .map((p) => p.id);
 
       player.weaponCooldowns = [99];
       state.enemies = [
-        {
+        createEnemyShip({
           id: 'enemy_killer',
           name: 'Apex Raider',
           kind: 'bandit',
@@ -884,14 +894,9 @@ describe('SUNDRIFT V2 Core Simulation', () => {
           provoked: true,
           x: enemyX,
           y: enemyY,
-          vx: 0,
-          vy: 0,
           angle: Math.PI,
           hp: 500,
-          maxHp: 500,
-          shield: 40,
           maxShield: 40,
-          shieldCooldown: 0,
           speed: 0,
           damage: 45,
           range: 300,
@@ -901,8 +906,45 @@ describe('SUNDRIFT V2 Core Simulation', () => {
           homeX: enemyX,
           homeY: enemyY,
           stolenCargo: {},
-        },
+        }),
+        createEnemyShip({
+          id: 'enemy_chaser',
+          name: 'Pursuing Interceptor',
+          kind: 'bandit',
+          faction: 'bandit',
+          disposition: 'hostile',
+          provoked: false,
+          aiState: 'chasing',
+          x: enemyX + 180,
+          y: enemyY + 40,
+          angle: Math.PI,
+          hp: 120,
+          maxShield: 20,
+          speed: 150,
+          damage: 12,
+          range: 300,
+          fireRate: 1.5,
+          fireCooldown: 99,
+          tier: 2,
+          homeX: enemyX + 180,
+          homeY: enemyY + 40,
+          stolenCargo: {},
+        }),
       ];
+
+      state.projectiles.push({
+        id: 'hostile_proj_extra',
+        ownerId: 'enemy_chaser',
+        fromPlayer: false,
+        faction: 'bandit',
+        archetype: 'pulse',
+        x: enemyX + 100,
+        y: enemyY,
+        vx: -200,
+        vy: 0,
+        damage: 10,
+        ttl: 5,
+      });
 
       for (let i = 0; i < 20; i++) {
         engine.step(0.05);
@@ -918,11 +960,23 @@ describe('SUNDRIFT V2 Core Simulation', () => {
       expect(player.mercenaryHeat).toBe(0);
       expect(player.credits).toBe(777);
 
-      expect(player.loadout.weapon.map((p) => p?.id ?? null)).toEqual(equippedBefore.weapon);
-      expect(player.loadout.storage.map((p) => p?.id ?? null)).toEqual(equippedBefore.storage);
-      expect(player.loadout.thruster.map((p) => p?.id ?? null)).toEqual(equippedBefore.thruster);
-      expect(player.loadout.hull.map((p) => p?.id ?? null)).toEqual(equippedBefore.hull);
-      expect(player.loadout.utility.map((p) => p?.id ?? null)).toEqual(equippedBefore.utility);
+      // Upgraded equipment & inventory wiped to starter loadout
+      expect(player.inventory).toEqual([]);
+      expect(player.loadout.weapon[0]?.id.startsWith('starter_')).toBe(true);
+      expect(player.lastDeathLostEquipment.map((p) => p.id)).toEqual(
+        expect.arrayContaining([upgradedWeapon.id, unequippedPart.id]),
+      );
+      expect(player.deathModalPending).toBe(true);
+
+      // Chasing/nearby hostile enemies & hostile projectiles cleared
+      expect(state.enemies.find((e) => e.id === 'enemy_killer')).toBeUndefined();
+      expect(state.enemies.find((e) => e.id === 'enemy_chaser')).toBeUndefined();
+      expect(state.projectiles.filter((p) => !p.fromPlayer)).toHaveLength(0);
+
+      // Colonies remain intact
+      expect(
+        state.planets.filter((p) => p.owner === player.faction).map((p) => p.id),
+      ).toEqual(ownedColonyIdsBefore);
 
       const stats = computeShipStats(player, state.unlockedTechs);
       expect(player.alive).toBe(true);
@@ -933,6 +987,15 @@ describe('SUNDRIFT V2 Core Simulation', () => {
       expect(Math.hypot(player.x - homeworld.x, player.y - homeworld.y)).toBeLessThanOrEqual(
         homeworld.orbitRadius + 5,
       );
+
+      // Dispatch dismiss_death clears modal state
+      engine.dispatch({
+        type: 'dismiss_death',
+        playerId: player.id,
+      });
+      expect(player.lastDeathLostCargo).toBeNull();
+      expect(player.lastDeathLostEquipment).toEqual([]);
+      expect(player.deathModalPending).toBe(false);
     });
   });
 

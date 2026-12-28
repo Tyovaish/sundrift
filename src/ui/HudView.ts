@@ -1,6 +1,7 @@
 import {
   COLONY_FOCUSES,
   FACTIONS,
+  RARITY_META,
   RESOURCES,
   RESOURCE_LIST,
 } from '../core/constants';
@@ -12,6 +13,7 @@ import type {
   Planet,
   PlayerShip,
   ResourceId,
+  ShipPart,
   Station,
 } from '../core/types';
 import type { IGameTransport } from '../net/transport';
@@ -965,6 +967,7 @@ export class HudView {
 
   showDeathModal(
     lostCargo: Record<ResourceId, number> | null,
+    lostEquipment: ShipPart[],
     onContinue: () => void,
   ): void {
     if (!this.modalOverlay || !this.modalCard) return;
@@ -985,13 +988,21 @@ export class HudView {
       }
     }
 
+    const equipmentRows = lostEquipment.map((part) => {
+      const rarity = RARITY_META[part.rarity] ?? RARITY_META.common;
+      return `<div class="sd-between" style="padding:4px 0;border-bottom:1px solid rgba(242,231,211,0.08);">
+        <span style="font-size:12px;color:${esc(rarity.color)};">${esc(part.name)}</span>
+        <span class="sd-badge" style="color:${esc(rarity.color)};border-color:${esc(rarity.color)};">${esc(rarity.name)}</span>
+      </div>`;
+    });
+
     this.modalCard.innerHTML = `
       <div class="sd-stack" style="gap:12px;">
         <div style="text-align:center;">
           <span class="sd-badge terra">HULL BREACHED</span>
           <h2 style="margin:8px 0 4px;font-size:21px;color:#f2e7d3;">Emergency Escape Pod</h2>
           <p class="sd-sub" style="margin:0;">
-            Your ship was recovered by friendly beacon tugs. Ship hull, credits, loadout, and colonies remain intact.
+            Your ship was recovered by friendly beacon tugs. Hull, credits, and colonies remain intact, pursuing enemies were cleared to prevent spawn loops, and ship equipment was reset to basic Mk.1 starter gear.
           </p>
         </div>
 
@@ -1001,6 +1012,15 @@ export class HudView {
             lostRows.length > 0
               ? lostRows.join('')
               : `<div class="sd-sub">Cargo hold was empty — no resources lost.</div>`
+          }
+        </div>
+
+        <div class="sd-card alert">
+          <div class="sd-title" style="margin-bottom:6px;">Equipment Lost (Reset to Mk.1 Starter)</div>
+          ${
+            equipmentRows.length > 0
+              ? equipmentRows.join('')
+              : `<div class="sd-sub">Only starter equipment fitted — no upgraded gear lost.</div>`
           }
         </div>
 

@@ -1,5 +1,6 @@
 import {
   FACTIONS,
+  PLANET_DEFENSE_LEVELS,
   PROBE_COST,
   RAW_RESOURCES,
   RESOURCE_LIST,
@@ -15,6 +16,7 @@ import type {
   Rarity,
   ShipPart,
 } from '../core/types';
+import { spawnPlanetMines } from './enemyFactory';
 import { revealFogAt } from './galaxyGen';
 import { computeShipStats, generateShipPart, getCargoUsed } from './lootGen';
 import { onPlanetCapturedForQuest } from './quests';
@@ -32,6 +34,14 @@ function partScore(part: ShipPart): number {
 
 function hasTechLocal(state: GameState, techId: string): boolean {
   return state.unlockedTechs.includes(techId);
+}
+
+function computePlanetMaxDefenseHp(state: GameState, planet: Planet): number {
+  const defMult = hasTechLocal(state, 'col_defense') ? 1.6 : 1.0;
+  const bonusHp = PLANET_DEFENSE_LEVELS[planet.defenseLevel ?? 0]?.bonusHp ?? 0;
+  return Math.round(
+    (100 + planet.ring * 45 + (planet.colonyTier - 1) * 70 + bonusHp) * defMult,
+  );
 }
 
 function findPlayerByFaction(
@@ -68,6 +78,23 @@ export function getUpgradeColonyCost(planet: Planet): {
     return { credits: 260, alloys: 5 };
   }
   return { credits: 520, alloys: 10 };
+}
+
+export function getPlanetDefenseUpgradeCost(planet: Planet): {
+  credits: number;
+  alloys: number;
+  nextLevel: number;
+  label: string;
+} {
+  const nextLevel = Math.min(3, (planet.defenseLevel ?? 0) + 1);
+  const spec = PLANET_DEFENSE_LEVELS[nextLevel] ?? PLANET_DEFENSE_LEVELS[3];
+  const alloys = nextLevel === 1 && planet.ring === 1 ? 0 : spec.alloys;
+  return {
+    credits: spec.credits,
+    alloys,
+    nextLevel,
+    label: spec.label,
+  };
 }
 
 export function launchProbe(
@@ -190,10 +217,15 @@ function finalizeColonize(
   planet.owner = player.faction;
   planet.focus = focus;
   planet.colonyTier = 1;
+  planet.defenseLevel = 0;
+  planet.mineReplenishTimer = 0;
   planet.assimilationProgress = 0;
 
-  const defMult = hasTechLocal(state, 'col_defense') ? 1.6 : 1.0;
-  const maxDef = Math.round((100 + planet.ring * 45) * defMult);
+  state.mines = (state.mines ?? []).filter(
+    (m) => m.planetId !== planet.id || m.owner === player.faction,
+  );
+
+  const maxDef = computePlanetMaxDefenseHp(state, planet);
   planet.maxDefenseHp = maxDef;
   planet.defenseHp = maxDef;
   planet.discovered = true;
@@ -279,15 +311,61 @@ export function upgradeColony(
   player.cargo.alloys = (player.cargo.alloys ?? 0) - cost.alloys;
   planet.colonyTier += 1;
 
-  const defMult = hasTechLocal(state, 'col_defense') ? 1.6 : 1.0;
-  planet.maxDefenseHp = Math.round(
-    (100 + planet.ring * 45 + (planet.colonyTier - 1) * 70) * defMult,
-  );
+  planet.maxDefenseHp = computePlanetMaxDefenseHp(state, planet);
   planet.defenseHp = planet.maxDefenseHp;
 
   emit({
     kind: 'colony',
     text: `${planet.name} upgraded to Colony Tier ${planet.colonyTier}!`,
+    sfx: 'trade',
+    worldX: planet.x,
+    worldY: planet.y,
+  });
+  return true;
+}
+
+export function upgradePlanetDefense(
+  state: GameState,
+  player: PlayerShip,
+  planetId: string,
+  nextId: (p: string) => string,
+  rng: SeededRng,
+  emit: (ev: Omit<GameEvent, 'id' | 'time'>) => void,
+): boolean {
+  const planet = state.planets.find((p) => p.id === planetId);
+  if (!planet || planet.owner !== player.faction || (planet.defenseLevel ?? 0) >= 3) {
+    return false;
+  }
+
+  const cost = getPlanetDefenseUpgradeCost(planet);
+  if (player.credits < cost.credits || (player.cargo.alloys ?? 0) < cost.alloys) {
+    return false;
+  }
+
+  player.credits -= cost.credits;
+  player.cargo.alloys = (player.cargo.alloys ?? 0) - cost.alloys;
+  planet.defenseLevel = (planet.defenseLevel ?? 0) + 1;
+
+  planet.maxDefenseHp = computePlanetMaxDefenseHp(state, planet);
+  planet.defenseHp = planet.maxDefenseHp;
+
+  const spec = PLANET_DEFENSE_LEVELS[planet.defenseLevel];
+  if (spec?.deploysFriendlyMines) {
+    state.mines = (state.mines ?? []).filter(
+      (m) => m.planetId !== planet.id || m.owner === player.faction,
+    );
+    const existingFriendly = state.mines.filter(
+      (m) => m.planetId === planet.id && m.owner === player.faction,
+    ).length;
+    const needed = Math.max(0, 4 - existingFriendly);
+    if (needed > 0) {
+      spawnPlanetMines(state, planet, player.faction, needed, rng, nextId);
+    }
+  }
+
+  emit({
+    kind: 'colony',
+    text: `${planet.name} orbital defenses upgraded: ${spec?.label ?? cost.label} (Lv ${planet.defenseLevel}/3)!`,
     sfx: 'trade',
     worldX: planet.x,
     worldY: planet.y,

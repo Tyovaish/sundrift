@@ -15,6 +15,7 @@ import type {
   TradeRoute,
 } from '../core/types';
 import { getLocationById } from './economy';
+import { createEnemyShip } from './enemyFactory';
 
 function hasTechLocal(state: GameState, techId: string): boolean {
   return state.unlockedTechs.includes(techId);
@@ -174,7 +175,7 @@ export function attackRouteCourier(
 
   const tier = Math.max(1, Math.min(4, Math.max(fromLoc.ring, toLoc.ring)));
   const maxHp = 95 + tier * 25;
-  const freighter: EnemyShip = {
+  const freighter = createEnemyShip({
     id: nextId('enemy'),
     name: `${RESOURCES[route.resourceId].short} Cargo Freighter`,
     kind: 'trader',
@@ -183,14 +184,9 @@ export function attackRouteCourier(
     provoked: true,
     x: pos.x,
     y: pos.y,
-    vx: 0,
-    vy: 0,
     angle: Math.atan2(toLoc.y - fromLoc.y, toLoc.x - fromLoc.x),
     hp: maxHp,
-    maxHp,
-    shield: 35,
     maxShield: 35,
-    shieldCooldown: 0,
     speed: 140,
     damage: 9 + tier * 2,
     range: 340,
@@ -203,7 +199,7 @@ export function attackRouteCourier(
     stolenCargo: {
       [route.resourceId]: 6 + rng.int(2, 6),
     },
-  };
+  });
 
   state.enemies.push(freighter);
   route.disrupted = true;
@@ -244,23 +240,19 @@ function spawnRouteRaid(
     const hp = 70 + tier * 38;
     const maxShield = 12 + tier * 8;
 
-    const raider: EnemyShip = {
+    const raider = createEnemyShip({
       id: nextId('enemy'),
       name: isSmuggler ? 'Route Hijacker' : 'Convoy Raider',
       kind: isSmuggler ? 'smuggler' : 'bandit',
+      weaponArchetype: tier >= 3 && i === 0 ? 'missile' : 'pulse',
       faction: 'bandit',
       disposition: 'hostile',
       provoked: true,
       x: ex,
       y: ey,
-      vx: 0,
-      vy: 0,
       angle: angle + Math.PI,
       hp,
-      maxHp: hp,
-      shield: maxShield,
       maxShield,
-      shieldCooldown: 0,
       speed: 165 + tier * 10,
       damage: 9 + tier * 3,
       range: 340,
@@ -271,7 +263,7 @@ function spawnRouteRaid(
       homeY: pos.y,
       routeRaidId: route.id,
       stolenCargo: { [route.resourceId]: rng.int(1, 3) },
-    };
+    });
     state.enemies.push(raider);
   }
 
