@@ -228,6 +228,30 @@ function injectUiStyles(): void {
     :where(.sd-waypoint-pin.quest) { border-color: #e8a863; color: #f5ce9b; }
     :where(.sd-waypoint-pin.cargo) { border-color: #7ea88e; color: #b5dfc4; }
     :where(.sd-waypoint-pin.pin) { border-color: #88b7c4; color: #bce2ec; }
+    :where(.sd-enemy-edge-pin) {
+      position: absolute; top: 0; left: 0; pointer-events: none;
+      display: inline-flex; align-items: center; gap: 3px;
+      padding: 2px 6px; border-radius: 999px; font-size: 9.5px; font-weight: 700;
+      font-family: 'IBM Plex Mono', monospace; white-space: nowrap;
+      background: rgba(28, 17, 21, 0.88); border: 1px solid rgba(212, 107, 84, 0.72);
+      color: #ffb8a8; box-shadow: 0 3px 10px rgba(0, 0, 0, 0.48);
+      transform-origin: center center;
+    }
+    :where(.sd-enemy-edge-pin.chasing) {
+      background: rgba(74, 22, 22, 0.94);
+      border-color: #ff6b52;
+      color: #ffd7ce;
+      box-shadow: 0 0 10px rgba(255, 107, 82, 0.55);
+    }
+    :where(.sd-enemy-edge-pin.heavy) {
+      border-color: #e8a863;
+      color: #ffe0b8;
+    }
+    :where(.sd-enemy-edge-pin.scanner) {
+      background: rgba(38, 30, 18, 0.88);
+      border-color: rgba(232, 168, 99, 0.78);
+      color: #f6d5a3;
+    }
     :where(.sd-toast) {
       background: rgba(20, 23, 34, 0.94); border: 1px solid rgba(242, 231, 211, 0.16);
       border-left: 3px solid #e8a863; border-radius: 10px; padding: 8px 11px;
@@ -811,6 +835,114 @@ export class HudView {
       if (textEl) {
         textEl.textContent = `${item.glyph} ${shortName} ${distLabel}`;
       }
+      el.style.transform = `translate3d(${Math.round(px)}px, ${Math.round(py)}px, 0) translate(-50%, -50%)`;
+    }
+
+    // 5. Nearby off-screen enemy threat indicators (for tactical approach awareness)
+    const VIEW_HEIGHT = 1050;
+    const ENEMY_EDGE_MAX_DIST = 1150;
+    const halfViewH = VIEW_HEIGHT * 0.5;
+    const halfViewW = halfViewH * (w / Math.max(1, h));
+    const hasContraband = (player.cargo.contraband ?? 0) > 0;
+
+    const nearbyOffscreenEnemies = state.enemies
+      .map((enemy) => {
+        if (enemy.hp <= 0) return null;
+        const isScannerThreat =
+          enemy.disposition === 'friendly' && Boolean(enemy.contrabandScanner) && hasContraband;
+        if (enemy.disposition !== 'hostile' && !isScannerThreat) return null;
+
+        const dx = enemy.x - player.x;
+        const dy = enemy.y - player.y;
+        const dist = Math.hypot(dx, dy);
+        if (dist <= 1 || dist > ENEMY_EDGE_MAX_DIST) return null;
+
+        const isOffscreen =
+          Math.abs(dx) > halfViewW - 14 || Math.abs(dy) > halfViewH - 14;
+        if (!isOffscreen) return null;
+
+        return { enemy, dx, dy, dist, isScannerThreat };
+      })
+      .filter((entry): entry is NonNullable<typeof entry> => entry !== null)
+      .sort((a, b) => a.dist - b.dist)
+      .slice(0, 6);
+
+    const ePadX = 34;
+    const ePadTop = 104;
+    const ePadBottom = 94;
+    const eMaxRight = w - ePadX - cx;
+    const eMaxLeft = cx - ePadX;
+    const eMaxDown = h - ePadBottom - cy;
+    const eMaxUp = cy - ePadTop;
+
+    for (const { enemy, dx, dy, dist, isScannerThreat } of nearbyOffscreenEnemies) {
+      const key = `enemy-${enemy.id}`;
+      activeKeys.add(key);
+
+      const isHeavy = enemy.enemyClass === 'dreadnought' || enemy.kind === 'bounty';
+      const variantClass = isScannerThreat
+        ? 'sd-enemy-edge-pin scanner'
+        : enemy.aiState === 'chasing'
+          ? 'sd-enemy-edge-pin chasing'
+          : isHeavy
+            ? 'sd-enemy-edge-pin heavy'
+            : 'sd-enemy-edge-pin';
+
+      let el = this.waypointPool.get(key);
+      if (!el) {
+        el = document.createElement('div');
+        const arrow = document.createElement('span');
+        arrow.className = 'sd-wp-arrow';
+        arrow.style.display = 'inline-block';
+        arrow.textContent = '➤';
+        const text = document.createElement('span');
+        text.className = 'sd-wp-text';
+        el.appendChild(arrow);
+        el.appendChild(text);
+        this.waypointLayer.appendChild(el);
+        this.waypointPool.set(key, el);
+      }
+      if (el.className !== variantClass) {
+        el.className = variantClass;
+      }
+
+      const ux = dx / dist;
+      const screenUy = -dy / dist;
+
+      let t = Infinity;
+      if (ux > 0.001) t = Math.min(t, eMaxRight / ux);
+      else if (ux < -0.001) t = Math.min(t, -eMaxLeft / ux);
+      if (screenUy > 0.001) t = Math.min(t, eMaxDown / screenUy);
+      else if (screenUy < -0.001) t = Math.min(t, -eMaxUp / screenUy);
+
+      const px = clamp(cx + ux * t, ePadX, w - ePadX);
+      const py = clamp(cy + screenUy * t, ePadTop, h - ePadBottom);
+      const deg = (Math.atan2(screenUy, ux) * 180) / Math.PI;
+      const distLabel = dist >= 1000 ? `${(dist / 1000).toFixed(1)}k` : `${Math.round(dist)}`;
+      const glyph = isScannerThreat
+        ? '◈'
+        : isHeavy
+          ? '◆'
+          : enemy.enemyClass === 'pack'
+            ? '▲'
+            : enemy.enemyClass === 'scout'
+              ? '▸'
+              : '•';
+
+      const arrowEl = el.firstElementChild as HTMLElement | null;
+      const textEl = el.lastElementChild as HTMLElement | null;
+      if (arrowEl) {
+        arrowEl.style.transform = `rotate(${deg.toFixed(1)}deg)`;
+      }
+      if (textEl) {
+        textEl.textContent = `${glyph}${distLabel}`;
+      }
+
+      const proximityAlpha =
+        enemy.aiState === 'chasing'
+          ? 1
+          : clamp(1.08 - (dist / ENEMY_EDGE_MAX_DIST) * 0.52, 0.55, 0.96);
+      el.style.opacity = proximityAlpha.toFixed(2);
       el.style.transform = `translate3d(${Math.round(px)}px, ${Math.round(py)}px, 0) translate(-50%, -50%)`;
     }
 

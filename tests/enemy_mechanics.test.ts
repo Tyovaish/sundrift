@@ -688,6 +688,8 @@ describe('SUNDRIFT Enemy Mechanics Overhaul', () => {
       const neutralPlanet = state.planets.find((p) => p.owner === 'neutral' && p.ring === 2)!;
 
       const [mine] = spawnPlanetMines(state, neutralPlanet, 'bandit', 1, rng, nextId);
+      expect(mine.orbitRadius).toBeGreaterThan(neutralPlanet.orbitRadius);
+      expect(mine.orbitRadius).toBeLessThanOrEqual(neutralPlanet.orbitRadius + 50);
       mine.orbitSpeed = 0;
 
       // Outside triggerRadius -> remains unarmed
