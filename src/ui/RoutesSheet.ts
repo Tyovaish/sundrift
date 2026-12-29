@@ -312,11 +312,6 @@ export class RoutesSheet {
     const draftHasChainBonus =
       canLaunch && hasSupplyChainBonus(state, this.draftFromId, this.draftToId);
 
-    const sourcePreviewHtml =
-      draftFromLoc && 'biome' in draftFromLoc
-        ? renderColonyProductionPreview(state, draftFromLoc, 'Currently Producing')
-        : '';
-
     const expectedQ = this.getExpectedSourceQuality(
       state,
       this.draftFromId,
@@ -327,6 +322,43 @@ export class RoutesSheet {
       5,
       Math.round(resMeta.basePrice * (resMeta.rated ? QUALITY_META[expectedQ].priceMult : 1.0)),
     );
+
+    let sourcePreviewHtml = '';
+    if (draftFromLoc && 'biome' in draftFromLoc) {
+      sourcePreviewHtml = renderColonyProductionPreview(
+        state,
+        draftFromLoc,
+        'Currently Producing',
+      );
+    } else if (draftFromLoc && !('biome' in draftFromLoc)) {
+      const signal = getStationMarketSignal(
+        state,
+        draftFromLoc,
+        this.draftResourceId,
+        player,
+        expectedQ,
+      );
+      const qLabel = resMeta.rated ? ` (${QUALITY_META[expectedQ].label})` : '';
+      sourcePreviewHtml = `
+        <div style="padding:8px 10px;border-radius:10px;background:rgba(16,19,29,0.68);border:1px solid rgba(232,168,99,0.28);">
+          <div class="sd-between" style="font-size:11px;margin-bottom:6px;">
+            <span class="sd-row" style="gap:5px;font-weight:600;color:#f2e7d3;">
+              ${getResourceIconSvg(this.draftResourceId, 13)}
+              <span>${esc(draftFromLoc.name)} Source · ${esc(resMeta.name)}${esc(qLabel)}</span>
+            </span>
+            <span class="sd-badge ${draftFromLoc.isBlackMarket ? 'terra' : 'amber'}" style="padding:1px 5px;font-size:9px;">
+              ${draftFromLoc.isBlackMarket ? 'BLACK MARKET' : 'TRADE STATION'}
+            </span>
+          </div>
+          <div class="sd-row" style="gap:6px;">
+            ${formatMarketLevelBadge('Selling', signal.stationSells, signal.sellPctDelta, signal.stationSellPrice)}
+          </div>
+          <div class="sd-sub" style="font-size:10px;margin-top:5px;">
+            Route purchases cargo from this station at <strong style="color:#e8a863;">${signal.stationSellPrice} CR/unit</strong> <span class="sd-mono">(Base ${expectedUnitValue} CR)</span>.
+          </div>
+        </div>
+      `;
+    }
 
     let destPreviewHtml = '';
     if (draftToLoc && 'biome' in draftToLoc) {
@@ -372,7 +404,6 @@ export class RoutesSheet {
           </div>
           <div class="sd-row" style="gap:6px;">
             ${formatMarketLevelBadge('Buying', signal.stationBuys, signal.buyPctDelta, signal.stationBuyPrice)}
-            ${formatMarketLevelBadge('Selling', signal.stationSells, signal.sellPctDelta, signal.stationSellPrice)}
           </div>
           <div class="sd-sub" style="font-size:10px;margin-top:5px;">
             Route delivers cargo to this station for <strong style="color:#e8a863;">${signal.stationBuyPrice} CR/unit</strong> <span class="sd-mono">(Base ${expectedUnitValue} CR)</span>.

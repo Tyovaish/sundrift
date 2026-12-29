@@ -896,10 +896,16 @@ describe('SUNDRIFT Enemy & Planetary Defense Mechanics', () => {
       });
     });
 
-    it('auto-clears map waypoints upon arrival and tracks approaching discovered planets (skipping undiscovered or on-screen)', async () => {
-      const { computeApproachingDiscoveredPlanets, shouldClearTrackedWaypoint } = await import(
-        '../src/ui/HudView'
-      );
+    it('auto-clears map waypoints upon arrival and tracks approaching discovered planets (<=750 named, 750-1250 tag-only, >1250 hidden, skipping undiscovered or on-screen)', async () => {
+      const {
+        PLANET_APPROACH_MAX_DIST,
+        PLANET_APPROACH_NAME_DIST,
+        computeApproachingDiscoveredPlanets,
+        shouldClearTrackedWaypoint,
+      } = await import('../src/ui/HudView');
+      expect(PLANET_APPROACH_NAME_DIST).toBe(750);
+      expect(PLANET_APPROACH_MAX_DIST).toBe(1250);
+
       const state = createInitialGameState(makeFaction(), 2030);
       const player = state.players[state.localPlayerId];
       player.x = 0;
@@ -922,19 +928,28 @@ describe('SUNDRIFT Enemy & Planetary Defense Mechanics', () => {
         true,
       );
 
-      // Set up 3 planets: discovered ahead (500u), discovered behind (-520u), undiscovered ahead (450u)
-      const behind = state.planets[1];
-      behind.x = -520;
-      behind.y = 0;
-      behind.discovered = true;
+      // Set up 4 planets:
+      // - target: discovered ahead at 500 (<=750 -> showName: true)
+      // - mid: discovered behind at -950 (750..1250 -> showName: false, tag only)
+      // - hidden: undiscovered ahead at 450 (must not appear)
+      // - far: discovered ahead at 1300 (>1250 -> must not appear)
+      const mid = state.planets[1];
+      mid.x = -950;
+      mid.y = 0;
+      mid.discovered = true;
 
       const hidden = state.planets[2];
       hidden.x = 450;
       hidden.y = 0;
       hidden.discovered = false;
 
+      const far = state.planets[3];
+      far.x = 1300;
+      far.y = 0;
+      far.discovered = true;
+
       // Move all other planets far away so test is isolated
-      for (let i = 3; i < state.planets.length; i++) {
+      for (let i = 4; i < state.planets.length; i++) {
         state.planets[i].x = 9000;
         state.planets[i].y = 9000;
       }
@@ -945,15 +960,15 @@ describe('SUNDRIFT Enemy & Planetary Defense Mechanics', () => {
         428,
         760,
         new Set(),
-        1350,
-        2,
       );
-      // Undiscovered planet must NOT appear; discovered planet ahead is prioritized first
       expect(approaching.some((p) => p.planet.id === hidden.id)).toBe(false);
+      expect(approaching.some((p) => p.planet.id === far.id)).toBe(false);
       expect(approaching[0]?.planet.id).toBe(target.id);
       expect(approaching[0]?.isHeadingToward).toBe(true);
-      expect(approaching[1]?.planet.id).toBe(behind.id);
+      expect(approaching[0]?.showName).toBe(true);
+      expect(approaching[1]?.planet.id).toBe(mid.id);
       expect(approaching[1]?.isHeadingToward).toBe(false);
+      expect(approaching[1]?.showName).toBe(false);
 
       // Once planet is on-screen (x = 120), edge indicator disappears
       target.x = 120;
@@ -963,8 +978,6 @@ describe('SUNDRIFT Enemy & Planetary Defense Mechanics', () => {
         428,
         760,
         new Set(),
-        1350,
-        2,
       );
       expect(afterOnScreen.some((p) => p.planet.id === target.id)).toBe(false);
     });

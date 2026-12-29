@@ -45,7 +45,8 @@ import { computeShipStats } from '../sim/lootGen';
 import { getCurrentPlanetQuest } from '../sim/quests';
 
 export const ENEMY_TRACK_MAX_DIST = 750;
-export const PLANET_APPROACH_MAX_DIST = 1350;
+export const PLANET_APPROACH_NAME_DIST = 750;
+export const PLANET_APPROACH_MAX_DIST = 1250;
 const HUD_VIEW_HEIGHT = 1050;
 
 export interface TrackedOffscreenEnemy {
@@ -62,6 +63,7 @@ export interface ApproachingDiscoveredPlanet {
   dy: number;
   dist: number;
   isHeadingToward: boolean;
+  showName: boolean;
 }
 
 export function shouldClearTrackedWaypoint(
@@ -105,18 +107,27 @@ export function computeApproachingDiscoveredPlanets(
     const isHeadingToward = dot >= 0.25;
     // Prefer planets the player is flying toward, then nearest discovered planets
     const score = dist - (isHeadingToward ? 450 : 0);
-    candidates.push({ planet, dx, dy, dist, isHeadingToward, score });
-  }
-
-  return candidates
-    .sort((a, b) => a.score - b.score)
-    .slice(0, maxIndicators)
-    .map(({ planet, dx, dy, dist, isHeadingToward }) => ({
+    candidates.push({
       planet,
       dx,
       dy,
       dist,
       isHeadingToward,
+      showName: dist <= PLANET_APPROACH_NAME_DIST,
+      score,
+    });
+  }
+
+  return candidates
+    .sort((a, b) => a.score - b.score)
+    .slice(0, maxIndicators)
+    .map(({ planet, dx, dy, dist, isHeadingToward, showName }) => ({
+      planet,
+      dx,
+      dy,
+      dist,
+      isHeadingToward,
+      showName,
     }));
 }
 
@@ -471,7 +482,6 @@ export class HudView {
   private readonly barFuel = document.getElementById('bar-fuel');
   private readonly valFuel = document.getElementById('val-fuel');
   private readonly valCredits = document.getElementById('val-credits');
-  private readonly valRelics = document.getElementById('val-relics');
   private readonly valCargo = document.getElementById('val-cargo');
   private readonly valConquest = document.getElementById('val-conquest');
 
@@ -513,7 +523,6 @@ export class HudView {
   private lastFuelPct = -1;
   private lastFuelText = '';
   private lastCredits = '';
-  private lastRelics = '';
   private lastCargo = '';
   private lastCargoStripSig = '';
   private lastConquest = '';
@@ -746,11 +755,6 @@ export class HudView {
     if (this.valCredits && crText !== this.lastCredits) {
       this.valCredits.textContent = crText;
       this.lastCredits = crText;
-    }
-    const relicsText = `${Math.floor(player.cargo.relics ?? 0)}`;
-    if (this.valRelics && relicsText !== this.lastRelics) {
-      this.valRelics.textContent = relicsText;
-      this.lastRelics = relicsText;
     }
     const cargoText = `${cargoUsed}/${stats.cargoCapacity}`;
     if (this.valCargo && cargoText !== this.lastCargo) {
@@ -1496,7 +1500,7 @@ export class HudView {
     const pMaxUp = cy - pPadTop;
     const pf = state.playerFaction;
 
-    for (const { planet, dx, dy, dist, isHeadingToward } of approachingPlanets) {
+    for (const { planet, dx, dy, dist, isHeadingToward, showName } of approachingPlanets) {
       const key = `approach-${planet.id}`;
       activeKeys.add(key);
 
@@ -1562,7 +1566,8 @@ export class HudView {
         roleHtml = `<span class="sd-planet-approach-role" style="color:#a9b0c2;">${planet.probed ? 'Neutral' : 'Frontier'}</span>`;
       }
 
-      const contentSig = `${planet.owner}:${planet.focus}:${planet.probed ? 1 : 0}:${shortName}:${distLabel}`;
+      const nameHtml = showName ? `<span>${esc(shortName)}</span>` : '';
+      const contentSig = `${planet.owner}:${planet.focus}:${planet.probed ? 1 : 0}:${showName ? shortName : ''}:${distLabel}`;
       const arrowEl = el.firstElementChild as HTMLElement | null;
       const bodyEl = el.lastElementChild as HTMLElement | null;
       if (arrowEl) {
@@ -1570,7 +1575,7 @@ export class HudView {
       }
       if (bodyEl && el.dataset.contentSig !== contentSig) {
         el.dataset.contentSig = contentSig;
-        bodyEl.innerHTML = `${allianceHtml}<span>${esc(shortName)}</span>${roleHtml}<span style="opacity:0.78;">${esc(distLabel)}</span>`;
+        bodyEl.innerHTML = `${allianceHtml}${nameHtml}${roleHtml}<span style="opacity:0.78;">${esc(distLabel)}</span>`;
       }
 
       const alpha = isHeadingToward
