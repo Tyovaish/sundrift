@@ -211,31 +211,19 @@ export function generateLootBoxPart(
   let rarity: Rarity = 'common';
 
   if (boxQuality === 'low') {
-    if (useQuantumRelic) {
-      const relicOdds = 0.1 + techShift * 0.5;
-      const uncommonOdds = 0.45 + techShift * 0.5;
-      if (roll < relicOdds) rarity = 'relic';
-      else if (roll < relicOdds + uncommonOdds) rarity = 'uncommon';
-      else rarity = 'common';
-    } else {
-      const uncommonOdds = 0.35 + techShift;
-      rarity = roll < uncommonOdds ? 'uncommon' : 'common';
-    }
+    const uncommonOdds = 0.35 + techShift;
+    rarity = roll < uncommonOdds ? 'uncommon' : 'common';
   } else if (boxQuality === 'normal') {
-    if (useQuantumRelic) {
-      const relicOdds = 0.24 + techShift * 0.6;
-      const rareOdds = 0.48 + techShift * 0.4;
-      if (roll < relicOdds) rarity = 'relic';
-      else if (roll < relicOdds + rareOdds) rarity = 'rare';
-      else rarity = 'uncommon';
-    } else {
-      const rareOdds = 0.45 + techShift;
-      rarity = roll < rareOdds ? 'rare' : 'uncommon';
-    }
+    const rareOdds = 0.45 + techShift;
+    rarity = roll < rareOdds ? 'rare' : 'uncommon';
   } else {
-    // high quality crate
-    const relicOdds = (useQuantumRelic ? 0.48 : 0.2) + techShift;
-    rarity = roll < relicOdds ? 'relic' : 'rare';
+    // High-grade crate: Quantum Relics unlock a chance for Relic-tier gear
+    if (useQuantumRelic) {
+      const relicOdds = 0.42 + techShift;
+      rarity = roll < relicOdds ? 'relic' : 'rare';
+    } else {
+      rarity = 'rare';
+    }
   }
 
   const baseTier =
@@ -369,8 +357,8 @@ export function computeShipStats(
     : techSet.has('ship_twin_guns')
       ? 2
       : 1;
-  const storageSlots = techSet.has('ship_hull_frame') ? 2 : 1;
-  const utilitySlots = techSet.has('ship_hull_frame') ? 2 : 1;
+  const storageSlots = techSet.has('ship_storage_bay') ? 2 : 1;
+  const utilitySlots = techSet.has('ship_utility_bay') ? 2 : 1;
 
   let maxHp = 120;
   let maxShield = 30;
@@ -434,15 +422,14 @@ export function computeShipStats(
     }
   }
 
-  // Tech bonuses
-  if (techSet.has('ship_twin_guns')) maxEnergy += 4;
-  if (techSet.has('ship_hull_frame')) maxEnergy += 6;
+  // Tech bonuses (split into dedicated Energy & Fuel vs Slots vs Colony vs Relay trees)
+  if (techSet.has('energy_core_1')) maxEnergy += 5;
+  if (techSet.has('energy_core_2')) maxEnergy += 7;
+  if (techSet.has('energy_core_3')) maxEnergy += 10;
   if (techSet.has('ship_hyperfuel')) {
     fuelMax *= 1.4;
     fuelRegen *= 1.45;
-    maxEnergy += 3;
   }
-  if (techSet.has('ship_tri_guns')) maxEnergy += 8;
   if (techSet.has('col_drills')) {
     miningRate *= 1.35;
   }
@@ -526,6 +513,115 @@ export function canEquipPart(
       ? undefined
       : `Exceeds ship energy (${resultingEnergy}/${newMaxEnergy}⚡).`,
   };
+}
+
+export interface PartStatDelta {
+  label: string;
+  delta: number;
+  formatted: string;
+  isBetter: boolean;
+}
+
+export interface PartComparison {
+  verdict: 'better' | 'sidegrade' | 'lower';
+  scoreDiff: number;
+  deltas: PartStatDelta[];
+}
+
+export function computePartScore(part: ShipPart): number {
+  const s = part.stats;
+  let score = 0;
+  if (part.slot === 'weapon') {
+    const dps = (s.damage ?? 0) * (s.fireRate ?? 1);
+    score += dps * 2.2 + (s.range ?? 0) * 0.08;
+  }
+  score += (s.maxHp ?? 0) * 1.15;
+  score += (s.maxShield ?? 0) * 1.65;
+  score += (s.hullRegen ?? 0) * 20;
+  score += (s.cargoCapacity ?? 0) * 4.2;
+  score += (s.speedBonus ?? 0) * 1.6;
+  score += (s.boostBonus ?? 0) * 1.1;
+  score += (s.fuelCapacity ?? 0) * 0.9;
+  score += (s.fuelRegen ?? 0) * 6;
+  score += (s.miningRate ?? 0) * 32;
+  score += (s.scanRadius ?? 0) * 0.25;
+  score += (s.contrabandBonus ?? 0) * 180;
+  score += (s.stealthReduction ?? 0) * 220;
+  score += (s.maxEnergy ?? 0) * 14;
+  return Number(score.toFixed(2));
+}
+
+export function compareParts(
+  candidate: ShipPart,
+  equipped: ShipPart | null,
+): PartComparison {
+  if (!equipped) {
+    return {
+      verdict: 'better',
+      scoreDiff: computePartScore(candidate),
+      deltas: [],
+    };
+  }
+
+  const cs = candidate.stats;
+  const es = equipped.stats;
+  const deltas: PartStatDelta[] = [];
+
+  const pushNum = (
+    label: string,
+    candVal: number | undefined,
+    eqVal: number | undefined,
+    digits = 0,
+    suffix = '',
+    higherIsBetter = true,
+  ): void => {
+    const c = candVal ?? 0;
+    const e = eqVal ?? 0;
+    const diff = Number((c - e).toFixed(digits));
+    if (Math.abs(diff) < (digits > 0 ? 0.01 : 0.5)) return;
+    const sign = diff > 0 ? '+' : '';
+    const valStr = digits > 0 ? diff.toFixed(digits) : String(Math.round(diff));
+    deltas.push({
+      label,
+      delta: diff,
+      formatted: `${sign}${valStr}${suffix} ${label}`,
+      isBetter: higherIsBetter ? diff > 0 : diff < 0,
+    });
+  };
+
+  if (candidate.slot === 'weapon' || equipped.slot === 'weapon') {
+    const cDps = (cs.damage ?? 0) * (cs.fireRate ?? 1);
+    const eDps = (es.damage ?? 0) * (es.fireRate ?? 1);
+    pushNum('DPS', cDps, eDps, 0);
+    pushNum('DMG', cs.damage, es.damage, 0);
+    pushNum('RNG', cs.range, es.range, 0);
+  }
+
+  pushNum('HP', cs.maxHp, es.maxHp, 0);
+  pushNum('SHD', cs.maxShield, es.maxShield, 0);
+  pushNum('HP/s', cs.hullRegen, es.hullRegen, 1);
+  pushNum('Cargo', cs.cargoCapacity, es.cargoCapacity, 0);
+  pushNum('SPD', cs.speedBonus, es.speedBonus, 0);
+  pushNum('Boost', cs.boostBonus, es.boostBonus, 0);
+  pushNum('Fuel', cs.fuelCapacity, es.fuelCapacity, 0);
+  pushNum('Fuel/s', cs.fuelRegen, es.fuelRegen, 1);
+  pushNum('Mine', cs.miningRate, es.miningRate, 2);
+  pushNum('Scan', cs.scanRadius, es.scanRadius, 0);
+  pushNum('Stealth', (cs.stealthReduction ?? 0) * 100, (es.stealthReduction ?? 0) * 100, 0, '%');
+  pushNum('BlackMkt', (cs.contrabandBonus ?? 0) * 100, (es.contrabandBonus ?? 0) * 100, 0, '%');
+  pushNum('Max⚡', cs.maxEnergy, es.maxEnergy, 0);
+  pushNum('⚡', candidate.energyCost, equipped.energyCost, 0, '', false);
+
+  const scoreDiff = Number((computePartScore(candidate) - computePartScore(equipped)).toFixed(2));
+  const threshold = Math.max(3, computePartScore(equipped) * 0.04);
+  const verdict: PartComparison['verdict'] =
+    scoreDiff > threshold
+      ? 'better'
+      : scoreDiff < -threshold
+        ? 'lower'
+        : 'sidegrade';
+
+  return { verdict, scoreDiff, deltas };
 }
 
 export function formatPartSummary(part: ShipPart): string {

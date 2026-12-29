@@ -1,16 +1,19 @@
 import {
   addCargo,
   getPlayerCargoUsed,
-  RARITY_META,
   RAW_RESOURCES,
+  RESOURCES,
 } from '../core/constants';
 import type { SeededRng } from '../core/rng';
 import type {
   EnemyShip,
+  EventDifficulty,
   GameEvent,
   GameState,
   PlayerShip,
   Rarity,
+  ResourceId,
+  ResourceQuality,
   WorldEvent,
   WorldEventKind,
 } from '../core/types';
@@ -25,7 +28,7 @@ import { computeShipStats, generateShipPart } from './lootGen';
 export const EVENT_INVESTIGATE_RADIUS = 420;
 export const DEBRIS_SALVAGE_RADIUS = 140;
 export const ESCORT_INTERACT_RADIUS = 165;
-export const MAX_ACTIVE_WORLD_EVENTS = 3;
+export const MAX_ACTIVE_WORLD_EVENTS = 2;
 
 const RAIDER_NAMES = [
   'Kael "Redshift" Vane',
@@ -75,6 +78,79 @@ function getLiveEvents(state: GameState): WorldEvent[] {
   return (state.worldEvents ?? []).filter(
     (e) => e.phase === 'uninvestigated' || e.phase === 'active',
   );
+}
+
+function rollDifficultyForRing(rng: SeededRng, ring: number): EventDifficulty {
+  const r = rng.next();
+  if (ring <= 1) {
+    if (r < 0.62) return 'low';
+    if (r < 0.94) return 'medium';
+    return 'high';
+  }
+  if (ring === 2) {
+    if (r < 0.34) return 'low';
+    if (r < 0.76) return 'medium';
+    return 'high';
+  }
+  if (ring === 3) {
+    if (r < 0.12) return 'low';
+    if (r < 0.52) return 'medium';
+    return 'high';
+  }
+  // Ring 4
+  return r < 0.32 ? 'medium' : 'high';
+}
+
+function computeEventRewards(
+  rng: SeededRng,
+  ring: number,
+  difficulty: EventDifficulty,
+  kind: WorldEventKind,
+): {
+  rewardCredits: number;
+  rewardRelics: number;
+  rewardPartRarity?: Rarity;
+  rewardResources: Array<{ id: ResourceId; quality?: ResourceQuality; amount: number }>;
+} {
+  const ore = rng.pick(RAW_RESOURCES);
+  if (difficulty === 'low') {
+    const rewardResources: Array<{ id: ResourceId; quality?: ResourceQuality; amount: number }> = [
+      { id: ore, quality: 'low', amount: 3 + ring },
+    ];
+    if (kind === 'debris_field') {
+      rewardResources.push({ id: 'alloys', quality: 'low', amount: 1 + Math.min(2, ring) });
+    }
+    return {
+      rewardCredits: 110 + ring * 45,
+      rewardRelics: 0,
+      rewardPartRarity: undefined,
+      rewardResources,
+    };
+  }
+
+  if (difficulty === 'medium') {
+    const rewardResources: Array<{ id: ResourceId; quality?: ResourceQuality; amount: number }> = [
+      { id: 'alloys', quality: 'normal', amount: 2 + ring },
+      { id: ore, quality: 'normal', amount: 2 + ring },
+    ];
+    return {
+      rewardCredits: 210 + ring * 85,
+      rewardRelics: 1,
+      rewardPartRarity: ring >= 3 ? 'rare' : 'uncommon',
+      rewardResources,
+    };
+  }
+
+  // high difficulty: gear pieces + Quantum Relics + high credits
+  const rewardResources: Array<{ id: ResourceId; quality?: ResourceQuality; amount: number }> = [
+    { id: 'alloys', quality: 'high', amount: 2 + ring },
+  ];
+  return {
+    rewardCredits: 340 + ring * 130,
+    rewardRelics: Math.max(2, Math.min(4, ring + 1)),
+    rewardPartRarity: ring >= 4 ? 'relic' : 'rare',
+    rewardResources,
+  };
 }
 
 function pickOpenSpacePoint(
@@ -130,7 +206,8 @@ function pickEscortDestination(
   x: number,
   y: number,
   rng: SeededRng,
-): { id: string; name: string; x: number; y: number; orbitRadius: number } {
+  preferredDifficulty?: EventDifficulty,
+): { id: string; name: string; x: number; y: number; orbitRadius: number; dist: number } {
   const friendlyPorts = [
     ...state.planets
       .filter((p) => p.discovered && p.owner !== 'bandit')
@@ -140,6 +217,7 @@ function pickEscortDestination(
         x: p.x,
         y: p.y,
         orbitRadius: p.orbitRadius,
+        dist: Math.hypot(p.x - x, p.y - y),
       })),
     ...state.stations
       .filter((s) => s.discovered)
@@ -149,6 +227,7 @@ function pickEscortDestination(
         x: s.x,
         y: s.y,
         orbitRadius: s.orbitRadius,
+        dist: Math.hypot(s.x - x, s.y - y),
       })),
   ];
 
@@ -162,17 +241,25 @@ function pickEscortDestination(
             x: state.planets[0].x,
             y: state.planets[0].y,
             orbitRadius: state.planets[0].orbitRadius,
+            dist: Math.hypot(state.planets[0].x - x, state.planets[0].y - y),
           },
         ];
 
-  // Prefer a destination between 750 and 1650 units away for a snappy, exciting escort run
-  const ideal = pool.filter((loc) => {
-    const d = Math.hypot(loc.x - x, loc.y - y);
-    return d >= 700 && d <= 1700;
-  });
+  if (preferredDifficulty === 'low') {
+    const shortPool = pool.filter((loc) => loc.dist >= 420 && loc.dist <= 1050);
+    if (shortPool.length > 0) return rng.pick(shortPool);
+  } else if (preferredDifficulty === 'medium') {
+    const medPool = pool.filter((loc) => loc.dist >= 1050 && loc.dist <= 1650);
+    if (medPool.length > 0) return rng.pick(medPool);
+  } else if (preferredDifficulty === 'high') {
+    const longPool = pool.filter((loc) => loc.dist >= 1650);
+    if (longPool.length > 0) return rng.pick(longPool);
+  }
+
+  const ideal = pool.filter((loc) => loc.dist >= 550 && loc.dist <= 2400);
   if (ideal.length > 0) return rng.pick(ideal);
 
-  const farEnough = pool.filter((loc) => Math.hypot(loc.x - x, loc.y - y) >= 450);
+  const farEnough = pool.filter((loc) => loc.dist >= 420);
   if (farEnough.length > 0) return rng.pick(farEnough);
   return pool[0];
 }
@@ -192,6 +279,7 @@ export function createWorldEvent(
   options?: {
     kind?: WorldEventKind;
     ring?: number;
+    difficulty?: EventDifficulty;
     nearPlayer?: { x: number; y: number; minDist: number; maxDist: number };
   },
 ): WorldEvent {
@@ -201,78 +289,94 @@ export function createWorldEvent(
     : 1;
   const ring =
     options?.ring ??
-    Math.max(1, Math.min(4, playerRing + (rng.next() < 0.35 ? 1 : 0)));
+    Math.max(1, Math.min(4, playerRing + (rng.next() < 0.25 ? 1 : 0)));
   const kind = options?.kind ?? pickEventKind(state, rng);
   const pos = pickOpenSpacePoint(state, rng, ring, options?.nearPlayer);
 
-  const rarity: Rarity =
-    ring >= 4 ? 'relic' : ring === 3 ? 'rare' : ring === 2 ? 'uncommon' : 'common';
-
   if (kind === 'named_raider') {
+    const difficulty = options?.difficulty ?? rollDifficultyForRing(rng, ring);
+    const rewards = computeEventRewards(rng, ring, difficulty, kind);
     const raiderName = rng.pick(RAIDER_NAMES);
+    const threatNote =
+      difficulty === 'high'
+        ? 'Heavy raider boss + escort wing.'
+        : difficulty === 'medium'
+          ? 'Armed raider + wingman.'
+          : 'Solo frontier raider.';
     return {
       id: nextId('wev'),
       kind,
       phase: 'uninvestigated',
+      difficulty,
       ring,
       x: pos.x,
       y: pos.y,
       title: `Wanted: ${raiderName}`,
-      description: `High-value raider ${raiderName} spotted in Ring ${ring}. Destroy them for instant bounty credits, Quantum Relics, and gear.`,
-      expiresIn: 270,
+      description: `${threatNote} Defeat ${raiderName} in Ring ${ring} to claim bounty payout.`,
+      expiresIn: 300,
       tracked: false,
       raiderName,
-      rewardCredits: 260 + ring * 130,
-      rewardRelics: Math.max(1, ring),
-      rewardPartRarity: ring >= 2 ? rarity : 'uncommon',
+      ...rewards,
     };
   }
 
   if (kind === 'debris_field') {
+    const difficulty = options?.difficulty ?? rollDifficultyForRing(rng, ring);
+    const rewards = computeEventRewards(rng, ring, difficulty, kind);
     const debrisName = rng.pick(DEBRIS_NAMES);
-    const hasTrap = ring >= 2 ? rng.next() < 0.55 : false;
+    const hasTrap = difficulty !== 'low';
     return {
       id: nextId('wev'),
       kind,
       phase: 'uninvestigated',
+      difficulty,
       ring,
       x: pos.x,
       y: pos.y,
       title: debrisName,
-      description: `Drifting wreckage detected in Ring ${ring}. Orbit inside the salvage ring to recover Alloys, Quantum Relics, and gear.`,
-      expiresIn: 260,
+      description: hasTrap
+        ? `Wreckage detected in Ring ${ring} (scavenger signatures nearby). Fly inside the ring and choose EXTRACT to begin salvage.`
+        : `Safe drifting wreckage in Ring ${ring}. Fly inside the ring and choose EXTRACT to recover salvage.`,
+      expiresIn: 290,
       tracked: false,
+      salvageStarted: false,
       salvageProgress: 0,
       salvageDuration: 3.5,
       hasTrap,
       trapTriggered: false,
-      rewardCredits: 130 + ring * 75,
-      rewardRelics: ring >= 3 ? 2 : 1,
-      rewardPartRarity: ring >= 2 ? rarity : undefined,
+      ...rewards,
     };
   }
 
-  // escort_convoy
+  // escort_convoy — difficulty derives directly from escort distance (unless explicitly overridden)
+  const dest = pickEscortDestination(state, pos.x, pos.y, rng, options?.difficulty);
+  const distDifficulty: EventDifficulty =
+    dest.dist >= 1650 || (ring >= 3 && dest.dist >= 1350)
+      ? 'high'
+      : dest.dist >= 1050 || ring >= 2
+        ? 'medium'
+        : 'low';
+  const difficulty = options?.difficulty ?? distDifficulty;
+  const rewards = computeEventRewards(rng, ring, difficulty, kind);
   const shipName = rng.pick(ESCORT_SHIP_NAMES);
-  const dest = pickEscortDestination(state, pos.x, pos.y, rng);
   return {
     id: nextId('wev'),
     kind: 'escort_convoy',
     phase: 'uninvestigated',
+    difficulty,
     ring,
     x: pos.x,
     y: pos.y,
     title: `Escort: ${shipName}`,
-    description: `${shipName} is stranded in Ring ${ring} and requesting armed escort to ${dest.name}. Fly into its interaction circle and tap ESCORT.`,
-    expiresIn: 290,
+    description: `${shipName} needs armed escort ${Math.round(dest.dist)}m to ${dest.name}. Fly into its circle and tap ESCORT.`,
+    expiresIn: 310,
     tracked: false,
     escortShipName: shipName,
     destLocationId: dest.id,
     escortStarted: false,
+    escortStartDist: Math.max(200, dest.dist),
     escortWavesSpawned: 0,
-    rewardCredits: 290 + ring * 135,
-    rewardRelics: Math.max(1, ring),
-    rewardPartRarity: ring >= 2 ? rarity : 'uncommon',
+    ...rewards,
   };
 }
 
@@ -285,6 +389,7 @@ export function spawnInitialWorldEvent(
   const ev = createWorldEvent(state, rng, nextId, {
     kind: 'debris_field',
     ring: 1,
+    difficulty: 'low',
     nearPlayer: player
       ? { x: player.x, y: player.y, minDist: 560, maxDist: 860 }
       : undefined,
@@ -295,7 +400,11 @@ export function spawnInitialWorldEvent(
 
 export function trackWorldEvent(state: GameState, eventId: string | null): void {
   for (const ev of state.worldEvents) {
-    ev.tracked = Boolean(eventId && ev.id === eventId && (ev.phase === 'uninvestigated' || ev.phase === 'active'));
+    ev.tracked = Boolean(
+      eventId &&
+        ev.id === eventId &&
+        (ev.phase === 'uninvestigated' || ev.phase === 'active'),
+    );
   }
 }
 
@@ -306,7 +415,6 @@ export function dismissWorldEvent(
 ): boolean {
   const ev = state.worldEvents.find((e) => e.id === eventId);
   if (!ev || (ev.phase !== 'uninvestigated' && ev.phase !== 'active')) return false;
-  // Don't allow dismissing an escort while actively mid-escort
   if (ev.kind === 'escort_convoy' && ev.phase === 'active' && ev.escortStarted) {
     return false;
   }
@@ -314,14 +422,14 @@ export function dismissWorldEvent(
   ev.phase = 'failed';
   ev.tracked = false;
 
-  // Clean up any non-hostile escort ship awaiting start
   if (ev.escortShipId) {
     state.enemies = state.enemies.filter((e) => e.id !== ev.escortShipId);
   }
 
   emit({
     kind: 'info',
-    text: 'Signal dismissed from scanner.',
+    text: '',
+    suppressToast: true,
   });
   return true;
 }
@@ -335,13 +443,58 @@ function awardEventPayout(
   rng: SeededRng,
   nextId: (p: string) => string,
   emit: (ev: Omit<GameEvent, 'id' | 'time'>) => void,
-  headlinePrefix: string,
 ): void {
-  player.credits += ev.rewardCredits;
-  player.stats.creditsEarned += ev.rewardCredits;
-
   const stats = computeShipStats(player, state.unlockedTechs);
-  let extraMsg = '';
+
+  if (ev.rewardCredits > 0) {
+    player.credits += ev.rewardCredits;
+    player.stats.creditsEarned += ev.rewardCredits;
+    emit({
+      kind: 'loot',
+      text: '',
+      suppressToast: true,
+      lootPopup: { kind: 'credits', amount: ev.rewardCredits },
+      sfx: 'victory',
+      worldX: player.x,
+      worldY: player.y,
+    });
+  }
+
+  for (const resReward of ev.rewardResources ?? []) {
+    if (resReward.amount <= 0) continue;
+    const free = Math.max(0, stats.cargoCapacity - getPlayerCargoUsed(player));
+    const direct = Math.min(free, resReward.amount);
+    const drop = resReward.amount - direct;
+    const q = resReward.quality ?? 'low';
+    if (direct > 0) {
+      addCargo(player.cargo, resReward.id, direct, q);
+      emit({
+        kind: 'loot',
+        text: '',
+        suppressToast: true,
+        lootPopup: {
+          kind: 'resource',
+          resourceId: resReward.id,
+          amount: direct,
+          quality: RESOURCES[resReward.id].rated ? q : undefined,
+        },
+        worldX: player.x,
+        worldY: player.y,
+      });
+    }
+    if (drop > 0) {
+      const a = rng.range(0, Math.PI * 2);
+      state.lootDrops.push({
+        id: nextId('loot'),
+        x: worldX + Math.cos(a) * 18,
+        y: worldY + Math.sin(a) * 18,
+        vx: Math.cos(a) * 34,
+        vy: Math.sin(a) * 34,
+        ttl: 85,
+        resource: { id: resReward.id, quality: q, amount: drop },
+      });
+    }
+  }
 
   if (ev.rewardRelics > 0) {
     const free = Math.max(0, stats.cargoCapacity - getPlayerCargoUsed(player));
@@ -349,6 +502,18 @@ function awardEventPayout(
     const drop = ev.rewardRelics - direct;
     if (direct > 0) {
       addCargo(player.cargo, 'relics', direct);
+      emit({
+        kind: 'loot',
+        text: '',
+        suppressToast: true,
+        lootPopup: {
+          kind: 'resource',
+          resourceId: 'relics',
+          amount: direct,
+        },
+        worldX: player.x,
+        worldY: player.y,
+      });
     }
     if (drop > 0) {
       state.lootDrops.push({
@@ -361,7 +526,6 @@ function awardEventPayout(
         resource: { id: 'relics', amount: drop },
       });
     }
-    extraMsg += `, +${ev.rewardRelics} QRL`;
   }
 
   if (ev.rewardPartRarity) {
@@ -370,13 +534,25 @@ function awardEventPayout(
       rng,
       nextId('part'),
       tier,
-      ev.ring >= 3 ? 0.25 : 0.08,
+      ev.difficulty === 'high' ? 0.3 : 0.1,
       undefined,
       ev.rewardPartRarity,
     );
     if (getPlayerCargoUsed(player) < stats.cargoCapacity) {
       player.inventory.push(part);
-      extraMsg += `, +${part.name} (${RARITY_META[part.rarity].name})`;
+      emit({
+        kind: 'loot',
+        text: '',
+        suppressToast: true,
+        lootPopup: {
+          kind: 'part',
+          partName: part.name,
+          rarity: part.rarity,
+        },
+        sfx: 'loot',
+        worldX: player.x,
+        worldY: player.y,
+      });
     } else {
       state.lootDrops.push({
         id: nextId('loot'),
@@ -387,17 +563,8 @@ function awardEventPayout(
         ttl: 85,
         part,
       });
-      extraMsg += `, +${part.name} dropped`;
     }
   }
-
-  emit({
-    kind: 'event',
-    text: `${headlinePrefix} (+${ev.rewardCredits} CR${extraMsg})`,
-    sfx: 'victory',
-    worldX,
-    worldY,
-  });
 }
 
 function revealWorldEvent(
@@ -411,17 +578,19 @@ function revealWorldEvent(
 
   if (ev.kind === 'named_raider') {
     const tier = Math.max(1, Math.min(4, ev.ring));
-    const maxHp = 165 + tier * 110;
-    const maxShield = 36 + tier * 22;
+    const diffMult = ev.difficulty === 'high' ? 1.45 : ev.difficulty === 'medium' ? 1.15 : 0.85;
+    const maxHp = Math.round((150 + tier * 105) * diffMult);
+    const maxShield = Math.round((30 + tier * 20) * diffMult);
+    const isHeavy = ev.difficulty === 'high' || tier >= 4;
     const boss = createEnemyShip({
       id: nextId('enemy'),
       name: ev.raiderName ?? 'Wanted Raider',
       kind: 'bounty',
-      enemyClass: tier >= 4 ? 'dreadnought' : 'standard',
-      weaponArchetype: tier >= 3 ? 'missile' : 'rail',
-      aoeShieldRadius: tier >= 3 ? 95 : undefined,
-      aoeShieldDps: tier >= 3 ? 11 : undefined,
-      breakableParts: tier >= 4 ? createDreadnoughtBreakableParts() : undefined,
+      enemyClass: isHeavy ? 'dreadnought' : 'standard',
+      weaponArchetype: ev.difficulty === 'high' ? 'missile' : ev.difficulty === 'medium' ? 'rail' : 'pulse',
+      aoeShieldRadius: ev.difficulty === 'high' ? 105 : undefined,
+      aoeShieldDps: ev.difficulty === 'high' ? 12 + tier * 2 : undefined,
+      breakableParts: isHeavy ? createDreadnoughtBreakableParts() : undefined,
       faction: 'bandit',
       disposition: 'hostile',
       provoked: false,
@@ -430,24 +599,43 @@ function revealWorldEvent(
       angle: rng.range(0, Math.PI * 2),
       hp: maxHp,
       maxShield,
-      speed: 170 + tier * 12,
-      damage: 12 + tier * 4,
+      speed: 162 + tier * 12,
+      damage: Math.round((11 + tier * 4) * diffMult),
       range: 410,
-      fireRate: 1.75,
+      fireRate: ev.difficulty === 'high' ? 1.85 : 1.55,
       fireCooldown: 0.55,
       tier,
       homeX: ev.x,
       homeY: ev.y,
       eventId: ev.id,
-      stolenCargo: [
-        { id: 'alloys', quality: qualityForRing(tier), amount: rng.int(1, 3) },
-      ],
+      stolenCargo:
+        ev.difficulty === 'low'
+          ? []
+          : [{ id: 'alloys', quality: qualityForRing(tier), amount: rng.int(1, 2) }],
     });
     state.enemies.push(boss);
     ev.raiderShipId = boss.id;
+
+    // Spawn wingmen based on difficulty
+    const wingmanCount = ev.difficulty === 'high' ? 2 : ev.difficulty === 'medium' ? 1 : 0;
+    if (wingmanCount > 0) {
+      spawnEventAmbush(
+        state,
+        ev,
+        ev.x,
+        ev.y,
+        wingmanCount,
+        'Raider Escort',
+        rng,
+        nextId,
+        emit,
+      );
+    }
+
     emit({
       kind: 'alert',
-      text: `Signal identified: Wanted Raider ${boss.name} spotted!`,
+      text: '',
+      suppressToast: true,
       sfx: 'alert',
       worldX: ev.x,
       worldY: ev.y,
@@ -456,11 +644,13 @@ function revealWorldEvent(
   }
 
   if (ev.kind === 'debris_field') {
+    ev.salvageStarted = false;
     ev.salvageProgress = 0;
     ev.salvageDuration = ev.salvageDuration ?? 3.5;
     emit({
       kind: 'event',
-      text: `Signal identified: ${ev.title} — orbit inside the ring to salvage!`,
+      text: '',
+      suppressToast: true,
       sfx: 'probe',
       worldX: ev.x,
       worldY: ev.y,
@@ -483,7 +673,7 @@ function revealWorldEvent(
     x: ev.x,
     y: ev.y,
     angle: dest ? Math.atan2(dest.y - ev.y, dest.x - ev.x) : 0,
-    hp: 160 + tier * 55,
+    hp: 165 + tier * 55,
     maxShield: 55 + tier * 20,
     speed: 132,
     damage: 10,
@@ -507,11 +697,44 @@ function revealWorldEvent(
 
   emit({
     kind: 'event',
-    text: `Distress call: ${escortShip.name} needs escort to ${dest?.name ?? 'port'} — enter its ring & tap ESCORT.`,
+    text: '',
+    suppressToast: true,
     sfx: 'probe',
     worldX: ev.x,
     worldY: ev.y,
   });
+}
+
+export function startSalvageEvent(
+  state: GameState,
+  player: PlayerShip,
+  eventId: string,
+  emit: (ev: Omit<GameEvent, 'id' | 'time'>) => void,
+): boolean {
+  if (!player.alive) return false;
+  const ev = state.worldEvents.find(
+    (e) => e.id === eventId && e.kind === 'debris_field' && e.phase === 'active',
+  );
+  if (!ev) return false;
+
+  const dist = Math.hypot(player.x - ev.x, player.y - ev.y);
+  if (dist > DEBRIS_SALVAGE_RADIUS + 20) return false;
+
+  if (ev.salvageStarted) {
+    ev.salvageStarted = false;
+    return true;
+  }
+
+  ev.salvageStarted = true;
+  emit({
+    kind: 'event',
+    text: '',
+    suppressToast: true,
+    sfx: 'extract',
+    worldX: ev.x,
+    worldY: ev.y,
+  });
+  return true;
 }
 
 export function startEscortEvent(
@@ -547,7 +770,8 @@ export function startEscortEvent(
 
   emit({
     kind: 'event',
-    text: `Escort underway! Protect ${ship.name} to ${dest?.name ?? 'destination'}.`,
+    text: '',
+    suppressToast: true,
     sfx: 'probe',
     worldX: ship.x,
     worldY: ship.y,
@@ -567,6 +791,7 @@ function spawnEventAmbush(
   emit: (ev: Omit<GameEvent, 'id' | 'time'>) => void,
 ): void {
   const tier = Math.max(1, Math.min(4, ev.ring));
+  const diffScale = ev.difficulty === 'high' ? 1.3 : ev.difficulty === 'medium' ? 1.05 : 0.85;
   for (let i = 0; i < count; i++) {
     const a = rng.range(0, Math.PI * 2);
     const offset = rng.range(240, 340);
@@ -577,7 +802,7 @@ function spawnEventAmbush(
       name: label,
       kind: 'bandit',
       enemyClass: 'standard',
-      weaponArchetype: tier >= 3 && i === 0 ? 'missile' : 'pulse',
+      weaponArchetype: (tier >= 3 || ev.difficulty === 'high') && i === 0 ? 'missile' : 'pulse',
       faction: 'bandit',
       disposition: 'hostile',
       provoked: true,
@@ -585,11 +810,11 @@ function spawnEventAmbush(
       x: ex,
       y: ey,
       angle: a + Math.PI,
-      hp: 58 + tier * 30,
-      maxShield: 12 + tier * 8,
+      hp: Math.round((56 + tier * 32) * diffScale),
+      maxShield: Math.round((12 + tier * 9) * diffScale),
       speed: 158 + tier * 10,
-      damage: 7 + tier * 3,
-      range: 340,
+      damage: Math.round((7 + tier * 3) * diffScale),
+      range: 345,
       fireRate: 1.35,
       fireCooldown: 0.5,
       tier,
@@ -606,7 +831,8 @@ function spawnEventAmbush(
 
   emit({
     kind: 'alert',
-    text: `${label} ambush detected!`,
+    text: '',
+    suppressToast: true,
     sfx: 'alert',
     worldX: centerX,
     worldY: centerY,
@@ -626,28 +852,16 @@ export function onEventEnemyKilled(
 
   const player = getLocalPlayer(state);
 
-  // Named Raider defeated -> immediate payout!
   if (ev.kind === 'named_raider' && ev.raiderShipId === enemy.id) {
     ev.phase = 'completed';
     ev.tracked = false;
     if (player) {
       player.stats.bountiesClaimed += 1;
-      awardEventPayout(
-        state,
-        player,
-        ev,
-        enemy.x,
-        enemy.y,
-        rng,
-        nextId,
-        emit,
-        `★ ${enemy.name} defeated!`,
-      );
+      awardEventPayout(state, player, ev, enemy.x, enemy.y, rng, nextId, emit);
     }
     return;
   }
 
-  // Escort NPC destroyed -> escort failed
   if (ev.kind === 'escort_convoy' && ev.escortShipId === enemy.id) {
     ev.phase = 'failed';
     ev.tracked = false;
@@ -662,7 +876,8 @@ export function onEventEnemyKilled(
     });
     emit({
       kind: 'alert',
-      text: `Escort failed — ${enemy.name} was destroyed by raiders!`,
+      text: '',
+      suppressToast: true,
       sfx: 'explode',
       worldX: enemy.x,
       worldY: enemy.y,
@@ -680,7 +895,7 @@ export function getNearbyInteractableEvent(
     if (ev.kind === 'debris_field') {
       const dist = Math.hypot(player.x - ev.x, player.y - ev.y);
       if (dist <= DEBRIS_SALVAGE_RADIUS * 1.45 && (!best || dist < best.dist)) {
-        best = { event: ev, dist, inInteractRange: dist <= DEBRIS_SALVAGE_RADIUS + 10 };
+        best = { event: ev, dist, inInteractRange: dist <= DEBRIS_SALVAGE_RADIUS + 15 };
       }
     } else if (ev.kind === 'escort_convoy') {
       const ship = state.enemies.find((e) => e.id === ev.escortShipId && e.hp > 0);
@@ -720,7 +935,6 @@ export function tickWorldEvents(
         continue;
       }
 
-      // Check if any player came within sensor investigation range
       const arrived = players.some(
         (p) => Math.hypot(p.x - ev.x, p.y - ev.y) <= EVENT_INVESTIGATE_RADIUS,
       );
@@ -737,7 +951,6 @@ export function tickWorldEvents(
         ev.x = boss.x;
         ev.y = boss.y;
       } else {
-        // Boss was cleared (e.g. on player death cleanup) -> allow re-investigation or reset
         ev.phase = 'uninvestigated';
         ev.raiderShipId = undefined;
         ev.expiresIn = Math.max(ev.expiresIn, 180);
@@ -747,71 +960,42 @@ export function tickWorldEvents(
 
     if (ev.kind === 'debris_field') {
       const salvagingPlayer = players.find(
-        (p) => Math.hypot(p.x - ev.x, p.y - ev.y) <= DEBRIS_SALVAGE_RADIUS,
+        (p) => Math.hypot(p.x - ev.x, p.y - ev.y) <= DEBRIS_SALVAGE_RADIUS + 15,
       );
-      if (salvagingPlayer) {
-        const duration = Math.max(1.5, ev.salvageDuration ?? 3.5);
-        ev.salvageProgress = Math.min(1, (ev.salvageProgress ?? 0) + dt / duration);
+      if (!salvagingPlayer) {
+        ev.salvageStarted = false;
+        continue;
+      }
+      // Require explicit player decision to extract (start_salvage)
+      if (!ev.salvageStarted) {
+        continue;
+      }
 
-        // Optional Scavenger trap at 40% salvage in Rings 2+
-        if (ev.hasTrap && !ev.trapTriggered && ev.salvageProgress >= 0.4) {
-          ev.trapTriggered = true;
-          spawnEventAmbush(
-            state,
-            ev,
-            ev.x,
-            ev.y,
-            ev.ring >= 3 ? 2 : 1,
-            'Wreck Scavenger',
-            rng,
-            nextId,
-            emit,
-          );
-        }
+      const duration = Math.max(1.5, ev.salvageDuration ?? 3.5);
+      ev.salvageProgress = Math.min(1, (ev.salvageProgress ?? 0) + dt / duration);
 
-        if (ev.salvageProgress >= 1) {
-          ev.phase = 'completed';
-          ev.tracked = false;
+      // Scavenger trap at 40% salvage for medium/high difficulty fields
+      if (ev.hasTrap && !ev.trapTriggered && ev.salvageProgress >= 0.4) {
+        ev.trapTriggered = true;
+        const trapCount = ev.difficulty === 'high' ? 3 : ev.ring >= 3 ? 2 : 1;
+        spawnEventAmbush(
+          state,
+          ev,
+          ev.x,
+          ev.y,
+          trapCount,
+          'Wreck Scavenger',
+          rng,
+          nextId,
+          emit,
+        );
+      }
 
-          // Pop open salvage cache crates + instant credits/relics
-          const q = qualityForRing(ev.ring);
-          const alloyAmt = 2 + ev.ring;
-          const oreRes = rng.pick(RAW_RESOURCES);
-          const oreAmt = 2 + ev.ring;
-          const a1 = rng.range(0, Math.PI * 2);
-          state.lootDrops.push(
-            {
-              id: nextId('loot'),
-              x: ev.x + Math.cos(a1) * 18,
-              y: ev.y + Math.sin(a1) * 18,
-              vx: Math.cos(a1) * 45,
-              vy: Math.sin(a1) * 45,
-              ttl: 85,
-              resource: { id: 'alloys', quality: q, amount: alloyAmt },
-            },
-            {
-              id: nextId('loot'),
-              x: ev.x - Math.cos(a1) * 18,
-              y: ev.y - Math.sin(a1) * 18,
-              vx: -Math.cos(a1) * 42,
-              vy: -Math.sin(a1) * 42,
-              ttl: 85,
-              resource: { id: oreRes, quality: q, amount: oreAmt },
-            },
-          );
-
-          awardEventPayout(
-            state,
-            salvagingPlayer,
-            ev,
-            ev.x,
-            ev.y,
-            rng,
-            nextId,
-            emit,
-            `★ ${ev.title} salvaged!`,
-          );
-        }
+      if (ev.salvageProgress >= 1) {
+        ev.phase = 'completed';
+        ev.tracked = false;
+        ev.salvageStarted = false;
+        awardEventPayout(state, salvagingPlayer, ev, ev.x, ev.y, rng, nextId, emit);
       }
       continue;
     }
@@ -828,7 +1012,6 @@ export function tickWorldEvents(
       ev.y = ship.y;
 
       if (!ev.escortStarted) {
-        // Hold steady in space awaiting player to enter interaction circle & tap ESCORT
         ship.vx *= 0.85;
         ship.vy *= 0.85;
         ev.expiresIn -= dt * 0.5;
@@ -851,28 +1034,16 @@ export function tickWorldEvents(
       const dy = dest.y - ship.y;
       const distToDest = Math.hypot(dx, dy);
 
-      // Arrived safely!
       if (distToDest <= dest.orbitRadius + 55) {
         ev.phase = 'completed';
         ev.tracked = false;
         state.enemies = state.enemies.filter((e) => e.id !== ship.id);
         if (localPlayer) {
-          awardEventPayout(
-            state,
-            localPlayer,
-            ev,
-            dest.x,
-            dest.y,
-            rng,
-            nextId,
-            emit,
-            `★ ${ship.name} reached ${dest.name} safely!`,
-          );
+          awardEventPayout(state, localPlayer, ev, dest.x, dest.y, rng, nextId, emit);
         }
         continue;
       }
 
-      // Move convoy toward destination; slow down gently if player falls behind
       const nearestPlayerDist = players.reduce(
         (best, p) => Math.min(best, Math.hypot(p.x - ship.x, p.y - ship.y)),
         Infinity,
@@ -890,33 +1061,46 @@ export function tickWorldEvents(
       ev.x = ship.x;
       ev.y = ship.y;
 
-      // Spawn ambush waves along the transit route (35% and 70% progress)
       const startDist = Math.max(250, ev.escortStartDist ?? 900);
       const progress = Math.max(0, Math.min(1, 1 - distToDest / startDist));
       const waves = ev.escortWavesSpawned ?? 0;
-      const maxWaves = ev.ring >= 2 ? 2 : 1;
-      if (waves === 0 && progress >= 0.32) {
+      const maxWaves = ev.difficulty === 'high' ? 3 : ev.difficulty === 'medium' ? 2 : 1;
+
+      if (waves === 0 && progress >= 0.28) {
         ev.escortWavesSpawned = 1;
         spawnEventAmbush(
           state,
           ev,
           ship.x,
           ship.y,
-          ev.ring >= 3 ? 2 : 1,
+          ev.difficulty === 'high' ? 2 : 1,
           'Convoy Raider',
           rng,
           nextId,
           emit,
         );
-      } else if (maxWaves >= 2 && waves === 1 && progress >= 0.68) {
+      } else if (maxWaves >= 2 && waves === 1 && progress >= 0.58) {
         ev.escortWavesSpawned = 2;
         spawnEventAmbush(
           state,
           ev,
           ship.x,
           ship.y,
-          2,
+          ev.difficulty === 'high' ? 2 : 1,
           'Convoy Interceptor',
+          rng,
+          nextId,
+          emit,
+        );
+      } else if (maxWaves >= 3 && waves === 2 && progress >= 0.82) {
+        ev.escortWavesSpawned = 3;
+        spawnEventAmbush(
+          state,
+          ev,
+          ship.x,
+          ship.y,
+          2,
+          'Convoy Striker',
           rng,
           nextId,
           emit,
@@ -925,25 +1109,24 @@ export function tickWorldEvents(
     }
   }
 
-  // Prune finished events so state stays lean (keep no stale tombstones)
   if (state.worldEvents.length > 0) {
     state.worldEvents = state.worldEvents.filter(
       (e) => e.phase === 'uninvestigated' || e.phase === 'active',
     );
   }
 
-  // 2. Periodic new signal spawning (up to MAX_ACTIVE_WORLD_EVENTS live signals)
+  // 2. Reduced frequency periodic signal spawning (up to MAX_ACTIVE_WORLD_EVENTS = 2)
   const liveCount = state.worldEvents.length;
   if (liveCount < MAX_ACTIVE_WORLD_EVENTS) {
-    state.eventSpawnCooldown = (state.eventSpawnCooldown ?? 30) - dt;
+    state.eventSpawnCooldown = (state.eventSpawnCooldown ?? 90) - dt;
     if (state.eventSpawnCooldown <= 0) {
       const ev = createWorldEvent(state, rng, nextId);
       state.worldEvents.push(ev);
-      state.eventSpawnCooldown = rng.range(45, 70);
+      state.eventSpawnCooldown = rng.range(150, 220);
       emit({
         kind: 'event',
-        text: `New frontier signal detected in Ring ${ev.ring} — check edge tag or Star Map to investigate.`,
-        suppressToast: liveCount > 0,
+        text: '',
+        suppressToast: true,
         sfx: 'probe',
         worldX: ev.x,
         worldY: ev.y,

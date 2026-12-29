@@ -1,7 +1,6 @@
 import {
   RELAY_BUILD_COST,
   RELAY_WARP_FUEL_COST,
-  SCIENCE_BRANCH_SWITCH_BASE_COST,
   TECH_TREE,
 } from '../core/constants';
 import type {
@@ -28,16 +27,15 @@ export function getTechProgress(state: GameState, techId: string): number {
   return Math.max(0, Math.floor(state.techProgress?.[techId] ?? 0));
 }
 
-export function getScienceBranchSwitchCost(planet: Planet): number {
-  if (planet.scienceBranch === null) return 0;
-  return SCIENCE_BRANCH_SWITCH_BASE_COST + planet.ring * 50;
-}
-
 export function isTechResearchable(state: GameState, techId: string): boolean {
   const node = TECH_TREE.find((t) => t.id === techId);
   if (!node) return false;
   if (hasTech(state, techId)) return false;
   return node.requires.every((req) => hasTech(state, req));
+}
+
+export function getAvailableTechs(state: GameState): TechNodeDef[] {
+  return TECH_TREE.filter((node) => isTechResearchable(state, node.id));
 }
 
 export function getAvailableBranchTechs(
@@ -49,13 +47,29 @@ export function getAvailableBranchTechs(
   );
 }
 
+export function getActiveResearchPlanet(state: GameState): Planet | null {
+  if (state.activeResearchPlanetId) {
+    const assigned = state.planets.find(
+      (p) =>
+        p.id === state.activeResearchPlanetId &&
+        p.owner === 'player' &&
+        p.focus === 'science',
+    );
+    if (assigned) return assigned;
+  }
+  return (
+    state.planets.find((p) => p.owner === 'player' && p.focus === 'science') ?? null
+  );
+}
+
 function resizePlayerLoadouts(state: GameState): void {
   const weaponTarget = hasTech(state, 'ship_tri_guns')
     ? 3
     : hasTech(state, 'ship_twin_guns')
       ? 2
       : 1;
-  const hullExpanded = hasTech(state, 'ship_hull_frame') ? 2 : 1;
+  const storageTarget = hasTech(state, 'ship_storage_bay') ? 2 : 1;
+  const utilityTarget = hasTech(state, 'ship_utility_bay') ? 2 : 1;
 
   for (const p of Object.values(state.players)) {
     while (p.loadout.weapon.length < weaponTarget) {
@@ -64,10 +78,10 @@ function resizePlayerLoadouts(state: GameState): void {
     while (p.weaponCooldowns.length < weaponTarget) {
       p.weaponCooldowns.push(0);
     }
-    while (p.loadout.storage.length < hullExpanded) {
+    while (p.loadout.storage.length < storageTarget) {
       p.loadout.storage.push(null);
     }
-    while (p.loadout.utility.length < hullExpanded) {
+    while (p.loadout.utility.length < utilityTarget) {
       p.loadout.utility.push(null);
     }
   }
@@ -84,17 +98,16 @@ function completeTechUnlock(
   if (state.techProgress) {
     delete state.techProgress[node.id];
   }
-
-  for (const p of state.planets) {
-    if (p.scienceTargetTechId === node.id) {
-      p.scienceTargetTechId = null;
-    }
+  if (state.activeResearchTechId === node.id) {
+    state.activeResearchTechId = null;
+    state.activeResearchPlanetId = null;
   }
 
   if (
     node.id === 'ship_twin_guns' ||
     node.id === 'ship_tri_guns' ||
-    node.id === 'ship_hull_frame'
+    node.id === 'ship_storage_bay' ||
+    node.id === 'ship_utility_bay'
   ) {
     resizePlayerLoadouts(state);
   }
@@ -142,11 +155,12 @@ export function advanceScienceColonyResearch(
   emit: (ev: Omit<GameEvent, 'id' | 'time'>) => void,
 ): boolean {
   if (planet.owner !== 'player' || planet.focus !== 'science') return false;
-  if (!planet.scienceBranch || !planet.scienceTargetTechId) return false;
+  if (!state.activeResearchTechId) return false;
 
-  const node = TECH_TREE.find((t) => t.id === planet.scienceTargetTechId);
-  if (!node || node.branch !== planet.scienceBranch || hasTech(state, node.id)) {
-    planet.scienceTargetTechId = null;
+  const node = TECH_TREE.find((t) => t.id === state.activeResearchTechId);
+  if (!node || hasTech(state, node.id)) {
+    state.activeResearchTechId = null;
+    state.activeResearchPlanetId = null;
     return false;
   }
   if (!node.requires.every((req) => hasTech(state, req))) {
@@ -175,46 +189,10 @@ export function advanceScienceColonyResearch(
   return true;
 }
 
-export function setScienceBranch(
-  state: GameState,
-  player: PlayerShip,
-  planetId: string,
-  branch: TechBranch,
-  emit: (ev: Omit<GameEvent, 'id' | 'time'>) => void,
-): boolean {
-  const planet = state.planets.find((p) => p.id === planetId);
-  if (!planet || planet.owner !== 'player' || planet.focus !== 'science') {
-    return false;
-  }
-  if (planet.scienceBranch === branch) return true;
-
-  const switchCost = getScienceBranchSwitchCost(planet);
-  if (player.credits < switchCost) {
-    emit({
-      kind: 'alert',
-      text: `Need ${switchCost} CR to switch tree`,
-      worldX: planet.x,
-      worldY: planet.y,
-    });
-    return false;
-  }
-
-  if (switchCost > 0) {
-    player.credits -= switchCost;
-  }
-  planet.scienceBranch = branch;
-  planet.scienceTargetTechId = null;
-
-  emit({
-    kind: 'colony',
-    text: '',
-    sfx: 'trade',
-    worldX: planet.x,
-    worldY: planet.y,
-  });
-  return true;
-}
-
+/**
+ * Schedules a single global technology to research from a Science colony.
+ * Switching away from a different in-progress technology discards all Quantum Relics already applied to it.
+ */
 export function setScienceTarget(
   state: GameState,
   _player: PlayerShip,
@@ -226,19 +204,41 @@ export function setScienceTarget(
   if (!planet || planet.owner !== 'player' || planet.focus !== 'science') {
     return false;
   }
-  if (!planet.scienceBranch) return false;
+
+  const prevTechId = state.activeResearchTechId;
 
   if (techId === null) {
-    planet.scienceTargetTechId = null;
+    if (prevTechId && state.techProgress) {
+      delete state.techProgress[prevTechId];
+    }
+    state.activeResearchTechId = null;
+    state.activeResearchPlanetId = null;
+    return true;
+  }
+
+  if (techId === prevTechId) {
+    state.activeResearchPlanetId = planet.id;
     return true;
   }
 
   const node = TECH_TREE.find((t) => t.id === techId);
-  if (!node || node.branch !== planet.scienceBranch) return false;
-  if (!isTechResearchable(state, techId)) return false;
+  if (!node || !isTechResearchable(state, techId)) return false;
 
-  planet.scienceTargetTechId = techId;
-  advanceScienceColonyResearch(state, planet, emit);
+  // Switching research loses all Quantum Relics applied to the previous technology
+  if (prevTechId && state.techProgress) {
+    delete state.techProgress[prevTechId];
+  }
+
+  state.activeResearchTechId = techId;
+  state.activeResearchPlanetId = planet.id;
+
+  // Feed any stored vault relics from Science colonies immediately
+  for (const sci of state.planets) {
+    if (sci.owner === 'player' && sci.focus === 'science') {
+      advanceScienceColonyResearch(state, sci, emit);
+      if (!state.activeResearchTechId) break;
+    }
+  }
   return true;
 }
 
@@ -253,13 +253,13 @@ export function fundScienceResearch(
   if (!planet || planet.owner !== 'player' || planet.focus !== 'science') {
     return 0;
   }
-  if (!planet.scienceBranch || !planet.scienceTargetTechId) return 0;
+  if (!state.activeResearchTechId) return 0;
 
   const dist = Math.hypot(player.x - planet.x, player.y - planet.y);
   if (dist > planet.orbitRadius + 55) return 0;
 
-  const node = TECH_TREE.find((t) => t.id === planet.scienceTargetTechId);
-  if (!node || node.branch !== planet.scienceBranch || !isTechResearchable(state, node.id)) {
+  const node = TECH_TREE.find((t) => t.id === state.activeResearchTechId);
+  if (!node || !isTechResearchable(state, node.id)) {
     return 0;
   }
 
@@ -287,6 +287,9 @@ export function fundScienceResearch(
 
   const nextProgress = current + spend;
   state.techProgress[node.id] = nextProgress;
+  if (!state.activeResearchPlanetId) {
+    state.activeResearchPlanetId = planet.id;
+  }
 
   if (nextProgress >= node.costRelics) {
     completeTechUnlock(state, node, planet, emit);
@@ -294,6 +297,7 @@ export function fundScienceResearch(
     emit({
       kind: 'colony',
       text: '',
+      suppressToast: true,
       sfx: 'trade',
       worldX: planet.x,
       worldY: planet.y,

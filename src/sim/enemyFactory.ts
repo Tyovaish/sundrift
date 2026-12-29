@@ -26,6 +26,13 @@ export function qualityForRing(ring: number): ResourceQuality {
   return 'low';
 }
 
+export function tierDifficultyScale(tier: number): number {
+  if (tier <= 1) return 1.0;
+  if (tier === 2) return 1.08;
+  if (tier === 3) return 1.32;
+  return 1.65;
+}
+
 export function getEffectiveVisionRadius(
   enemy: EnemyShip,
   player: PlayerShip,
@@ -227,24 +234,25 @@ export function createScoutShip(
   y: number,
   dest?: { x: number; y: number },
 ): EnemyShip {
-  const hp = 36 + tier * 18;
+  const scale = tierDifficultyScale(tier);
+  const hp = Math.round((36 + tier * 18) * scale);
   return createEnemyShip({
     id: nextId('enemy'),
-    name: tier >= 3 ? 'Dusk Viper' : 'Dust Dart',
+    name: tier >= 4 ? 'Void Viper' : tier >= 3 ? 'Dusk Viper' : 'Dust Dart',
     kind: 'bandit',
     enemyClass: 'scout',
-    weaponArchetype: 'pulse',
+    weaponArchetype: tier >= 4 ? 'rail' : 'pulse',
     faction: 'bandit',
     disposition: 'hostile',
     x,
     y,
     angle: rng.range(0, Math.PI * 2),
     hp,
-    maxShield: tier >= 3 ? 14 + tier * 5 : 0,
-    speed: 205 + tier * 12,
-    damage: 5 + tier * 2,
-    range: 290,
-    fireRate: 1.65,
+    maxShield: tier >= 3 ? Math.round((16 + tier * 6) * scale) : 0,
+    speed: 205 + tier * 13,
+    damage: Math.round((5 + tier * 2.5) * scale),
+    range: tier >= 4 ? 340 : 295,
+    fireRate: Number((1.65 * (tier >= 3 ? 1.12 : 1)).toFixed(2)),
     tier,
     homeX: x,
     homeY: y,
@@ -274,6 +282,7 @@ export function createPackSquad(
 ): EnemyShip[] {
   const squadId = nextId('squad');
   const heading = Math.atan2(dest.y - centerY, dest.x - centerX);
+  const scale = tierDifficultyScale(tier);
   const ships: EnemyShip[] = [];
 
   for (let i = 0; i < count; i++) {
@@ -281,15 +290,23 @@ export function createPackSquad(
     const offsetDist = i === 0 ? 0 : 48 + Math.floor((i - 1) / 2) * 32;
     const x = Math.round(centerX + Math.cos(spreadAngle) * offsetDist);
     const y = Math.round(centerY + Math.sin(spreadAngle) * offsetDist);
-    const hp = 48 + tier * 24;
-    const usesMissile = i === 0 && tier >= 2;
+    const hp = Math.round((48 + tier * 24) * scale);
+    const usesMissile = (i === 0 && tier >= 2) || (i === 1 && tier >= 4);
+    const usesRail = !usesMissile && tier >= 4 && i === 2;
     ships.push(
       createEnemyShip({
         id: nextId('enemy'),
-        name: i === 0 ? 'Pack Alpha' : 'Pack Wingman',
+        name:
+          i === 0
+            ? tier >= 4
+              ? 'Apex Pack Alpha'
+              : 'Pack Alpha'
+            : tier >= 4
+              ? 'Apex Wingman'
+              : 'Pack Wingman',
         kind: 'bandit',
         enemyClass: 'pack',
-        weaponArchetype: usesMissile ? 'missile' : 'pulse',
+        weaponArchetype: usesMissile ? 'missile' : usesRail ? 'rail' : 'pulse',
         faction: 'bandit',
         disposition: 'hostile',
         squadId,
@@ -297,11 +314,11 @@ export function createPackSquad(
         y,
         angle: heading,
         hp,
-        maxShield: tier >= 2 ? 14 + tier * 5 : 0,
-        speed: 155 + tier * 10,
-        damage: usesMissile ? 10 + tier * 3 : 6 + tier * 2,
-        range: usesMissile ? 410 : 320,
-        fireRate: usesMissile ? 0.8 : 1.3,
+        maxShield: tier >= 2 ? Math.round((16 + tier * 6) * scale) : 0,
+        speed: 155 + tier * 11,
+        damage: Math.round((usesMissile ? 10 + tier * 3.2 : 6 + tier * 2.4) * scale),
+        range: usesMissile ? 425 : usesRail ? 400 : 325,
+        fireRate: usesMissile ? 0.85 : 1.35,
         tier,
         homeX: centerX,
         homeY: centerY,
@@ -332,8 +349,9 @@ export function createDreadnoughtShip(
   dest?: { x: number; y: number },
 ): EnemyShip {
   const clampedTier = Math.max(2, Math.min(4, tier));
-  const hp = 260 + clampedTier * 95;
-  const maxShield = 85 + clampedTier * 30;
+  const scale = tierDifficultyScale(clampedTier);
+  const hp = Math.round((260 + clampedTier * 95) * scale);
+  const maxShield = Math.round((85 + clampedTier * 30) * scale);
   return createEnemyShip({
     id: nextId('enemy'),
     name: clampedTier >= 4 ? 'Obsidian Behemoth' : 'Iron Dreadnought',
@@ -342,18 +360,18 @@ export function createDreadnoughtShip(
     weaponArchetype: 'missile',
     faction: 'bandit',
     disposition: 'hostile',
-    aoeShieldRadius: 120,
-    aoeShieldDps: 14 + clampedTier * 4,
+    aoeShieldRadius: clampedTier >= 4 ? 135 : 120,
+    aoeShieldDps: Math.round((14 + clampedTier * 4) * scale),
     breakableParts: createDreadnoughtBreakableParts(),
     x,
     y,
     angle: rng.range(0, Math.PI * 2),
     hp,
     maxShield,
-    speed: 92 + clampedTier * 6,
-    damage: 20 + clampedTier * 7,
-    range: 460,
-    fireRate: 0.95,
+    speed: 92 + clampedTier * 7,
+    damage: Math.round((20 + clampedTier * 7) * scale),
+    range: clampedTier >= 4 ? 490 : 460,
+    fireRate: clampedTier >= 4 ? 1.1 : 0.98,
     tier: clampedTier,
     homeX: x,
     homeY: y,
@@ -361,7 +379,7 @@ export function createDreadnoughtShip(
     destY: dest?.y,
     stolenCargo: [
       { id: 'alloys', quality: 'high', amount: rng.int(1, 2) },
-      { id: 'relics', amount: 1 },
+      { id: 'relics', amount: clampedTier >= 4 ? 2 : 1 },
     ],
   });
 }

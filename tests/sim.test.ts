@@ -10,6 +10,7 @@ import {
   cloneCargo,
   createPlayerFaction,
   emptyCargo,
+  getMaxSafeRing,
   getPlayerCargoUsed,
   getResourceCount,
 } from '../src/core/constants';
@@ -29,7 +30,6 @@ import {
 } from '../src/sim/colonies';
 import {
   canBuyResourceAtPlanet,
-  getHarvestConversionQuote,
   getResourcePrice,
   getStationCargoPreview,
   getStationMarketSignal,
@@ -38,12 +38,13 @@ import { createEnemyShip } from '../src/sim/enemyFactory';
 import { GameEngine } from '../src/sim/engine';
 import { createInitialGameState } from '../src/sim/galaxyGen';
 import {
+  compareParts,
   computeShipStats,
   generateShipPart,
   getCargoUsed,
   getPartSalvageYield,
 } from '../src/sim/lootGen';
-import { getScienceBranchSwitchCost, getTechProgress } from '../src/sim/techTree';
+import { getActiveResearchPlanet, getTechProgress } from '../src/sim/techTree';
 
 const V4_FOCUSES: ColonyFocus[] = [
   'harvesting',
@@ -81,7 +82,17 @@ describe('SUNDRIFT V4 Core Simulation', () => {
         expect(V4_FOCUSES).toContain(planet.focus);
         expect(['player', 'neutral', 'bandit']).toContain(planet.owner);
         expect(planet.deposits).toBeDefined();
-        expect(RAW_RESOURCES.some((r) => (planet.deposits[r]?.probability ?? 0) > 0)).toBe(true);
+        expect(RAW_RESOURCES.some((r) => (planet.deposits[r]?.ratePerSec ?? 0) > 0)).toBe(true);
+        for (const r of RAW_RESOURCES) {
+          const dep = planet.deposits[r];
+          if (dep) {
+            expect(dep.ratePerSec).toBeGreaterThan(0);
+            expect(dep.purityRating).toBeGreaterThanOrEqual(0.15);
+            expect(dep.purityRating).toBeLessThanOrEqual(0.9);
+            expect(['low', 'normal']).toContain(dep.baseQuality);
+            expect(dep.quality).toBe(dep.baseQuality);
+          }
+        }
         ringCounts.set(planet.ring, (ringCounts.get(planet.ring) ?? 0) + 1);
       }
       expect(ringCounts.get(1)).toBe(4);
@@ -125,6 +136,7 @@ describe('SUNDRIFT V4 Core Simulation', () => {
   describe('Expanding Fog of War', () => {
     it('adds fog reveal points and marks nearby planets as discovered when player moves into an unexplored region', () => {
       const state = createInitialGameState(makeTestFaction(), 202);
+      state.unlockedTechs.push('ring_2_drive', 'ring_3_drive', 'ring_4_drive');
       const engine = new GameEngine(state);
       const player = state.players[state.localPlayerId];
       state.enemies = [];
@@ -157,8 +169,8 @@ describe('SUNDRIFT V4 Core Simulation', () => {
     });
   });
 
-  describe('Paid Probes, Active-Harvest Bid Trading, Station Buy/Sell & Equipment-as-Cargo', () => {
-    it('charges probe cost and rejects probe launch when credits are insufficient', () => {
+  describe('Paid Probes, Station-Only Buy/Sell, Hull Repair Restriction & Equipment-as-Cargo', () => {
+    it('charges probe cost, suppresses top probe toasts, emits floating loot popups, and rejects launch when credits are insufficient', () => {
       const cost = getProbeCost();
       expect(cost).toBeGreaterThan(0);
 
@@ -168,7 +180,7 @@ describe('SUNDRIFT V4 Core Simulation', () => {
       const target = state.planets.find((p) => p.owner === 'neutral' && !p.probed)!;
 
       const startCredits = player.credits;
-      engine.dispatch({
+      const launchEvs = engine.dispatch({
         type: 'launch_probe',
         playerId: player.id,
         planetId: target.id,
@@ -176,6 +188,22 @@ describe('SUNDRIFT V4 Core Simulation', () => {
 
       expect(state.probes).toHaveLength(1);
       expect(player.credits).toBe(startCredits - cost);
+      expect(launchEvs.every((e) => !e.text || e.suppressToast)).toBe(true);
+
+      // Step until probe arrives -> suppresses top toast and emits floating lootPopup credits
+      const probePopups: Array<NonNullable<ReturnType<typeof engine.step>[number]['lootPopup']>> = [];
+      let sawUnsuppressedProbeToast = false;
+      for (let i = 0; i < 300; i++) {
+        const stepEvs = engine.step(0.05);
+        for (const ev of stepEvs) {
+          if (ev.lootPopup) probePopups.push(ev.lootPopup);
+          if (ev.text && !ev.suppressToast) sawUnsuppressedProbeToast = true;
+        }
+        if (state.probes.length === 0) break;
+      }
+      expect(target.probed).toBe(true);
+      expect(sawUnsuppressedProbeToast).toBe(false);
+      expect(probePopups.some((p) => p.kind === 'credits')).toBe(true);
 
       const nextTarget = state.planets.find(
         (p) => p.owner === 'neutral' && !p.probed && p.id !== target.id,
@@ -186,11 +214,11 @@ describe('SUNDRIFT V4 Core Simulation', () => {
         playerId: player.id,
         planetId: nextTarget.id,
       });
-      expect(state.probes).toHaveLength(1);
+      expect(state.probes).toHaveLength(0);
       expect(player.credits).toBe(cost - 1);
     });
 
-    it('restricts Harvesting trades to active-harvest yield bids (standard/overclocked), blocks alloy buying on Refining planets, and allows full Base + Alloy buy/sell & equipment selling at Trade Stations', () => {
+    it('blocks ALL resource buying and selling at colonies and allows full Base + Alloy buy/sell & equipment selling at Trade Stations', () => {
       const state = createInitialGameState(makeTestFaction(), 606);
       const engine = new GameEngine(state);
       const player = state.players[state.localPlayerId];
@@ -201,56 +229,41 @@ describe('SUNDRIFT V4 Core Simulation', () => {
       player.x = homeworld.x;
       player.y = homeworld.y;
       player.credits = 5000;
-      homeworld.deposits.silica = { probability: 0.45, purity: 'normal' };
-      homeworld.deposits.helium = { probability: 0.6, purity: 'high' };
+      homeworld.deposits.silica = {
+        ratePerSec: 0.35,
+        purityRating: 0.55,
+        baseQuality: 'normal',
+        quality: 'normal',
+      };
+      homeworld.deposits.helium = {
+        ratePerSec: 0.5,
+        purityRating: 0.8,
+        baseQuality: 'normal',
+        quality: 'normal',
+      };
       homeworld.harvestResources = ['silica'];
 
-      // Only actively harvested resource can be purchased via yield bid
-      expect(canBuyResourceAtPlanet(homeworld, 'silica', 'normal')).toBe(true);
-      expect(canBuyResourceAtPlanet(homeworld, 'helium', 'high')).toBe(false);
+      // Buying resources at ANY colony is completely removed (Trade Stations only!)
+      expect(canBuyResourceAtPlanet(homeworld, 'silica', 'normal')).toBe(false);
+      expect(canBuyResourceAtPlanet(homeworld, 'helium', 'normal')).toBe(false);
       expect(canBuyResourceAtPlanet(homeworld, 'alloys', 'low')).toBe(false);
       expect(canBuyResourceAtPlanet(homeworld, 'relics')).toBe(false);
 
-      // Standard vs Overclocked bid quotes (no guaranteed tier)
-      const stdQuote = getHarvestConversionQuote(state, homeworld, 'silica', 'standard', player);
-      const ovcQuote = getHarvestConversionQuote(state, homeworld, 'silica', 'overclocked', player);
-      expect(stdQuote).not.toBeNull();
-      expect(ovcQuote).not.toBeNull();
-      expect(ovcQuote.unitPrice).toBeGreaterThan(stdQuote.unitPrice);
-      expect(ovcQuote.successChance).toBeGreaterThan(stdQuote.successChance);
-      expect(ovcQuote.successChance).toBeLessThan(1.0);
-
-      // Attempting bid on non-harvested resource ('helium') is rejected
-      const creditsBeforeRejected = player.credits;
+      const creditsBeforeBlockedBuy = player.credits;
       engine.dispatch({
-        type: 'buy_harvest_conversion',
+        type: 'trade_resource',
         playerId: player.id,
-        planetId: homeworld.id,
-        resourceId: 'helium',
-        bidTier: 'standard',
-        amount: 3,
-      });
-      expect(player.credits).toBe(creditsBeforeRejected);
-      expect(getResourceCount(player.cargo, 'helium')).toBe(0);
-
-      // Executing multiple standard bids on active resource consumes credits and yields probabilistic outcomes
-      // Colony Lv 1 caps effective harvest quality at 'low' even on a 'normal' max-purity deposit
-      expect(stdQuote.purity).toBe('low');
-      expect(stdQuote.maxPurity).toBe('normal');
-      engine.dispatch({
-        type: 'buy_harvest_conversion',
-        playerId: player.id,
-        planetId: homeworld.id,
+        locationId: homeworld.id,
         resourceId: 'silica',
-        bidTier: 'standard',
-        amount: 12,
+        quality: 'normal',
+        amount: 3,
+        action: 'buy',
       });
-      expect(player.credits).toBe(creditsBeforeRejected - stdQuote.unitPrice * 12);
-      const yielded = getResourceCount(player.cargo, 'silica', 'low');
-      expect(yielded).toBeGreaterThan(0);
-      expect(yielded).toBeLessThan(12);
+      expect(player.credits).toBe(creditsBeforeBlockedBuy);
+      expect(getResourceCount(player.cargo, 'silica')).toBe(0);
 
       // Selling resources at a planet is REJECTED (only Trade Space Stations accept sales)
+      addCargo(player.cargo, 'silica', 4, 'low');
       const creditsBeforeBlockedSell = player.credits;
       engine.dispatch({
         type: 'trade_resource',
@@ -258,10 +271,10 @@ describe('SUNDRIFT V4 Core Simulation', () => {
         locationId: homeworld.id,
         resourceId: 'silica',
         quality: 'low',
-        amount: yielded,
+        amount: 4,
         action: 'sell',
       });
-      expect(getResourceCount(player.cargo, 'silica', 'low')).toBe(yielded);
+      expect(getResourceCount(player.cargo, 'silica', 'low')).toBe(4);
       expect(player.credits).toBe(creditsBeforeBlockedSell);
 
       // Refining planets CANNOT sell Alloys for credits (alloys only buyable at Trade Stations)
@@ -451,64 +464,57 @@ describe('SUNDRIFT V4 Core Simulation', () => {
       expect(player.sellingStationId).toBeNull();
     });
 
-    it('blocks buying ore on neutral worlds and unselected Harvesting colonies until a harvest ore is chosen', () => {
+    it('restricts Hull Repair strictly to Trade Stations and player Manufacturing colonies', () => {
       const state = createInitialGameState(makeTestFaction(), 609);
       const engine = new GameEngine(state);
       const player = state.players[state.localPlayerId];
+      const homeworld = state.planets[0];
+      const station = state.stations[0];
       const neutral = state.planets.find((p) => p.owner === 'neutral')!;
-      neutral.probed = true;
-      neutral.discovered = true;
-      neutral.deposits.silica = { probability: 0.7, purity: 'normal' };
 
+      player.credits = 2000;
+      player.hp = 40;
+
+      // Harvesting colony -> repair_ship REJECTED
+      homeworld.focus = 'harvesting';
+      player.x = homeworld.x;
+      player.y = homeworld.y;
+      engine.dispatch({ type: 'repair_ship', playerId: player.id, locationId: homeworld.id });
+      expect(player.hp).toBe(40);
+
+      // Refining colony -> repair_ship REJECTED
+      homeworld.focus = 'refining';
+      engine.dispatch({ type: 'repair_ship', playerId: player.id, locationId: homeworld.id });
+      expect(player.hp).toBe(40);
+
+      // Science colony -> repair_ship REJECTED
+      homeworld.focus = 'science';
+      engine.dispatch({ type: 'repair_ship', playerId: player.id, locationId: homeworld.id });
+      expect(player.hp).toBe(40);
+
+      // Neutral world -> repair_ship REJECTED
       player.x = neutral.x;
       player.y = neutral.y;
-      player.credits = 2000;
-      addCargo(player.cargo, 'alloys', 10, 'normal');
+      engine.dispatch({ type: 'repair_ship', playerId: player.id, locationId: neutral.id });
+      expect(player.hp).toBe(40);
 
-      // Neutral world blocks ore purchases
-      expect(canBuyResourceAtPlanet(neutral, 'silica', 'normal')).toBe(false);
-      const creditsBeforeNeutral = player.credits;
-      engine.dispatch({
-        type: 'buy_harvest_conversion',
-        playerId: player.id,
-        planetId: neutral.id,
-        resourceId: 'silica',
-        bidTier: 'standard',
-        amount: 3,
-      });
-      expect(player.credits).toBe(creditsBeforeNeutral);
+      // Player Manufacturing colony -> repair_ship SUCCEEDS
+      homeworld.focus = 'manufacturing';
+      player.x = homeworld.x;
+      player.y = homeworld.y;
+      const crBeforeMfgRepair = player.credits;
+      engine.dispatch({ type: 'repair_ship', playerId: player.id, locationId: homeworld.id });
+      expect(player.hp).toBeGreaterThan(40);
+      expect(player.credits).toBeLessThan(crBeforeMfgRepair);
 
-      // Newly colonized Harvesting colony starts with harvestResources = [] and still blocks buying ore
-      engine.dispatch({
-        type: 'colonize_planet',
-        playerId: player.id,
-        planetId: neutral.id,
-        focus: 'harvesting',
-      });
-      expect(neutral.owner).toBe('player');
-      expect(neutral.harvestResources).toEqual([]);
-      expect(canBuyResourceAtPlanet(neutral, 'silica', 'normal')).toBe(false);
-
-      const creditsBeforeUnselected = player.credits;
-      engine.dispatch({
-        type: 'buy_harvest_conversion',
-        playerId: player.id,
-        planetId: neutral.id,
-        resourceId: 'silica',
-        bidTier: 'standard',
-        amount: 3,
-      });
-      expect(player.credits).toBe(creditsBeforeUnselected);
-
-      // Selecting silica unlocks ore purchasing
-      engine.dispatch({
-        type: 'toggle_harvest_resource',
-        playerId: player.id,
-        planetId: neutral.id,
-        resourceId: 'silica',
-      });
-      expect(neutral.harvestResources).toEqual(['silica']);
-      expect(canBuyResourceAtPlanet(neutral, 'silica', 'normal')).toBe(true);
+      // Trade Station -> repair_ship SUCCEEDS
+      player.hp = 50;
+      player.x = station.x;
+      player.y = station.y;
+      const crBeforeStRepair = player.credits;
+      engine.dispatch({ type: 'repair_ship', playerId: player.id, locationId: station.id });
+      expect(player.hp).toBeGreaterThan(50);
+      expect(player.credits).toBeLessThan(crBeforeStRepair);
     });
   });
 
@@ -621,9 +627,24 @@ describe('SUNDRIFT V4 Core Simulation', () => {
       const homeworld = state.planets[0];
       homeworld.focus = 'harvesting';
       homeworld.harvestResources = ['silica'];
-      homeworld.deposits.silica = { probability: 1, purity: 'normal' };
-      homeworld.deposits.helium = { probability: 1, purity: 'high' };
-      homeworld.deposits.aether = { probability: 1, purity: 'low' };
+      homeworld.deposits.silica = {
+        ratePerSec: 0.5,
+        purityRating: 0.5,
+        baseQuality: 'normal',
+        quality: 'normal',
+      };
+      homeworld.deposits.helium = {
+        ratePerSec: 0.5,
+        purityRating: 1.0,
+        baseQuality: 'normal',
+        quality: 'normal',
+      };
+      homeworld.deposits.aether = {
+        ratePerSec: 0.5,
+        purityRating: 0.0,
+        baseQuality: 'low',
+        quality: 'low',
+      };
 
       // Zero continuous credit upkeep: even with 0 CR over 60+ seconds, colony stays owned
       player.credits = 0;
@@ -638,8 +659,8 @@ describe('SUNDRIFT V4 Core Simulation', () => {
       const capLv1 = getColonyStorageCap(state, homeworld);
       expect(capLv1).toBe(COLONY_STORAGE_CAP[1]);
       homeworld.stockpile = emptyCargo();
+      homeworld.harvestAccumulators = {};
       addCargo(homeworld.stockpile, 'silica', capLv1 - 1, 'normal');
-      homeworld.productionTimer = 3.9;
       for (let i = 0; i < 60; i++) engine.step(0.05);
       expect(getCargoUsed(homeworld.stockpile)).toBe(capLv1);
 
@@ -652,6 +673,10 @@ describe('SUNDRIFT V4 Core Simulation', () => {
       expect(homeworld.colonyTier).toBe(2);
       expect(getMaxHarvestSlots(homeworld)).toBe(1);
       expect(getColonyStorageCap(state, homeworld)).toBe(COLONY_STORAGE_CAP[2]);
+      // helium has purityRating 1.0 so it upgrades normal -> high on upgrade!
+      expect(homeworld.deposits.helium.quality).toBe('high');
+      // aether has purityRating 0.0 so it stays low
+      expect(homeworld.deposits.aether.quality).toBe('low');
 
       engine.dispatch({ type: 'upgrade_colony', playerId: player.id, planetId: homeworld.id });
       expect(homeworld.colonyTier).toBe(3);
@@ -675,10 +700,10 @@ describe('SUNDRIFT V4 Core Simulation', () => {
       });
       expect(homeworld.harvestResources).toEqual(['helium', 'aether']);
 
-      // Both active resources produce independently at their designated purities
+      // Both active resources produce deterministically once accumulators hit whole numbers
       homeworld.stockpile = emptyCargo();
-      homeworld.productionTimer = 3.9;
-      for (let i = 0; i < 40; i++) engine.step(0.05);
+      homeworld.harvestAccumulators = {};
+      for (let i = 0; i < 60; i++) engine.step(0.05);
       expect(getResourceCount(homeworld.stockpile, 'helium', 'high')).toBeGreaterThan(0);
       expect(getResourceCount(homeworld.stockpile, 'aether', 'low')).toBeGreaterThan(0);
 
@@ -709,8 +734,8 @@ describe('SUNDRIFT V4 Core Simulation', () => {
     });
   });
 
-  describe('Refining Strict Multi-Resource Alloys, 0-CR Quality Upgrades & Slot-Specific Manufacturing Crates', () => {
-    it('requires quality base ores (no free fallback), supports mixed-resource synergy bonus, caps output quality by level, and upgrades resource quality for 0 CR', () => {
+  describe('Refining Strict Multi-Resource Alloys & Slot-Specific Manufacturing Crates', () => {
+    it('requires quality base ores (no free fallback), supports mixed-resource synergy bonus, and caps output alloy quality by level', () => {
       const state = createInitialGameState(makeTestFaction(), 654);
       const engine = new GameEngine(state);
       const player = state.players[state.localPlayerId];
@@ -747,56 +772,18 @@ describe('SUNDRIFT V4 Core Simulation', () => {
       expect(getResourceCount(colony.stockpile, 'alloys', 'normal')).toBe(1);
       expect(getResourceCount(colony.stockpile, 'alloys', 'high')).toBe(0);
 
-      // Resource-only Quality Upgrade (0 CR): Low -> Normal at Lv 2 (2 Low -> 1 Normal), Normal -> High blocked at Lv 2
-      colony.stockpile = emptyCargo();
-      addCargo(colony.stockpile, 'silica', 4, 'low');
-      addCargo(colony.stockpile, 'silica', 4, 'normal');
-      const creditsBeforeUpgrade = player.credits;
-
-      engine.dispatch({
-        type: 'upgrade_resource_quality',
-        playerId: player.id,
-        planetId: colony.id,
-        resourceId: 'silica',
-        fromQuality: 'low',
-        batches: 2,
-      });
-      expect(player.credits).toBe(creditsBeforeUpgrade); // 0 CR!
-      expect(getResourceCount(colony.stockpile, 'silica', 'low')).toBe(0);
-      expect(getResourceCount(colony.stockpile, 'silica', 'normal')).toBe(6);
-
-      // Normal -> High blocked at Lv 2
-      engine.dispatch({
-        type: 'upgrade_resource_quality',
-        playerId: player.id,
-        planetId: colony.id,
-        resourceId: 'silica',
-        fromQuality: 'normal',
-        batches: 1,
-      });
-      expect(getResourceCount(colony.stockpile, 'silica', 'high')).toBe(0);
-
-      // Upgrade to Lv 3 -> Normal -> High succeeds for 0 CR and High Alloy refining succeeds
+      // Lv 3 Refining with mixed High base ores -> produces High Alloys + synergy
       colony.colonyTier = 3;
       expect(getRefiningMaxQuality(colony)).toBe('high');
-      engine.dispatch({
-        type: 'upgrade_resource_quality',
-        playerId: player.id,
-        planetId: colony.id,
-        resourceId: 'silica',
-        fromQuality: 'normal',
-        batches: 2,
-      });
-      expect(player.credits).toBe(creditsBeforeUpgrade); // 0 CR!
-      expect(getResourceCount(colony.stockpile, 'silica', 'high')).toBe(2);
-
+      colony.stockpile = emptyCargo();
+      addCargo(colony.stockpile, 'silica', 2, 'high');
       addCargo(colony.stockpile, 'helium', 2, 'high');
       colony.productionTimer = 4.95;
       engine.step(0.1);
       expect(getResourceCount(colony.stockpile, 'alloys', 'high')).toBeGreaterThanOrEqual(2);
     });
 
-    it('gates Manufacturing loot crate quality by colony level, crafts all 5 slot-specific crate types, and allows higher-quality materials for lower crates', () => {
+    it('gates Manufacturing loot crate quality by colony level, restricts Quantum Relics strictly to High crates, and crafts all 5 slot-specific crate types', () => {
       const state = createInitialGameState(makeTestFaction(), 655);
       const engine = new GameEngine(state);
       const player = state.players[state.localPlayerId];
@@ -812,6 +799,22 @@ describe('SUNDRIFT V4 Core Simulation', () => {
 
       // Lv 1 caps crate quality to 'low'
       expect(getManufacturingMaxQuality(mfg)).toBe('low');
+
+      // Quantum Relics CANNOT be used on Low or Normal crates (relics stay untouched even if requested)
+      addCargo(mfg.stockpile, 'relics', 5);
+      addCargo(mfg.stockpile, 'aether', 4, 'low');
+      addCargo(mfg.stockpile, 'alloys', 4, 'low');
+      engine.dispatch({
+        type: 'craft_equipment_box',
+        playerId: player.id,
+        planetId: mfg.id,
+        slot: 'weapon',
+        quality: 'low',
+        useQuantumRelic: true,
+      });
+      expect(mfg.stockpile.relics).toBe(5);
+      expect(player.inventory[player.inventory.length - 1].rarity).not.toBe('relic');
+      mfg.stockpile = emptyCargo();
 
       // Deposit ONLY High-quality Aether & High-quality Alloys -> MUST satisfy a Low-grade Blaster Crate (higher quality -> lower crate)
       addCargo(player.cargo, 'aether', 4, 'high');
@@ -1079,14 +1082,12 @@ describe('SUNDRIFT V4 Core Simulation', () => {
       expect(events.some((e) => e.kind === 'alert')).toBe(true);
     });
 
-    it('expands weapon slots to 2 and increases maxEnergy when unlocking ship_twin_guns via a Science colony using Quantum Relics', () => {
+    it('expands weapon slots via ship_twin_guns, increases maxEnergy via energy_core_1, tracks global active research planet, and compares parts cleanly', () => {
       const state = createInitialGameState(makeTestFaction('anvil', 'Iron Guild'), 808);
       const engine = new GameEngine(state);
       const player = state.players[state.localPlayerId];
       const sci = state.planets[0];
       sci.focus = 'science';
-      sci.scienceBranch = null;
-      sci.scienceTargetTechId = null;
       sci.stockpile = emptyCargo();
       player.x = sci.x;
       player.y = sci.y;
@@ -1095,37 +1096,18 @@ describe('SUNDRIFT V4 Core Simulation', () => {
       const statsBefore = computeShipStats(player, state.unlockedTechs);
       expect(statsBefore.weaponSlots).toBe(1);
 
-      // First branch pick is free
-      expect(getScienceBranchSwitchCost(sci)).toBe(0);
-      engine.dispatch({
-        type: 'set_science_branch',
-        playerId: player.id,
-        planetId: sci.id,
-        branch: 'colony',
-      });
-      expect(sci.scienceBranch).toBe('colony');
-      expect(player.credits).toBe(1000);
-
-      // Switching branch to 'ship' costs credits
-      const switchCost = getScienceBranchSwitchCost(sci);
-      expect(switchCost).toBeGreaterThan(0);
-      engine.dispatch({
-        type: 'set_science_branch',
-        playerId: player.id,
-        planetId: sci.id,
-        branch: 'ship',
-      });
-      expect(sci.scienceBranch).toBe('ship');
-      expect(player.credits).toBe(1000 - switchCost);
-
-      // Select ship_twin_guns (costRelics = 2), deposit 1 QRL -> auto-feeds progress to 1/2
+      // Select ship_twin_guns (in ship_slots section), deposit 1 QRL -> auto-feeds progress to 1/2
       engine.dispatch({
         type: 'set_science_target',
         playerId: player.id,
         planetId: sci.id,
         techId: 'ship_twin_guns',
       });
-      addCargo(player.cargo, 'relics', 2);
+      expect(state.activeResearchTechId).toBe('ship_twin_guns');
+      expect(state.activeResearchPlanetId).toBe(sci.id);
+      expect(getActiveResearchPlanet(state)?.id).toBe(sci.id);
+
+      addCargo(player.cargo, 'relics', 5);
       engine.dispatch({
         type: 'deposit_colony_cargo',
         playerId: player.id,
@@ -1144,12 +1126,79 @@ describe('SUNDRIFT V4 Core Simulation', () => {
       });
 
       expect(state.unlockedTechs).toContain('ship_twin_guns');
-      expect(player.cargo.relics).toBe(0);
-      expect(sci.scienceTargetTechId).toBeNull();
+      expect(state.activeResearchTechId).toBeNull();
       expect(player.loadout.weapon).toHaveLength(2);
-      const statsAfterUnlock = computeShipStats(player, state.unlockedTechs);
-      expect(statsAfterUnlock.weaponSlots).toBe(2);
-      expect(statsAfterUnlock.maxEnergy).toBe(statsBefore.maxEnergy + 4);
+      const statsAfterSlots = computeShipStats(player, state.unlockedTechs);
+      expect(statsAfterSlots.weaponSlots).toBe(2);
+
+      // Unlock energy_core_1 (in ship_energy section) -> increases maxEnergy by +5
+      engine.dispatch({
+        type: 'set_science_target',
+        playerId: player.id,
+        planetId: sci.id,
+        techId: 'energy_core_1',
+      });
+      engine.dispatch({
+        type: 'fund_science_research',
+        playerId: player.id,
+        planetId: sci.id,
+      });
+      expect(state.unlockedTechs).toContain('energy_core_1');
+      const statsAfterEnergy = computeShipStats(player, state.unlockedTechs);
+      expect(statsAfterEnergy.maxEnergy).toBe(statsBefore.maxEnergy + 5);
+
+      // Verify compareParts identifies better vs lower weapons and emits stat deltas
+      const starterWpn = player.loadout.weapon[0]!;
+      const strongerWpn: ShipPart = {
+        ...starterWpn,
+        id: 'stronger_wpn',
+        name: 'Solar Lance Mk.3',
+        rarity: 'rare',
+        tier: 3,
+        stats: { ...starterWpn.stats, damage: (starterWpn.stats.damage ?? 15) + 30 },
+      };
+      const cmpBetter = compareParts(strongerWpn, starterWpn);
+      expect(cmpBetter.verdict).toBe('better');
+      expect(cmpBetter.scoreDiff).toBeGreaterThan(0);
+      expect(cmpBetter.deltas.some((d) => d.label === 'DMG' && d.isBetter)).toBe(true);
+
+      const cmpLower = compareParts(starterWpn, strongerWpn);
+      expect(cmpLower.verdict).toBe('lower');
+    });
+
+    it('continuously damages shield then hull in unshielded outer rings until the ring drive tech is unlocked', () => {
+      const state = createInitialGameState(makeTestFaction('sunburst', 'Solaris'), 809);
+      const engine = new GameEngine(state);
+      const player = state.players[state.localPlayerId];
+      state.enemies = [];
+      state.mines = [];
+
+      expect(getMaxSafeRing(state.unlockedTechs)).toBe(1);
+
+      // Move player into Ring 2 without ring_2_drive
+      player.x = state.worldRadius * 0.38;
+      player.y = 0;
+      const stats = computeShipStats(player, state.unlockedTechs);
+      player.shield = stats.maxShield;
+      player.hp = stats.maxHp;
+
+      // Step 1 second -> shield takes hazard damage first while hull stays intact
+      for (let i = 0; i < 20; i++) engine.step(0.05);
+      expect(player.shield).toBeLessThan(stats.maxShield);
+      expect(player.hp).toBe(stats.maxHp);
+
+      // Drain shield completely -> hull now takes continuous hazard damage
+      player.shield = 0;
+      const hpBefore = player.hp;
+      for (let i = 0; i < 20; i++) engine.step(0.05);
+      expect(player.hp).toBeLessThan(hpBefore);
+
+      // Unlock ring_2_drive -> Ring 2 is now safe (zero hazard damage, shield recharges)
+      state.unlockedTechs.push('ring_2_drive');
+      expect(getMaxSafeRing(state.unlockedTechs)).toBe(2);
+      const hpSafe = player.hp;
+      for (let i = 0; i < 20; i++) engine.step(0.05);
+      expect(player.hp).toBeGreaterThanOrEqual(hpSafe);
     });
   });
 
@@ -1529,11 +1578,12 @@ describe('SUNDRIFT V4 Core Simulation', () => {
       );
       const player = state.players[state.localPlayerId];
 
-      // 1. Palette distinctness
+      // 1. Palette distinctness (including dusk-lavender Manufacturing to distinguish from red raiders)
       expect(RESOURCES.aether.color).toBe('#b88cd8');
       expect(COLONY_FOCUSES.harvesting.color).not.toBe(COLONY_FOCUSES.refining.color);
       expect(COLONY_FOCUSES.harvesting.color).toBe('#7ea88e');
       expect(COLONY_FOCUSES.refining.color).toBe('#e8a863');
+      expect(COLONY_FOCUSES.manufacturing.color).toBe('#b88cd8');
 
       // 2. Station market signals: spread is always exploit-free (stationSellsPrice > stationBuysPrice)
       //    and across stations+resources we get genuine high and low signals.
@@ -1552,23 +1602,28 @@ describe('SUNDRIFT V4 Core Simulation', () => {
       expect(sellSignals.has('high')).toBe(true);
       expect(sellSignals.has('low')).toBe(true);
 
-      // 3. Colony production summary reflects active resource + colony-level-capped quality for each focus
+      // 3. Colony production summary reflects active resource rate/sec + deposit quality
       const colony = state.planets[0];
       colony.focus = 'harvesting';
       colony.colonyTier = 1;
-      colony.deposits.aether = { probability: 0.72, purity: 'high' };
+      colony.deposits.aether = {
+        ratePerSec: 0.45,
+        purityRating: 0.72,
+        baseQuality: 'low',
+        quality: 'low',
+      };
       colony.harvestResources = ['aether'];
       const harvestLv1 = getColonyProductionSummary(state, colony);
       expect(harvestLv1.active).toBe(true);
       expect(harvestLv1.items).toHaveLength(1);
       expect(harvestLv1.items[0].resourceId).toBe('aether');
       expect(harvestLv1.items[0].quality).toBe('low');
-      expect(harvestLv1.items[0].detail).toContain('Max HIGH');
+      expect(harvestLv1.items[0].detail).toContain('/s');
 
-      colony.colonyTier = 2;
+      colony.deposits.aether.quality = 'normal';
       expect(getColonyProductionSummary(state, colony).items[0].quality).toBe('normal');
 
-      colony.colonyTier = 3;
+      colony.deposits.aether.quality = 'high';
       expect(getColonyProductionSummary(state, colony).items[0].quality).toBe('high');
 
       colony.focus = 'refining';
@@ -1628,8 +1683,8 @@ describe('SUNDRIFT V4 Core Simulation', () => {
 
       // Science colony: empty needs 2 Ore & 1 Alloy
       colony.focus = 'science';
-      colony.scienceBranch = null;
-      colony.scienceTargetTechId = null;
+      state.activeResearchTechId = null;
+      state.activeResearchPlanetId = null;
       colony.stockpile = emptyCargo();
       expect(getColonyOrbitNeedsStatus(state, colony)).toEqual({
         label: 'Needs 2 Ore & 1 Alloy',
@@ -1653,20 +1708,15 @@ describe('SUNDRIFT V4 Core Simulation', () => {
         isMissingInput: true,
       });
 
-      // Science colony with Ore + Alloy prompts tree/research selection, then active Synth %
+      // Science colony with Ore + Alloy prompts Select Research when no global tech is active, then active Synth %
       addCargo(colony.stockpile, 'silica', 1, 'low');
-      expect(getColonyOrbitNeedsStatus(state, colony)).toEqual({
-        label: 'Pick Research Tree',
-        isMissingInput: true,
-      });
-
-      colony.scienceBranch = 'colony';
       expect(getColonyOrbitNeedsStatus(state, colony)).toEqual({
         label: 'Select Research',
         isMissingInput: true,
       });
 
-      colony.scienceTargetTechId = 'col_drills';
+      state.activeResearchTechId = 'col_drills';
+      state.activeResearchPlanetId = colony.id;
       const activeSci = getColonyOrbitNeedsStatus(state, colony);
       expect(activeSci?.isMissingInput).toBe(false);
       expect(activeSci?.label).toMatch(/^Synth \d+%$/);

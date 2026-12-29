@@ -44,8 +44,10 @@ export interface CargoEntry {
 }
 
 export interface ResourceDeposit {
-  probability: number; // 0.25..0.95 chance to generate per harvest tick
-  purity: ResourceQuality;
+  ratePerSec: number; // base resources/sec; emits 1 unit once accumulator reaches a whole number
+  purityRating: number; // 0.15..0.90 chance to upgrade quality on each colony upgrade
+  baseQuality: 'low' | 'normal'; // initial Lv 1 harvest quality
+  quality: ResourceQuality; // current harvest quality (max 'high')
 }
 
 export type ColonyFocus = 'harvesting' | 'refining' | 'science' | 'manufacturing';
@@ -186,8 +188,7 @@ export interface Planet {
   owner: OwnerFactionId;
   focus: ColonyFocus;
   harvestResources: RawResourceId[];
-  scienceBranch: TechBranch | null;
-  scienceTargetTechId: string | null;
+  harvestAccumulators: Partial<Record<RawResourceId, number>>;
   colonyTier: number; // 1..3
   defenseLevel: number; // 0..4 per-planet defense investment (Lv 3-4 spawn defense ships)
   defenseHp: number;
@@ -375,10 +376,13 @@ export type WorldEventKind = 'named_raider' | 'debris_field' | 'escort_convoy';
 
 export type WorldEventPhase = 'uninvestigated' | 'active' | 'completed' | 'failed';
 
+export type EventDifficulty = 'low' | 'medium' | 'high';
+
 export interface WorldEvent {
   id: string;
   kind: WorldEventKind;
   phase: WorldEventPhase;
+  difficulty: EventDifficulty;
   ring: number; // 1..4
   x: number;
   y: number;
@@ -392,6 +396,7 @@ export interface WorldEvent {
   raiderShipId?: string;
 
   // Debris Salvage Field fields
+  salvageStarted?: boolean;
   salvageProgress?: number; // 0..1
   salvageDuration?: number; // seconds (default 3.5)
   hasTrap?: boolean;
@@ -403,15 +408,21 @@ export interface WorldEvent {
   destLocationId?: string;
   escortStarted?: boolean;
   escortStartDist?: number;
-  escortWavesSpawned?: number; // 0..2
+  escortWavesSpawned?: number; // 0..3
 
   // Instant payout preview / scaling
   rewardCredits: number;
   rewardRelics: number;
   rewardPartRarity?: Rarity;
+  rewardResources?: Array<{ id: ResourceId; quality?: ResourceQuality; amount: number }>;
 }
 
-export type TechBranch = 'colony' | 'ship' | 'relay';
+export type TechBranch =
+  | 'ring_nav'
+  | 'ship_energy'
+  | 'ship_slots'
+  | 'colony'
+  | 'relay';
 
 export interface TechNodeDef {
   id: string;
@@ -491,6 +502,8 @@ export interface GameState {
   eventSpawnCooldown: number;
   unlockedTechs: string[];
   techProgress: Record<string, number>;
+  activeResearchTechId: string | null;
+  activeResearchPlanetId: string | null;
   fogRevealPoints: DiscoveryPulse[];
   victoryAchieved: boolean;
   victoryDismissed: boolean;
@@ -498,8 +511,6 @@ export interface GameState {
   raidCooldown: number;
   patrolSpawnCooldown: number;
 }
-
-export type HarvestBidTier = 'standard' | 'overclocked';
 
 export type GameCommand =
   | { type: 'set_input'; playerId: PlayerId; input: ShipInputState }
@@ -537,22 +548,6 @@ export type GameCommand =
       useQuantumRelic: boolean;
     }
   | {
-      type: 'upgrade_resource_quality';
-      playerId: PlayerId;
-      planetId: string;
-      resourceId: RatedResourceId;
-      fromQuality: 'low' | 'normal';
-      batches?: number;
-    }
-  | {
-      type: 'buy_harvest_conversion';
-      playerId: PlayerId;
-      planetId: string;
-      resourceId: RawResourceId;
-      bidTier: HarvestBidTier;
-      amount: number;
-    }
-  | {
       type: 'trade_resource';
       playerId: PlayerId;
       locationId: string;
@@ -578,13 +573,13 @@ export type GameCommand =
     }
   | { type: 'delete_route'; playerId: PlayerId; routeId: string }
   | { type: 'escort_clear_raid'; playerId: PlayerId; routeId: string }
-  | { type: 'set_science_branch'; playerId: PlayerId; planetId: string; branch: TechBranch }
   | { type: 'set_science_target'; playerId: PlayerId; planetId: string; techId: string | null }
   | { type: 'fund_science_research'; playerId: PlayerId; planetId: string; amount?: number }
   | { type: 'build_relay'; playerId: PlayerId; planetId: string }
   | { type: 'relay_warp'; playerId: PlayerId; targetLocationId: string }
   | { type: 'track_event'; playerId: PlayerId; eventId: string | null }
   | { type: 'start_escort'; playerId: PlayerId; eventId: string }
+  | { type: 'start_salvage'; playerId: PlayerId; eventId: string }
   | { type: 'dismiss_event'; playerId: PlayerId; eventId: string }
   | { type: 'dismiss_death'; playerId: PlayerId }
   | { type: 'dismiss_victory'; playerId: PlayerId };

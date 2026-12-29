@@ -1,15 +1,20 @@
 import {
   COLONY_FOCUSES,
   createPlayerFaction,
+  EVENT_DIFFICULTY_META,
   FACTION_ICON_LIST,
   FACTION_ICON_PRESETS,
   getCargoUsed,
+  getMaxSafeRing,
   getPlayerCargoUsed,
+  getRequiredRingTech,
+  getRingAtPosition,
   listCargoEntries,
   QUALITY_META,
   RARITY_META,
   RESOURCES,
   TECH_BRANCH_META,
+  TECH_TREE,
 } from '../core/constants';
 import type {
   CargoManifest,
@@ -30,7 +35,11 @@ import type { IGameTransport } from '../net/transport';
 import { getColonyFocusIconSvg } from '../render/colonyIcons';
 import { getFactionIconSvg } from '../render/factionIcons';
 import { getResourceIconSvg } from '../render/resourceIcons';
-import { getCampaignGuide } from '../sim/campaignGuide';
+import {
+  type CampaignDirective,
+  getCampaignGuide,
+  isDirectiveStillValid,
+} from '../sim/campaignGuide';
 import {
   getColonyOrbitNeedsStatus,
   getColonyStorageCap,
@@ -43,7 +52,7 @@ import {
   getSellableCargoCount,
   getStationCargoPreview,
 } from '../sim/economy';
-import { computeShipStats } from '../sim/lootGen';
+import { compareParts, computeShipStats } from '../sim/lootGen';
 import { getNearbyInteractableEvent } from '../sim/worldEvents';
 
 export const ENEMY_TRACK_MAX_DIST = 750;
@@ -504,6 +513,7 @@ export class HudView {
   private readonly valConquest = document.getElementById('val-conquest');
   private readonly btnConquestPill = document.getElementById('btn-conquest-pill');
 
+  private readonly hudTopEl = document.getElementById('hud-top');
   private readonly cargoStrip = document.getElementById('hud-cargo-strip');
   private readonly bannerStack = document.getElementById('hud-banner-stack');
   private readonly orbitPill = document.getElementById('orbit-pill');
@@ -523,6 +533,7 @@ export class HudView {
   private readonly icoDeposit = this.btnDeposit?.querySelector('.thumb-btn-icon') ?? null;
 
   private readonly badgeNavTotal = document.getElementById('badge-nav-total');
+  private readonly badgeShipQuick = document.getElementById('badge-ship-quick');
 
   private readonly waypointLayer = document.getElementById('waypoint-layer');
   private readonly lootPopupLayer = document.getElementById('loot-popup-layer');
@@ -553,10 +564,12 @@ export class HudView {
 
   private activeOrbit: OrbitTarget | null = null;
   private activeEscortEventId: string | null = null;
-  private secondaryActionMode: 'none' | 'probe' | 'extract' | 'escort_event' = 'none';
+  private activeSalvageEventId: string | null = null;
+  private secondaryActionMode: 'none' | 'probe' | 'extract' | 'escort_event' | 'salvage_event' = 'none';
   private depositActionMode: 'none' | 'deposit' | 'sell_all' = 'none';
   private latestState: GameState | null = null;
   private trackedLocationId: string | null = null;
+  private pinnedDirective: CampaignDirective | null = null;
   private directiveCollapsed = false;
   private customFactionName = 'Solar Vanguard';
   private selectedStartIcon: FactionIconId = 'sunburst';
@@ -635,6 +648,14 @@ export class HudView {
         });
         return;
       }
+      if (this.secondaryActionMode === 'salvage_event' && this.activeSalvageEventId) {
+        this.transport.sendCommand({
+          type: 'start_salvage',
+          playerId: state.localPlayerId,
+          eventId: this.activeSalvageEventId,
+        });
+        return;
+      }
       const orbit = this.activeOrbit;
       if (!orbit || orbit.kind !== 'planet' || !orbit.inDockRange) return;
       if (this.secondaryActionMode === 'probe') {
@@ -690,6 +711,15 @@ export class HudView {
         return;
       }
 
+      const untrackBtn = (ev.target as HTMLElement | null)?.closest<HTMLElement>(
+        '[data-untrack-directive]',
+      );
+      if (untrackBtn) {
+        ev.stopPropagation();
+        this.untrackDirective();
+        return;
+      }
+
       const toggleDirBtn = (ev.target as HTMLElement | null)?.closest<HTMLElement>(
         '[data-toggle-directive]',
       );
@@ -709,6 +739,7 @@ export class HudView {
         '[data-directive-action]',
       );
       if (directiveEl) {
+        ev.stopPropagation();
         const action = directiveEl.dataset.directiveAction;
         const locId = directiveEl.dataset.directiveTarget;
         const state = this.latestState;
@@ -716,18 +747,8 @@ export class HudView {
           if (this.activeOrbit?.id === locId && this.activeOrbit.inDockRange) {
             this.callbacks.onOpenSheet?.('dock', locId);
           } else {
-            this.setTrackedLocationId(locId);
-            const loc = getLocationById(state, locId);
-            if (loc) {
-              this.showToast({
-                id: `wp-${Date.now()}`,
-                time: state.elapsed,
-                kind: 'info',
-                text: loc.discovered
-                  ? `Waypoint locked: ${loc.name}`
-                  : `Waypoint locked: ? Uncharted Ring ${loc.ring}`,
-              });
-            }
+            const activeDir = this.pinnedDirective ?? getCampaignGuide(state).nextDirective;
+            this.pinDirective({ ...activeDir, targetLocationId: locId });
           }
         } else if (action === 'open_routes') {
           this.callbacks.onOpenSheet?.('map', 'routes');
@@ -776,8 +797,44 @@ export class HudView {
     return this.trackedLocationId;
   }
 
+  getPinnedDirective(): CampaignDirective | null {
+    return this.pinnedDirective;
+  }
+
+  pinDirective(directive: CampaignDirective): void {
+    this.pinnedDirective = { ...directive };
+    if (directive.targetLocationId) {
+      this.trackedLocationId = directive.targetLocationId;
+    }
+    // Automatically close/collapse the guide banner once tracking is engaged
+    this.directiveCollapsed = true;
+    this.lastBannerSig = '';
+    const state = this.latestState;
+    const player = state?.players[state.localPlayerId];
+    if (state && player) {
+      this.updateBanners(state, player);
+    }
+  }
+
+  untrackDirective(): void {
+    this.pinnedDirective = null;
+    this.trackedLocationId = null;
+    // Re-open guide banner so a new objective can pop up immediately
+    this.directiveCollapsed = false;
+    this.lastBannerSig = '';
+    const state = this.latestState;
+    const player = state?.players[state.localPlayerId];
+    if (state && player) {
+      this.updateBanners(state, player);
+    }
+  }
+
   getActiveEscortEventId(): string | null {
     return this.activeEscortEventId;
+  }
+
+  getActiveSalvageEventId(): string | null {
+    return this.activeSalvageEventId;
   }
 
   getNearestOrbitLocation(state: GameState): OrbitTarget | null {
@@ -939,6 +996,21 @@ export class HudView {
       (r) => !this.dismissedRaidRoutes.has(r.id),
     );
 
+    // Check Ring Hazard status
+    const currentRing = getRingAtPosition(player.x, player.y);
+    const maxSafeRing = getMaxSafeRing(state.unlockedTechs);
+    const inRingHazard = currentRing > maxSafeRing;
+    const hazardTechId = inRingHazard ? getRequiredRingTech(currentRing) : null;
+    const hazardTechName = hazardTechId
+      ? (TECH_TREE.find((t) => t.id === hazardTechId)?.name ?? `Ring ${currentRing} Shielding`)
+      : `Ring ${currentRing} Shielding`;
+
+    // Validate pinned guide directive: auto-unpin if completed so next objective can surface
+    if (this.pinnedDirective && !isDirectiveStillValid(state, this.pinnedDirective)) {
+      this.pinnedDirective = null;
+      this.directiveCollapsed = false;
+    }
+
     const liveEvents = (state.worldEvents ?? []).filter(
       (ev) => ev.phase === 'uninvestigated' || ev.phase === 'active',
     );
@@ -947,6 +1019,7 @@ export class HudView {
     );
     const trackedEvent = activeEscort ?? liveEvents.find((ev) => ev.tracked);
     const guide = trackedEvent ? null : getCampaignGuide(state);
+    const activeDirective = this.pinnedDirective ?? guide?.nextDirective ?? null;
 
     let eventProgKey = '';
     if (trackedEvent) {
@@ -962,25 +1035,43 @@ export class HudView {
         const pct = clamp(Math.round((1 - remDist / startDist) * 100), 0, 100);
         eventProgKey = `esc:${pct}`;
       } else if (trackedEvent.kind === 'debris_field') {
-        eventProgKey = `sal:${Math.round((trackedEvent.salvageProgress ?? 0) * 100)}`;
+        eventProgKey = `sal:${Math.round((trackedEvent.salvageProgress ?? 0) * 100)}:${trackedEvent.salvageStarted ? 1 : 0}`;
       }
     }
 
     const dirSig = this.directiveCollapsed
-      ? 'collapsed'
+      ? this.pinnedDirective
+        ? `collapsed:pin:${this.pinnedDirective.id}`
+        : 'collapsed'
       : trackedEvent
         ? `ev:${trackedEvent.id}:${trackedEvent.phase}:${eventProgKey}`
-        : `d:${guide!.nextDirective.id}:${guide!.nextDirective.headline}:${guide!.nextDirective.ctaLabel}`;
+        : activeDirective
+          ? `d:${activeDirective.id}:${activeDirective.headline}:${activeDirective.ctaLabel}:${this.pinnedDirective ? 1 : 0}`
+          : 'none';
 
-    const sig = `${visibleRaids.map((r) => r.id).join(',')}||${dirSig}`;
+    const sig = `${inRingHazard ? `haz:${currentRing}` : 'safe'}||${visibleRaids.map((r) => r.id).join(',')}||${dirSig}`;
     if (sig === this.lastBannerSig) return;
     this.lastBannerSig = sig;
 
-    const chips = visibleRaids.map((route) => {
+    const chips: string[] = [];
+
+    if (inRingHazard) {
+      chips.push(
+        `<div class="hud-banner-chip hazard" role="alert" data-banner-sheet="map" data-banner-target="tech">` +
+          `<div style="display:flex;align-items:center;gap:6px;min-width:0;flex:1;overflow:hidden;">` +
+            `<span style="flex-shrink:0;">☢ RING ${currentRing} HAZARD</span>` +
+            `<span style="font-size:10px;opacity:0.92;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Need ${esc(hazardTechName)}</span>` +
+          `</div>` +
+          `<span style="font-size:10px;flex-shrink:0;">TECH ▸</span>` +
+        `</div>`,
+      );
+    }
+
+    for (const route of visibleRaids) {
       const fromName = getLocationById(state, route.fromPlanetId)?.name ?? 'Colony';
       const toName = getLocationById(state, route.toPlanetId)?.name ?? 'Target';
       const resIcon = getResourceIconSvg(route.resourceId, 12);
-      return (
+      chips.push(
         `<div class="hud-banner-chip raid" role="button" tabindex="0" data-banner-sheet="map" data-banner-target="routes">` +
           `<div style="display:flex;align-items:center;gap:6px;min-width:0;flex:1;overflow:hidden;">` +
             `<span style="flex-shrink:0;">⚠ RAIDER</span>` +
@@ -990,16 +1081,31 @@ export class HudView {
             `<span style="font-size:10px;opacity:0.9;">ROUTES ▸</span>` +
             `<button type="button" class="sd-banner-dismiss" data-dismiss-raid="${esc(route.id)}" aria-label="Dismiss raider alert" title="Dismiss">✕</button>` +
           `</div>` +
-        `</div>`
+        `</div>`,
       );
-    });
+    }
 
     if (this.directiveCollapsed) {
-      chips.push(
-        `<button type="button" class="hud-banner-chip directive-mini" data-toggle-directive="1" title="Show Campaign Objective">` +
-          `<span>✦ GUIDE ▸</span>` +
-        `</button>`,
-      );
+      if (this.pinnedDirective) {
+        const shortPin =
+          this.pinnedDirective.headline.length > 26
+            ? `${this.pinnedDirective.headline.slice(0, 25)}…`
+            : this.pinnedDirective.headline;
+        chips.push(
+          `<div class="hud-banner-chip directive-mini" style="display:inline-flex;align-items:center;gap:6px;max-width:100%;">` +
+            `<button type="button" data-toggle-directive="1" style="background:none;border:none;color:inherit;font:inherit;padding:0;cursor:pointer;display:inline-flex;align-items:center;gap:4px;min-width:0;">` +
+              `<span>✦ ${esc(shortPin)}</span>` +
+            `</button>` +
+            `<button type="button" class="sd-banner-dismiss wide" data-untrack-directive="1" aria-label="Untrack objective" title="Untrack objective">Untrack ✕</button>` +
+          `</div>`,
+        );
+      } else {
+        chips.push(
+          `<button type="button" class="hud-banner-chip directive-mini" data-toggle-directive="1" title="Show Campaign Objective">` +
+            `<span>✦ GUIDE ▸</span>` +
+          `</button>`,
+        );
+      }
     } else if (trackedEvent) {
       let headline = `? INVESTIGATE · Ring ${trackedEvent.ring}`;
       let chipClass = 'event';
@@ -1019,7 +1125,9 @@ export class HudView {
           headline = `☠ BOUNTY · ${trackedEvent.raiderName ?? trackedEvent.title}`;
         } else {
           const pct = Math.round((trackedEvent.salvageProgress ?? 0) * 100);
-          headline = `◈ SALVAGE · ${trackedEvent.title}${pct > 0 ? ` (${pct}%)` : ''}`;
+          headline = trackedEvent.salvageStarted
+            ? `◈ SALVAGE · ${trackedEvent.title} (${pct}%)`
+            : `◈ SALVAGE · ${trackedEvent.title} (Fly Close & EXTRACT)`;
         }
       }
       chips.push(
@@ -1033,8 +1141,9 @@ export class HudView {
           `</div>` +
         `</div>`,
       );
-    } else if (guide) {
-      const dir = guide.nextDirective;
+    } else if (activeDirective) {
+      const dir = activeDirective;
+      const isPinned = Boolean(this.pinnedDirective);
       const roman = ['I', 'II', 'III', 'IV'][Math.max(0, Math.min(3, dir.act - 1))] ?? 'I';
       const targetAttr = dir.targetLocationId
         ? ` data-directive-target="${esc(dir.targetLocationId)}"`
@@ -1047,7 +1156,11 @@ export class HudView {
             `<span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(dir.headline)}</span>` +
           `</div>` +
           `<div style="display:inline-flex;align-items:center;gap:6px;flex-shrink:0;">` +
-            `<span style="font-size:10px;color:#e8a863;">${esc(dir.ctaLabel)} ▸</span>` +
+            `${
+              isPinned
+                ? `<button type="button" class="sd-banner-dismiss wide" data-untrack-directive="1" aria-label="Untrack objective" style="color:#f0957f;">Untrack ✕</button>`
+                : `<span style="font-size:10px;color:#e8a863;">${esc(dir.ctaLabel)} ▸</span>`
+            }` +
             `<button type="button" class="sd-banner-dismiss" data-toggle-directive="1" aria-label="Minimize objective" title="Minimize">−</button>` +
           `</div>` +
         `</div>`,
@@ -1067,20 +1180,23 @@ export class HudView {
       const nearbyEv = getNearbyInteractableEvent(state, player);
       if (nearbyEv && nearbyEv.inInteractRange) {
         const ev = nearbyEv.event;
+        const diffMeta = EVENT_DIFFICULTY_META[ev.difficulty ?? 'low'];
         if (ev.kind === 'escort_convoy' && !ev.escortStarted) {
           const destName = ev.destLocationId
             ? (getLocationById(state, ev.destLocationId)?.name ?? 'Port')
             : 'Port';
           const relicTxt = ev.rewardRelics > 0 ? ` +${ev.rewardRelics} QRL` : '';
           const subHtml = `Escort to <strong>${esc(destName)}</strong> · <span style="color:#e8a863;">+${ev.rewardCredits} CR${relicTxt}</span>`;
-          const evOrbitSig = `ev_esc:${ev.id}:${destName}`;
+          const evOrbitSig = `ev_esc:${ev.id}:${destName}:${ev.difficulty}`;
           if (evOrbitSig !== this.lastOrbitSig) {
             this.orbitPill?.classList.remove('hidden');
             this.orbitPill?.classList.remove('dockable');
             if (this.orbitName) {
               this.orbitName.innerHTML = `<span style="display:inline-flex;align-items:center;gap:5px;color:#9bc4aa;"><span>⛨</span><span>${esc(ev.escortShipName ?? 'Stranded Convoy')}</span></span>`;
             }
-            if (this.orbitTag) this.orbitTag.textContent = `DISTRESS · RING ${ev.ring}`;
+            if (this.orbitTag) {
+              this.orbitTag.innerHTML = `<span style="color:${esc(diffMeta.color)};">${esc(diffMeta.short)}</span> · DISTRESS R${ev.ring}`;
+            }
             if (this.orbitSub) this.orbitSub.innerHTML = subHtml;
             this.extractWrap?.classList.add('hidden');
             this.lastOrbitSig = evOrbitSig;
@@ -1088,6 +1204,7 @@ export class HudView {
 
           const ctxSig = `ev_esc:${ev.id}`;
           this.activeEscortEventId = ev.id;
+          this.activeSalvageEventId = null;
           if (ctxSig !== this.lastContextSig) {
             this.secondaryActionMode = 'escort_event';
             this.depositActionMode = 'none';
@@ -1102,23 +1219,36 @@ export class HudView {
         }
 
         if (ev.kind === 'debris_field') {
+          const started = Boolean(ev.salvageStarted);
           const pct = clamp(Math.round((ev.salvageProgress ?? 0) * 100), 0, 100);
-          const subHtml = ev.trapTriggered
-            ? `<span style="color:#f0957f;font-weight:600;">Scavenger Ambush!</span> Stay inside ring to finish salvage`
-            : `Salvage beam locked · Hold orbit (${pct}%)`;
-          const evOrbitSig = `ev_deb:${ev.id}:${pct}:${ev.trapTriggered ? 1 : 0}`;
+          const relicTxt = ev.rewardRelics > 0 ? ` +${ev.rewardRelics} QRL` : '';
+          const gearTxt = ev.rewardPartRarity ? ` +${RARITY_META[ev.rewardPartRarity].name} Gear` : '';
+          const subHtml = !started
+            ? `Tap <strong>EXTRACT</strong> to deploy salvage beam · <span style="color:#e8a863;">+${ev.rewardCredits} CR${relicTxt}${gearTxt}</span>`
+            : ev.trapTriggered
+              ? `<span style="color:#f0957f;font-weight:600;">Scavenger Ambush!</span> Stay inside ring (${pct}%)`
+              : `Salvage beam locked · Hold orbit (${pct}%)`;
+          const evOrbitSig = `ev_deb:${ev.id}:${started ? 1 : 0}:${pct}:${ev.trapTriggered ? 1 : 0}:${ev.difficulty}`;
           if (evOrbitSig !== this.lastOrbitSig) {
             this.orbitPill?.classList.remove('hidden');
             this.orbitPill?.classList.remove('dockable');
             if (this.orbitName) {
               this.orbitName.innerHTML = `<span style="display:inline-flex;align-items:center;gap:5px;color:#e8a863;"><span>◈</span><span>${esc(ev.title)}</span></span>`;
             }
-            if (this.orbitTag) this.orbitTag.textContent = `SALVAGING · ${pct}%`;
+            if (this.orbitTag) {
+              this.orbitTag.innerHTML = started
+                ? `SALVAGING · ${pct}%`
+                : `<span style="color:${esc(diffMeta.color)};">${esc(diffMeta.short)}</span> · SALVAGE R${ev.ring}`;
+            }
             if (this.orbitSub) this.orbitSub.innerHTML = subHtml;
-            this.extractWrap?.classList.remove('hidden');
+            if (started) {
+              this.extractWrap?.classList.remove('hidden');
+            } else {
+              this.extractWrap?.classList.add('hidden');
+            }
             this.lastOrbitSig = evOrbitSig;
           }
-          if (this.extractBar) {
+          if (started && this.extractBar) {
             if (pct !== this.lastExtractPct) {
               this.extractBar.style.width = `${pct}%`;
               this.lastExtractPct = pct;
@@ -1128,20 +1258,38 @@ export class HudView {
               this.lastExtractColor = '#e8a863';
             }
           }
+
           this.activeEscortEventId = null;
-          if (this.lastContextSig !== 'none') {
-            this.btnPrimary?.classList.add('hidden');
-            this.btnSecondary?.classList.add('hidden');
-            this.btnDeposit?.classList.add('hidden');
-            this.secondaryActionMode = 'none';
-            this.depositActionMode = 'none';
-            this.lastContextSig = 'none';
+          if (!started) {
+            this.activeSalvageEventId = ev.id;
+            const ctxSig = `ev_sal:${ev.id}`;
+            if (ctxSig !== this.lastContextSig) {
+              this.secondaryActionMode = 'salvage_event';
+              this.depositActionMode = 'none';
+              this.btnPrimary?.classList.add('hidden');
+              this.btnDeposit?.classList.add('hidden');
+              this.btnSecondary?.classList.remove('hidden');
+              if (this.icoSecondary) this.icoSecondary.textContent = '◈';
+              if (this.lblSecondary) this.lblSecondary.textContent = 'EXTRACT';
+              this.lastContextSig = ctxSig;
+            }
+          } else {
+            this.activeSalvageEventId = null;
+            if (this.lastContextSig !== 'none') {
+              this.btnPrimary?.classList.add('hidden');
+              this.btnSecondary?.classList.add('hidden');
+              this.btnDeposit?.classList.add('hidden');
+              this.secondaryActionMode = 'none';
+              this.depositActionMode = 'none';
+              this.lastContextSig = 'none';
+            }
           }
           return;
         }
       }
 
       this.activeEscortEventId = null;
+      this.activeSalvageEventId = null;
       if (this.lastOrbitSig !== 'none') {
         this.orbitPill?.classList.add('hidden');
         this.orbitPill?.classList.remove('dockable');
@@ -1160,6 +1308,7 @@ export class HudView {
     }
 
     this.activeEscortEventId = null;
+    this.activeSalvageEventId = null;
 
     if (orbit.kind === 'planet' && orbit.planet) {
       const p = orbit.planet;
@@ -1240,8 +1389,8 @@ export class HudView {
       } else {
         const primary = p.harvestResources?.[0] ?? 'silica';
         const bestDep = p.deposits[primary];
-        const qMeta = QUALITY_META[bestDep.purity];
-        subHtml = `<div class="orbit-res-row"><span class="orbit-res-chip">${getResourceIconSvg(primary, 12)}<span>${Math.round(bestDep.probability * 100)}%</span><span style="color:${esc(qMeta.color)};">Max ${esc(qMeta.short)}</span></span><span>Dock to colonize</span></div>`;
+        const qMeta = QUALITY_META[bestDep.quality];
+        subHtml = `<div class="orbit-res-row"><span class="orbit-res-chip">${getResourceIconSvg(primary, 12)}<span>${bestDep.ratePerSec.toFixed(2)}/s</span><span style="color:${esc(qMeta.color)};">${esc(qMeta.short)} · ${Math.round(bestDep.purityRating * 100)}%</span></span><span>Dock to colonize</span></div>`;
       }
 
       const orbitSig = `p:${p.id}:${tagText}:${p.focus}:${subHtml}:${isBanditSiege ? 1 : 0}:${stockTotal}:${storageCap}:${p.owner}:${isExtracting ? 1 : 0}:${isDepositing ? 1 : 0}:${orbit.inDockRange ? 1 : 0}`;
@@ -1431,6 +1580,18 @@ export class HudView {
     }
   }
 
+  private countShipUpgrades(player: PlayerShip): number {
+    let upgrades = 0;
+    for (const candidate of player.inventory) {
+      const slots = player.loadout[candidate.slot] ?? [];
+      const hasBetter = slots.some(
+        (equipped) => compareParts(candidate, equipped).verdict === 'better',
+      );
+      if (hasBetter) upgrades += 1;
+    }
+    return upgrades;
+  }
+
   private updateNavBadges(state: GameState, player: PlayerShip): void {
     const raided = state.routes.filter(
       (r) => r.ownerId === player.id && r.disrupted,
@@ -1440,10 +1601,28 @@ export class HudView {
     );
     const activeEvents = liveEvents.filter((ev) => ev.phase === 'active').length;
     const unseenInvCount = this.getUnseenInventoryCount(state);
+    const upgradeCount = this.countShipUpgrades(player);
 
-    const sig = `${raided}:${liveEvents.length}:${activeEvents}:${unseenInvCount}`;
+    const sig = `${raided}:${liveEvents.length}:${activeEvents}:${unseenInvCount}:${upgradeCount}`;
     if (sig === this.lastBadgesSig) return;
     this.lastBadgesSig = sig;
+
+    if (this.badgeShipQuick) {
+      if (upgradeCount > 0) {
+        this.badgeShipQuick.textContent = `▲${upgradeCount}`;
+        this.badgeShipQuick.style.background = '#7ea88e';
+        this.badgeShipQuick.style.color = '#141722';
+        this.badgeShipQuick.classList.remove('hidden');
+      } else if (unseenInvCount > 0) {
+        this.badgeShipQuick.textContent = String(unseenInvCount);
+        this.badgeShipQuick.style.background = '#e8a863';
+        this.badgeShipQuick.style.color = '#141722';
+        this.badgeShipQuick.classList.remove('hidden');
+      } else {
+        this.badgeShipQuick.textContent = '';
+        this.badgeShipQuick.classList.add('hidden');
+      }
+    }
 
     if (this.badgeNavTotal) {
       if (raided > 0) {
@@ -1454,11 +1633,6 @@ export class HudView {
       } else if (activeEvents > 0) {
         this.badgeNavTotal.textContent = String(liveEvents.length);
         this.badgeNavTotal.style.background = '#7ea88e';
-        this.badgeNavTotal.style.color = '#141722';
-        this.badgeNavTotal.classList.remove('hidden');
-      } else if (unseenInvCount > 0) {
-        this.badgeNavTotal.textContent = String(unseenInvCount);
-        this.badgeNavTotal.style.background = '#e8a863';
         this.badgeNavTotal.style.color = '#141722';
         this.badgeNavTotal.classList.remove('hidden');
       } else if (liveEvents.length > 0) {
@@ -1476,8 +1650,8 @@ export class HudView {
   private updateWaypoints(
     state: GameState,
     player: PlayerShip,
-    cargoUsed: number,
-    cargoCapacity: number,
+    _cargoUsed: number,
+    _cargoCapacity: number,
   ): void {
     if (!this.waypointLayer) return;
 
@@ -1598,31 +1772,7 @@ export class HudView {
       }
     }
 
-    // 3. Cargo >= 80% full -> nearest Trade Space Station (since cargo is only sold at stations)
-    if (cargoCapacity > 0 && cargoUsed / cargoCapacity >= 0.8) {
-      let nearest: Station | null = null;
-      let bestDist = Infinity;
-      for (const s of state.stations) {
-        if (!s.discovered && state.stations.some((st) => st.discovered)) continue;
-        const d = Math.hypot(s.x - player.x, s.y - player.y);
-        if (d < bestDist) {
-          bestDist = d;
-          nearest = s;
-        }
-      }
-      if (nearest) {
-        items.push({
-          key: 'cargo',
-          x: nearest.x,
-          y: nearest.y,
-          label: `SELL · ${nearest.name}`,
-          glyph: '◈',
-          kind: 'cargo',
-        });
-      }
-    }
-
-    // 4. Optional map pin — auto-clears once the ship reaches the waypoint
+    // 3. Optional map / guide waypoint pin — auto-clears once the ship reaches the waypoint
     if (this.trackedLocationId) {
       const loc =
         state.planets.find((p) => p.id === this.trackedLocationId) ??
@@ -1644,7 +1794,7 @@ export class HudView {
       }
     }
 
-    // 4b. Nearby undiscovered planets (? mystery edge tags within 1400u)
+    // 4. Nearby undiscovered planets (? mystery edge tags within 1400u)
     const nearbyUncharted = state.planets
       .filter((p) => !p.discovered && !pinnedPlanetIds.has(p.id))
       .map((p) => ({ p, dist: Math.hypot(p.x - player.x, p.y - player.y) }))
@@ -1667,8 +1817,18 @@ export class HudView {
     const h = this.waypointLayer.clientHeight || 760;
     const cx = w * 0.5;
     const cy = h * 0.5;
+
+    // Dynamically measure #hud-top height so edge tags are never blocked by cargo chips or guide banner
+    let dynamicHudBottom = 118;
+    if (this.hudTopEl && !this.hudTopEl.classList.contains('hidden')) {
+      const layerRect = this.waypointLayer.getBoundingClientRect();
+      const topRect = this.hudTopEl.getBoundingClientRect();
+      if (topRect.height > 0) {
+        dynamicHudBottom = Math.max(118, topRect.bottom - layerRect.top);
+      }
+    }
     const padX = 70;
-    const padTop = 136;
+    const padTop = clamp(Math.ceil(dynamicHudBottom + 18), 136, Math.max(150, h * 0.45));
     const padBottom = 116;
 
     const activeKeys = new Set<string>();
@@ -1704,7 +1864,7 @@ export class HudView {
       const maxRight = w - padX - cx;
       const maxLeft = cx - padX;
       const maxDown = h - padBottom - cy;
-      const maxUp = cy - padTop;
+      const maxUp = Math.max(24, cy - padTop);
 
       let t = Infinity;
       if (ux > 0.001) t = Math.min(t, maxRight / ux);
@@ -1741,12 +1901,12 @@ export class HudView {
     );
 
     const ePadX = 34;
-    const ePadTop = 104;
+    const ePadTop = clamp(Math.ceil(dynamicHudBottom + 12), 104, Math.max(150, h * 0.45));
     const ePadBottom = 94;
     const eMaxRight = w - ePadX - cx;
     const eMaxLeft = cx - ePadX;
     const eMaxDown = h - ePadBottom - cy;
-    const eMaxUp = cy - ePadTop;
+    const eMaxUp = Math.max(24, cy - ePadTop);
 
     for (const { enemy, dx, dy, dist, isScannerThreat } of nearbyOffscreenEnemies) {
       const key = `enemy-${enemy.id}`;
@@ -1831,12 +1991,12 @@ export class HudView {
     );
 
     const pPadX = 82;
-    const pPadTop = 136;
+    const pPadTop = padTop;
     const pPadBottom = 114;
     const pMaxRight = w - pPadX - cx;
     const pMaxLeft = cx - pPadX;
     const pMaxDown = h - pPadBottom - cy;
-    const pMaxUp = cy - pPadTop;
+    const pMaxUp = Math.max(24, cy - pPadTop);
     const pf = state.playerFaction;
 
     for (const { planet, dx, dy, dist, isHeadingToward, showName } of approachingPlanets) {
@@ -1967,8 +2127,8 @@ export class HudView {
     if (!this.lootPopupLayer) return;
 
     const now = performance.now();
-    if (now - this.lastLootPopupTime < 450) {
-      this.lootPopupStackCount = (this.lootPopupStackCount + 1) % 4;
+    if (now - this.lastLootPopupTime < 650) {
+      this.lootPopupStackCount = (this.lootPopupStackCount + 1) % 6;
     } else {
       this.lootPopupStackCount = 0;
     }
@@ -1976,8 +2136,8 @@ export class HudView {
 
     const w = this.lootPopupLayer.clientWidth || 390;
     const h = this.lootPopupLayer.clientHeight || 760;
-    const xOffset = (this.lootPopupStackCount % 2 === 0 ? 1 : -1) * (this.lootPopupStackCount * 8);
-    const yOffset = 30 + this.lootPopupStackCount * 24;
+    const xOffset = (this.lootPopupStackCount % 2 === 0 ? 1 : -1) * (this.lootPopupStackCount * 9);
+    const yOffset = 28 + this.lootPopupStackCount * 22;
     const px = clamp(screenX + xOffset, 58, w - 58);
     const py = clamp(screenY - yOffset, 108, h - 108);
 

@@ -42,6 +42,7 @@ describe('Dynamic Frontier Random Events', () => {
 
   it('reveals a Named Raider signal within 420u and awards instant in-space payout upon kill', () => {
     const state = createInitialGameState(makeFaction(), 8102);
+    state.unlockedTechs.push('ring_2_drive', 'ring_3_drive', 'ring_4_drive');
     const engine = new GameEngine(state);
     const player = state.players[state.localPlayerId];
     state.enemies = [];
@@ -54,6 +55,7 @@ describe('Dynamic Frontier Random Events', () => {
       kind: 'named_raider',
       ring: 2,
     });
+    expect(['low', 'medium', 'high']).toContain(ev.difficulty);
     state.worldEvents.push(ev);
 
     // Far away -> remains uninvestigated
@@ -62,10 +64,11 @@ describe('Dynamic Frontier Random Events', () => {
     engine.step(0.05);
     expect(ev.phase).toBe('uninvestigated');
 
-    // Fly within 420u -> investigates & spawns named raider boss
+    // Fly within 420u -> investigates & spawns named raider boss (no top toast!)
     player.x = ev.x + 200;
     player.y = ev.y;
-    engine.step(0.05);
+    const revealEvents = engine.step(0.05);
+    expect(revealEvents.every((e) => !e.text || e.suppressToast)).toBe(true);
     expect(ev.phase).toBe('active');
     expect(ev.raiderShipId).toBeDefined();
 
@@ -85,8 +88,12 @@ describe('Dynamic Frontier Random Events', () => {
     boss.hp = 10;
     boss.fireCooldown = 99;
 
+    const completionPopups: Array<NonNullable<ReturnType<typeof engine.step>[number]['lootPopup']>> = [];
     for (let i = 0; i < 40; i++) {
-      engine.step(0.05);
+      const stepEvs = engine.step(0.05);
+      for (const se of stepEvs) {
+        if (se.lootPopup) completionPopups.push(se.lootPopup);
+      }
       if (ev.phase === 'completed') break;
     }
 
@@ -94,10 +101,12 @@ describe('Dynamic Frontier Random Events', () => {
     expect(player.stats.bountiesClaimed).toBe(bountiesBefore + 1);
     expect(player.credits).toBeGreaterThanOrEqual(creditsBefore + ev.rewardCredits);
     expect(player.cargo.relics).toBeGreaterThanOrEqual(relicsBefore + ev.rewardRelics);
+    expect(completionPopups.some((p) => p.kind === 'credits')).toBe(true);
   });
 
-  it('channels a 3.5s salvage beam inside a Debris Field, triggers Scavenger trap in Ring 2+, and drops loot on completion', () => {
+  it('requires explicit start_salvage decision before channeling Debris Field salvage, triggers Scavenger trap, and emits floating loot popups', () => {
     const state = createInitialGameState(makeFaction(), 8103);
+    state.unlockedTechs.push('ring_2_drive', 'ring_3_drive', 'ring_4_drive');
     const engine = new GameEngine(state);
     const player = state.players[state.localPlayerId];
     state.enemies = [];
@@ -119,14 +128,32 @@ describe('Dynamic Frontier Random Events', () => {
     player.y = ev.y;
     engine.step(0.05);
     expect(ev.phase).toBe('active');
+    expect(ev.salvageStarted).toBe(false);
     expect(ev.salvageProgress).toBe(0);
 
-    // Move inside 140u salvage circle
+    // Move inside 140u salvage circle WITHOUT calling start_salvage -> must NOT auto-salvage or trigger trap!
     player.x = ev.x + DEBRIS_SALVAGE_RADIUS * 0.5;
     player.y = ev.y;
     const nearby = getNearbyInteractableEvent(state, player);
     expect(nearby).not.toBeNull();
     expect(nearby!.inInteractRange).toBe(true);
+
+    for (let i = 0; i < 20; i++) {
+      player.x = ev.x + 60;
+      player.y = ev.y;
+      engine.step(0.05);
+    }
+    expect(ev.salvageProgress).toBe(0);
+    expect(ev.trapTriggered).toBe(false);
+
+    // Explicitly commit to extracting salvage
+    const startEvs = engine.dispatch({
+      type: 'start_salvage',
+      playerId: player.id,
+      eventId: ev.id,
+    });
+    expect(startEvs.every((e) => !e.text || e.suppressToast)).toBe(true);
+    expect(ev.salvageStarted).toBe(true);
 
     const creditsBefore = player.credits;
     // Step halfway (~1.8s) -> trap should trigger at 40%
@@ -140,21 +167,56 @@ describe('Dynamic Frontier Random Events', () => {
     expect(state.enemies.some((e) => e.eventId === ev.id && e.disposition === 'hostile')).toBe(true);
 
     // Continue orbiting to 100% completion
+    const popups: Array<NonNullable<ReturnType<typeof engine.step>[number]['lootPopup']>> = [];
     for (let i = 0; i < 50; i++) {
       player.x = ev.x + 60;
       player.y = ev.y;
       player.hp = 999;
-      engine.step(0.05);
+      const stepEvs = engine.step(0.05);
+      for (const se of stepEvs) {
+        if (se.lootPopup) popups.push(se.lootPopup);
+      }
       if (ev.phase === 'completed') break;
     }
 
     expect(ev.phase).toBe('completed');
     expect(player.credits).toBeGreaterThanOrEqual(creditsBefore + ev.rewardCredits);
-    expect(state.lootDrops.length).toBeGreaterThan(0);
+    expect(popups.some((p) => p.kind === 'credits')).toBe(true);
+  });
+
+  it('assigns difficulty ratings with tiered rewards (Low -> credits + low resources; High -> gear + quantum relics) and respects reduced frequency cap', () => {
+    const state = createInitialGameState(makeFaction(), 8199);
+    expect(state.eventSpawnCooldown).toBeGreaterThanOrEqual(80);
+    const rng = new SeededRng(8199);
+
+    // Low difficulty event: credits + low-grade resources, 0 relics, no gear
+    const lowEv = createWorldEvent(state, rng, () => 'ev-low', {
+      kind: 'debris_field',
+      ring: 1,
+      difficulty: 'low',
+    });
+    expect(lowEv.difficulty).toBe('low');
+    expect(lowEv.rewardCredits).toBeGreaterThan(0);
+    expect(lowEv.rewardRelics).toBe(0);
+    expect(lowEv.rewardResources && lowEv.rewardResources.length > 0).toBe(true);
+    expect(lowEv.rewardResources?.[0].quality).toBe('low');
+    expect(lowEv.rewardPartRarity).toBeUndefined();
+
+    // High difficulty event: high credits + 2..4 relics + guaranteed rare/relic gear
+    const highEv = createWorldEvent(state, rng, () => 'ev-high', {
+      kind: 'named_raider',
+      ring: 4,
+      difficulty: 'high',
+    });
+    expect(highEv.difficulty).toBe('high');
+    expect(highEv.rewardCredits).toBeGreaterThan(lowEv.rewardCredits);
+    expect(highEv.rewardRelics).toBeGreaterThanOrEqual(2);
+    expect(['rare', 'relic']).toContain(highEv.rewardPartRarity);
   });
 
   it('spawns a stranded NPC ship with an interaction circle, starts escort via start_escort, spawns ambush waves, and pays on arrival', () => {
     const state = createInitialGameState(makeFaction(), 8104);
+    state.unlockedTechs.push('ring_2_drive', 'ring_3_drive', 'ring_4_drive');
     const engine = new GameEngine(state);
     const player = state.players[state.localPlayerId];
     state.enemies = [];
@@ -227,6 +289,7 @@ describe('Dynamic Frontier Random Events', () => {
 
   it('fails an escort event cleanly if the escorted NPC ship is destroyed by raiders', () => {
     const state = createInitialGameState(makeFaction(), 8105);
+    state.unlockedTechs.push('ring_2_drive', 'ring_3_drive', 'ring_4_drive');
     const engine = new GameEngine(state);
     const player = state.players[state.localPlayerId];
     state.enemies = [];

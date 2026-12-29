@@ -69,6 +69,7 @@ class SundriftApp {
   private readonly thumbActions = document.getElementById('thumb-actions')!;
   private readonly bottomNav = document.getElementById('bottom-nav')!;
   private readonly btnNavHub = document.getElementById('btn-nav-hub') as HTMLButtonElement;
+  private readonly btnShipQuick = document.getElementById('btn-ship-quick') as HTMLButtonElement;
   private readonly sheetBackdrop = document.getElementById('sheet-backdrop')!;
   private readonly sheetTitle = document.getElementById('sheet-title')!;
   private readonly sheetBody = document.getElementById('sheet-body')!;
@@ -78,7 +79,6 @@ class SundriftApp {
     const canvasHost = document.getElementById('game-canvas-host')!;
     const joystickRing = document.getElementById('joystick-ring')!;
     const joystickKnob = document.getElementById('joystick-knob')!;
-    const boostBtn = document.getElementById('btn-boost')!;
 
     this.renderer = new SceneRenderer(canvasHost);
 
@@ -90,7 +90,7 @@ class SundriftApp {
     previewState.paused = true;
     this.transport = new LocalTransport(previewState);
 
-    this.input = new InputController(canvasHost, joystickRing, joystickKnob, boostBtn, {
+    this.input = new InputController(canvasHost, joystickRing, joystickKnob, {
       onFirstInteraction: () => {
         this.audio.unlock();
       },
@@ -128,6 +128,15 @@ class SundriftApp {
               planetId: orbit.id,
             });
           } else {
+            const salvageEventId = this.hud.getActiveSalvageEventId();
+            if (salvageEventId) {
+              this.transport.sendCommand({
+                type: 'start_salvage',
+                playerId: this.transport.localPlayerId,
+                eventId: salvageEventId,
+              });
+              return;
+            }
             const escortEventId = this.hud.getActiveEscortEventId();
             if (escortEventId) {
               this.transport.sendCommand({
@@ -163,6 +172,15 @@ class SundriftApp {
           if (orbit) {
             this.openSheet('dock', orbit.id);
           } else {
+            const salvageEventId = this.hud.getActiveSalvageEventId();
+            if (salvageEventId) {
+              this.transport.sendCommand({
+                type: 'start_salvage',
+                playerId: this.transport.localPlayerId,
+                eventId: salvageEventId,
+              });
+              return;
+            }
             const escortEventId = this.hud.getActiveEscortEventId();
             if (escortEventId) {
               this.transport.sendCommand({
@@ -239,6 +257,9 @@ class SundriftApp {
       onDock: (locationId) => this.openSheet('dock', locationId),
       onTrackLocation: (locationId) => this.hud.setTrackedLocationId(locationId),
       getTrackedLocationId: () => this.hud.getTrackedLocationId(),
+      getPinnedDirective: () => this.hud.getPinnedDirective(),
+      onPinDirective: (dir) => this.hud.pinDirective(dir),
+      onUntrackDirective: () => this.hud.untrackDirective(),
       getUnseenShipItemCount: () => this.hud.getUnseenInventoryCount(this.transport.getState()),
       onViewShip: () => this.hud.markShipInventoryViewed(this.transport.getState()),
       onSaveCampaign: () => this.saveCurrentCampaign(),
@@ -279,6 +300,19 @@ class SundriftApp {
         this.closeSheet();
       } else {
         this.openSheet('map');
+      }
+    });
+
+    this.btnShipQuick?.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      this.audio.unlock();
+      if (
+        this.activeSheet === 'map' &&
+        this.starMapSheet.getActiveTab() === 'ship'
+      ) {
+        this.closeSheet();
+      } else {
+        this.openSheet('map', 'ship');
       }
     });
 
@@ -446,8 +480,11 @@ class SundriftApp {
 
   private updateNavActiveTab(): void {
     const hubOpen = this.activeSheet === 'map';
-    this.btnNavHub.classList.toggle('active', hubOpen);
+    const shipOpen = hubOpen && this.starMapSheet.getActiveTab() === 'ship';
+    this.btnNavHub.classList.toggle('active', hubOpen && !shipOpen);
     this.btnNavHub.setAttribute('aria-expanded', hubOpen ? 'true' : 'false');
+    this.btnShipQuick?.classList.toggle('active', shipOpen);
+    this.btnShipQuick?.setAttribute('aria-expanded', shipOpen ? 'true' : 'false');
   }
 
   private renderActiveSheet(state: GameState): void {

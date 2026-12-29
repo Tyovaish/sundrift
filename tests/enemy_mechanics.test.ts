@@ -489,6 +489,7 @@ describe('SUNDRIFT Enemy & Planetary Defense Mechanics', () => {
 
     it('breaks Dreadnought parts across HP thresholds, drops salvage, reduces damage/speed, and disables missiles & AoE shield', () => {
       const state = createInitialGameState(makeFaction(), 2008);
+      state.unlockedTechs.push('ring_2_drive', 'ring_3_drive', 'ring_4_drive');
       const engine = new GameEngine(state);
       const player = state.players[state.localPlayerId];
       state.patrolSpawnCooldown = 9999;
@@ -518,7 +519,7 @@ describe('SUNDRIFT Enemy & Planetary Defense Mechanics', () => {
       player.x = dread.x - 160;
       player.y = dread.y;
 
-      for (let i = 0; i < 120; i++) {
+      for (let i = 0; i < 220; i++) {
         dread.fireCooldown = 999;
         dread.shieldCooldown = 99;
         engine.step(0.05);
@@ -596,6 +597,7 @@ describe('SUNDRIFT Enemy & Planetary Defense Mechanics', () => {
 
     it('damages player inside aoeShieldRadius while enemy.shield > 0 and stops when shield === 0', () => {
       const state = createInitialGameState(makeFaction(), 2010);
+      state.unlockedTechs.push('ring_2_drive', 'ring_3_drive', 'ring_4_drive');
       const engine = new GameEngine(state);
       const player = state.players[state.localPlayerId];
       state.patrolSpawnCooldown = 9999;
@@ -648,8 +650,9 @@ describe('SUNDRIFT Enemy & Planetary Defense Mechanics', () => {
       expect(player.hp).toBe(hpBeforeZero);
     });
 
-    it('arms hostile proximity mines on player and arms friendly mines on hostiles only', () => {
+    it('arms hostile proximity mines on player without top status toasts and arms friendly mines on hostiles only', () => {
       const state = createInitialGameState(makeFaction(), 2011);
+      state.unlockedTechs.push('ring_2_drive', 'ring_3_drive', 'ring_4_drive');
       const engine = new GameEngine(state);
       const player = state.players[state.localPlayerId];
       state.enemies = [];
@@ -667,16 +670,22 @@ describe('SUNDRIFT Enemy & Planetary Defense Mechanics', () => {
 
       player.x = mine.x + 30;
       player.y = mine.y;
-      engine.step(0.05);
+      const armEvents = engine.step(0.05);
       expect(mine.armed).toBe(true);
+      expect(armEvents.every((e) => !e.text || e.suppressToast)).toBe(true);
 
       const poolBefore = player.shield + player.hp;
+      let sawUnsuppressedMineToast = false;
       for (let i = 0; i < 65; i++) {
-        engine.step(0.05);
+        const evs = engine.step(0.05);
+        if (evs.some((e) => e.text && !e.suppressToast)) {
+          sawUnsuppressedMineToast = true;
+        }
         if (state.mines.length === 0) break;
       }
       expect(state.mines).toHaveLength(0);
       expect(player.shield + player.hp).toBeLessThan(poolBefore);
+      expect(sawUnsuppressedMineToast).toBe(false);
 
       // Friendly mine ignores player, arms on hostile
       const homeworld = state.planets[0];
@@ -983,19 +992,27 @@ describe('SUNDRIFT Enemy & Planetary Defense Mechanics', () => {
     });
   });
 
-  describe('Early-Game Balance & Predictive Lead Aim vs Circling Enemies', () => {
-    it('keeps starting enemy density gentle, protects Ring 1, and reduces typical enemy cargo drops', () => {
+  describe('Early-Game Balance, Ring 3–4 Escalation & Predictive Lead Aim vs Circling Enemies', () => {
+    it('keeps Ring 1 gentle, escalates enemy density and difficulty in Rings 3–4, and keeps scout/pack cargo small', () => {
       const state = createInitialGameState(makeFaction(), 2026);
       const ring1Radius = state.worldRadius * 0.25;
+      const ring2Radius = state.worldRadius * 0.5;
       const hostiles = state.enemies.filter((e) => e.disposition === 'hostile');
       const ring1Hostiles = hostiles.filter((e) => Math.hypot(e.x, e.y) <= ring1Radius + 120);
+      const outerHostiles = hostiles.filter((e) => Math.hypot(e.x, e.y) > ring2Radius);
 
-      expect(hostiles.length).toBeLessThanOrEqual(12);
       expect(ring1Hostiles.length).toBeLessThanOrEqual(2);
+      // Outer rings (3 & 4) carry denser and deadlier hostile fleets
+      expect(outerHostiles.length).toBeGreaterThan(ring1Hostiles.length * 3);
 
-      // Verify scout and pack cargo stays small
+      // Verify Ring 4 scout is significantly tougher & hits harder than Ring 1 scout
       const rng = new SeededRng(444);
       let seq = 1;
+      const r1Scout = createScoutShip(rng, (p) => `${p}_${seq++}`, 1, 600, 0);
+      const r4Scout = createScoutShip(rng, (p) => `${p}_${seq++}`, 4, 3400, 0);
+      expect(r4Scout.maxHp).toBeGreaterThan(r1Scout.maxHp * 1.5);
+      expect(r4Scout.damage).toBeGreaterThan(r1Scout.damage * 1.5);
+
       for (let i = 0; i < 15; i++) {
         const scout = createScoutShip(rng, (p) => `${p}_${seq++}`, 2, 1200, 0);
         const totalUnits = scout.stolenCargo.reduce((s, c) => s + c.amount, 0);
@@ -1011,6 +1028,7 @@ describe('SUNDRIFT Enemy & Planetary Defense Mechanics', () => {
 
     it('reliably hits and destroys a continuously circling fast enemy using predictive lead aiming and swept collision', () => {
       const state = createInitialGameState(makeFaction(), 2027);
+      state.unlockedTechs.push('ring_2_drive', 'ring_3_drive', 'ring_4_drive');
       const engine = new GameEngine(state);
       const player = state.players[state.localPlayerId];
       state.patrolSpawnCooldown = 9999;

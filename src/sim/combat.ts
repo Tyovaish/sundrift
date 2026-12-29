@@ -3,7 +3,9 @@ import {
   cloneCargo,
   emptyCargo,
   getCargoUsed,
+  getMaxSafeRing,
   getPlayerCargoUsed,
+  getRingAtPosition,
   listCargoEntries,
   MINE_DEFAULTS,
   PLANET_DEFENSE_LEVELS,
@@ -30,6 +32,7 @@ import {
   getEffectiveVisionRadius,
   qualityForRing,
   spawnPlanetMines,
+  tierDifficultyScale,
 } from './enemyFactory';
 import { revealFogAt } from './galaxyGen';
 import {
@@ -461,6 +464,7 @@ function tickMercenaryHeat(
       emit({
         kind: 'alert',
         text: 'Mercenary ambush!',
+        suppressToast: true,
         sfx: 'alert',
         worldX: player.x,
         worldY: player.y,
@@ -478,36 +482,39 @@ function maintainAmbientEnemies(
   const nonDefenseCount = state.enemies.filter(
     (e) => e.kind !== 'defense_ship' && e.kind !== 'escort_npc',
   ).length;
-  if (nonDefenseCount >= 13) return;
+  if (nonDefenseCount >= 24) return;
   state.patrolSpawnCooldown -= dt;
   if (state.patrolSpawnCooldown > 0) return;
 
-  state.patrolSpawnCooldown = nonDefenseCount < 9 ? 18 : 28;
+  state.patrolSpawnCooldown = nonDefenseCount < 15 ? 12 : 22;
 
-  // Occasionally reinforce an unguarded Raider Holdout planet
+  // Reinforce unguarded or under-garrisoned Raider Holdout planets (2 garrisons on Ring 3-4)
   const holdoutPlanets = state.planets.filter((p) => {
     if (p.owner !== 'bandit' || p.defenseHp <= 0) return false;
-    const nearPatrol = state.enemies.some(
+    const targetGarrison = p.ring >= 3 ? 2 : 1;
+    const nearPatrolCount = state.enemies.filter(
       (e) =>
         e.kind === 'patrol' &&
         e.faction === 'bandit' &&
-        Math.hypot(e.homeX - p.x, e.homeY - p.y) < 200,
-    );
-    return !nearPatrol;
+        Math.hypot(e.homeX - p.x, e.homeY - p.y) < 220,
+    ).length;
+    return nearPatrolCount < targetGarrison;
   });
 
-  if (holdoutPlanets.length > 0 && rng.next() < 0.3) {
+  if (holdoutPlanets.length > 0 && rng.next() < 0.35) {
     const p = rng.pick(holdoutPlanets);
     const nearPl = findNearestPlayer(state, p.x, p.y);
     if (!nearPl || nearPl.dist > 800) {
       const a = rng.range(0, Math.PI * 2);
-      const hp = 72 + p.ring * 34;
-      const maxShield = 22 + p.ring * 12;
+      const scale = tierDifficultyScale(p.ring);
+      const hp = Math.round((72 + p.ring * 34) * scale);
+      const maxShield = Math.round((22 + p.ring * 12) * scale);
       state.enemies.push(
         createEnemyShip({
           id: nextId('enemy'),
-          name: 'Raider Garrison',
+          name: p.ring >= 4 ? 'Elite Raider Garrison' : 'Raider Garrison',
           kind: 'patrol',
+          weaponArchetype: p.ring >= 3 ? 'missile' : 'pulse',
           faction: 'bandit',
           disposition: 'hostile',
           provoked: false,
@@ -516,10 +523,10 @@ function maintainAmbientEnemies(
           angle: a,
           hp,
           maxShield,
-          speed: 150 + p.ring * 9,
-          damage: 8 + p.ring * 3,
-          range: 345,
-          fireRate: 1.3,
+          speed: 150 + p.ring * 10,
+          damage: Math.round((8 + p.ring * 3.2) * scale),
+          range: p.ring >= 3 ? 385 : 345,
+          fireRate: p.ring >= 4 ? 1.45 : 1.3,
           fireCooldown: 0.5,
           tier: p.ring,
           homeX: p.x,
@@ -539,7 +546,16 @@ function maintainAmbientEnemies(
   ).length;
   const neutralCount = state.enemies.filter((e) => e.disposition === 'neutral').length;
 
-  const ring = rng.int(1, 4);
+  // Weight ambient hostile spawns toward outer Rings 3 & 4
+  const ringRoll = rng.next();
+  const ring =
+    ringRoll < 0.1
+      ? 1
+      : ringRoll < 0.3
+        ? 2
+        : ringRoll < 0.62
+          ? 3
+          : 4;
   const minR = ring === 1 ? 660 : 1200 + (ring - 2) * 850;
   const maxR = ring === 1 ? 900 : 1700 + (ring - 2) * 880;
   const angle = rng.range(0, Math.PI * 2);
@@ -638,57 +654,66 @@ function maintainAmbientEnemies(
   if (homeworld && Math.hypot(x - homeworld.x, y - homeworld.y) < 800) {
     return;
   }
-  if (ring === 1) {
-    const ring1Hostiles = state.enemies.filter(
-      (e) =>
-        e.disposition === 'hostile' &&
-        e.kind !== 'defense_ship' &&
-        e.kind !== 'escort_npc' &&
-        Math.hypot(e.x, e.y) <= 1050,
-    ).length;
-    if (ring1Hostiles >= 1) return;
-  }
+  const ringHostileCap: Record<number, number> = { 1: 1, 2: 4, 3: 8, 4: 11 };
+  const ringHostiles = state.enemies.filter(
+    (e) =>
+      e.disposition === 'hostile' &&
+      e.kind !== 'defense_ship' &&
+      e.kind !== 'escort_npc' &&
+      getRingAtPosition(e.x, e.y) === ring,
+  ).length;
+  if (ringHostiles >= (ringHostileCap[ring] ?? 4)) return;
 
   const dest = pickRandomPort(state, rng);
-  const hasDreadnought = state.enemies.some(
+  const dreadCount = state.enemies.filter(
     (e) => e.enemyClass === 'dreadnought' && e.hp > 0,
-  );
+  ).length;
   const classRoll = rng.next();
 
-  if (ring >= 3 && !hasDreadnought && classRoll < 0.12) {
+  if (ring >= 3 && dreadCount < 2 && classRoll < (ring === 4 ? 0.2 : 0.12)) {
     state.enemies.push(createDreadnoughtShip(rng, nextId, ring, x, y, dest));
     return;
   }
 
-  if (ring >= 2 && classRoll < 0.28 && nonDefenseCount <= 10) {
-    const packCount = ring >= 3 ? 3 : 2;
+  if (ring >= 2 && classRoll < (ring >= 3 ? 0.42 : 0.28) && nonDefenseCount <= 20) {
+    const packCount = ring >= 4 ? 4 : ring === 3 ? 3 : 2;
     state.enemies.push(...createPackSquad(rng, nextId, ring, x, y, dest, packCount));
     return;
   }
 
-  if (ring >= 2 && classRoll < 0.5) {
+  if (ring >= 2 && classRoll < 0.62) {
     state.enemies.push(createScoutShip(rng, nextId, ring, x, y, dest));
     return;
   }
 
-  const isSmuggler = ring >= 2 && rng.next() < 0.35;
-  const hasAoeShield = !isSmuggler && ring >= 2 && rng.next() < 0.25;
-  const usesMissile = !isSmuggler && ring >= 2 && !hasAoeShield && rng.next() < 0.3;
-  const hp = ring === 1 ? 52 : 58 + ring * 38;
+  const scale = tierDifficultyScale(ring);
+  const isSmuggler = ring >= 2 && rng.next() < 0.28;
+  const hasAoeShield = !isSmuggler && ring >= 2 && rng.next() < (ring >= 3 ? 0.35 : 0.22);
+  const usesMissile = !isSmuggler && ring >= 2 && !hasAoeShield && rng.next() < (ring >= 3 ? 0.42 : 0.28);
+  const usesRail = !isSmuggler && ring >= 4 && !hasAoeShield && !usesMissile && rng.next() < 0.4;
+  const hp = ring === 1 ? 52 : Math.round((58 + ring * 38) * scale);
   const maxShield = isSmuggler
-    ? 18 + ring * 7
+    ? Math.round((18 + ring * 7) * scale)
     : hasAoeShield
-      ? 22 + ring * 9
-      : 0;
+      ? Math.round((24 + ring * 10) * scale)
+      : ring >= 3
+        ? Math.round((16 + ring * 7) * scale)
+        : 0;
 
   state.enemies.push(
     createEnemyShip({
       id: nextId('enemy'),
-      name: isSmuggler ? 'Drift Smuggler' : ring === 1 ? 'Dust Skiff' : 'Dusk Raider',
+      name: isSmuggler
+        ? 'Drift Smuggler'
+        : ring === 1
+          ? 'Dust Skiff'
+          : ring >= 4
+            ? 'Void Marauder'
+            : 'Dusk Raider',
       kind: isSmuggler ? 'smuggler' : 'bandit',
-      weaponArchetype: usesMissile ? 'missile' : 'pulse',
-      aoeShieldRadius: hasAoeShield ? 95 : undefined,
-      aoeShieldDps: hasAoeShield ? 9 + ring * 3 : undefined,
+      weaponArchetype: usesMissile ? 'missile' : usesRail ? 'rail' : 'pulse',
+      aoeShieldRadius: hasAoeShield ? (ring >= 4 ? 105 : 95) : undefined,
+      aoeShieldDps: hasAoeShield ? Math.round((9 + ring * 3) * scale) : undefined,
       faction: 'bandit',
       disposition: 'hostile',
       provoked: false,
@@ -697,10 +722,10 @@ function maintainAmbientEnemies(
       angle: angle + Math.PI,
       hp,
       maxShield,
-      speed: ring === 1 ? 135 : 142 + ring * 10,
-      damage: ring === 1 ? 5 : 6 + ring * 3,
-      range: usesMissile ? 390 : 320,
-      fireRate: ring === 1 ? 1.0 : usesMissile ? 0.95 : 1.25,
+      speed: ring === 1 ? 135 : 142 + ring * 11,
+      damage: ring === 1 ? 5 : Math.round((6 + ring * 3.2) * scale),
+      range: usesMissile ? 405 : usesRail ? 410 : 330,
+      fireRate: ring === 1 ? 1.0 : usesMissile ? 0.98 : ring >= 4 ? 1.42 : 1.28,
       fireCooldown: 0.55,
       tier: ring,
       homeX: x,
@@ -709,7 +734,7 @@ function maintainAmbientEnemies(
       destY: dest.y,
       stolenCargo: isSmuggler
         ? [{ id: 'contraband', amount: 1 }]
-        : rng.next() < 0.2
+        : rng.next() < 0.22
           ? [
               {
                 id: rng.pick(['silica', 'helium', 'alloys'] as const),
@@ -806,6 +831,7 @@ function detonateMine(
   emit({
     kind: 'alert',
     text: 'Orbital mine detonated!',
+    suppressToast: true,
     sfx: 'explode',
     worldX: mine.x,
     worldY: mine.y,
@@ -910,6 +936,7 @@ function tickMines(
           emit({
             kind: 'alert',
             text: `Proximity mine armed near ${planet.name}!`,
+            suppressToast: true,
             sfx: 'alert',
             worldX: mine.x,
             worldY: mine.y,
@@ -1100,6 +1127,28 @@ export function tickCombat(
 
     revealFogAt(state, player.x, player.y, stats.scanRadius);
 
+    // Ring Hazard: entering a frontier ring beyond unlocked shielding damages shield first, then hull
+    const currentRing = getRingAtPosition(player.x, player.y);
+    const maxSafeRing = getMaxSafeRing(state.unlockedTechs);
+    if (currentRing > maxSafeRing) {
+      const tierExcess = currentRing - maxSafeRing;
+      const hazardDps = 14 + tierExcess * 12;
+      player.shieldCooldown = Math.max(player.shieldCooldown, 3.0);
+      let rem = hazardDps * dt;
+      if (player.shield > 0) {
+        const absorbed = Math.min(player.shield, rem);
+        player.shield -= absorbed;
+        rem -= absorbed;
+      }
+      if (rem > 0) {
+        player.hp -= rem;
+      }
+      if (player.hp <= 0) {
+        handlePlayerDeath(state, player, null, rng, nextId, emit);
+        continue;
+      }
+    }
+
     player.shieldCooldown = Math.max(0, player.shieldCooldown - dt);
     if (player.shieldCooldown <= 0 && player.shield < stats.maxShield) {
       player.shield = Math.min(stats.maxShield, player.shield + 8 * dt);
@@ -1278,6 +1327,7 @@ export function tickCombat(
           target.player.x - planet.x,
         );
         const speed = 520;
+        const scale = tierDifficultyScale(planet.ring);
         state.projectiles.push({
           id: nextId('proj'),
           ownerId: planet.id,
@@ -1288,10 +1338,10 @@ export function tickCombat(
           y: planet.y + Math.sin(aim) * (planet.radius + 6),
           vx: Math.cos(aim) * speed,
           vy: Math.sin(aim) * speed,
-          damage: 10 + planet.ring * 4,
+          damage: Math.round((10 + planet.ring * 4) * scale),
           ttl: 1.2,
         });
-        planet.turretCooldown = 1.15;
+        planet.turretCooldown = planet.ring >= 4 ? 0.92 : 1.15;
       }
     } else if (planet.owner === 'player' && (planet.defenseLevel ?? 0) > 0) {
       const spec = PLANET_DEFENSE_LEVELS[planet.defenseLevel];
@@ -1485,6 +1535,7 @@ export function tickCombat(
           emit({
             kind: 'alert',
             text: `${enemy.name} detected illegal contraband and turned hostile!`,
+            suppressToast: true,
             sfx: 'alert',
             worldX: enemy.x,
             worldY: enemy.y,
@@ -2069,6 +2120,7 @@ export function tickCombat(
                 emit({
                   kind: 'alert',
                   text: `${defShip.name} destroyed! Colony hangar preparing replacement.`,
+                  suppressToast: true,
                   sfx: 'explode',
                   worldX: defShip.x,
                   worldY: defShip.y,

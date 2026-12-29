@@ -20,7 +20,6 @@ import type {
   PlayerShip,
   RawResourceId,
   ResourceDeposit,
-  ResourceQuality,
   ShipPart,
   Station,
 } from '../core/types';
@@ -29,8 +28,10 @@ import {
   createDreadnoughtShip,
   createEnemyShip,
   createPackSquad,
+  createScoutShip,
   qualityForRing,
   spawnPlanetMines,
+  tierDifficultyScale,
 } from './enemyFactory';
 import {
   computeShipStats,
@@ -82,31 +83,18 @@ const RING_SPECS: {
   { ring: 4, count: 4, minR: 3050, maxR: 3500 },
 ];
 
-function rollPurityForRing(
+function rollPurityRatingForRing(
   rng: SeededRng,
   ring: number,
   isPrimaryBiomeRes: boolean,
-): ResourceQuality {
-  const r = rng.next() + (isPrimaryBiomeRes ? 0.16 : 0);
-  if (ring === 1) {
-    if (r >= 0.92) return 'high';
-    if (r >= 0.45) return 'normal';
-    return 'low';
-  }
-  if (ring === 2) {
-    if (r >= 0.78) return 'high';
-    if (r >= 0.32) return 'normal';
-    return 'low';
-  }
-  if (ring === 3) {
-    if (r >= 0.56) return 'high';
-    if (r >= 0.18) return 'normal';
-    return 'low';
-  }
-  // Ring 4
-  if (r >= 0.42) return 'high';
-  if (r >= 0.1) return 'normal';
-  return 'low';
+): number {
+  let raw = 0.25;
+  if (ring === 1) raw = rng.range(0.2, 0.52);
+  else if (ring === 2) raw = rng.range(0.3, 0.66);
+  else if (ring === 3) raw = rng.range(0.42, 0.78);
+  else raw = rng.range(0.54, 0.88);
+  if (isPrimaryBiomeRes) raw += 0.12;
+  return Math.round(Math.max(0.15, Math.min(0.9, raw)) * 100) / 100;
 }
 
 function makeDeposits(
@@ -131,21 +119,34 @@ function makeDeposits(
   const deposits = {} as Record<RawResourceId, ResourceDeposit>;
   for (const res of RAW_RESOURCES) {
     const isPrimary = primarySet.has(res);
-    const probability = isPrimary
-      ? Number(rng.range(0.68, 0.95).toFixed(2))
-      : Number(rng.range(0.25, 0.55).toFixed(2));
-    const purity = rollPurityForRing(rng, ring, isPrimary);
-    deposits[res] = { probability, purity };
+    const ratePerSec = isPrimary
+      ? Number(rng.range(0.24, 0.42).toFixed(2))
+      : Number(rng.range(0.08, 0.18).toFixed(2));
+    const purityRating = rollPurityRatingForRing(rng, ring, isPrimary);
+    // Level 1 colonies start at Low or Normal quality; upgrading rolls purityRating to step up (max High)
+    const normalChance = Math.min(0.8, purityRating * (isPrimary ? 1.05 : 0.75));
+    const baseQuality: 'low' | 'normal' =
+      rng.next() < normalChance ? 'normal' : 'low';
+    deposits[res] = {
+      ratePerSec,
+      purityRating,
+      baseQuality,
+      quality: baseQuality,
+    };
   }
 
   if (isHomeworld) {
     deposits.silica = {
-      probability: Math.max(deposits.silica.probability, 0.84),
-      purity: deposits.silica.purity === 'low' ? 'normal' : deposits.silica.purity,
+      ratePerSec: Math.max(deposits.silica.ratePerSec, 0.36),
+      purityRating: Math.max(deposits.silica.purityRating, 0.55),
+      baseQuality: 'normal',
+      quality: 'normal',
     };
     deposits.helium = {
-      probability: Math.max(deposits.helium.probability, 0.65),
-      purity: deposits.helium.purity,
+      ratePerSec: Math.max(deposits.helium.ratePerSec, 0.22),
+      purityRating: Math.max(deposits.helium.purityRating, 0.4),
+      baseQuality: deposits.helium.baseQuality,
+      quality: deposits.helium.baseQuality,
     };
   }
 
@@ -413,8 +414,8 @@ export function createInitialGameState(
       const deposits = makeDeposits(rng, biome, spec.ring, isHomeworld);
       const initialStockpile = emptyCargo();
       if (isHomeworld) {
-        addCargo(initialStockpile, 'silica', 6, deposits.silica.purity);
-        addCargo(initialStockpile, 'helium', 4, deposits.helium.purity);
+        addCargo(initialStockpile, 'silica', 6, deposits.silica.quality);
+        addCargo(initialStockpile, 'helium', 4, deposits.helium.quality);
       }
 
       const factionPrefix = playerFaction.name.split(' ')[0] || 'Frontier';
@@ -432,8 +433,7 @@ export function createInitialGameState(
         owner,
         focus,
         harvestResources: isHomeworld ? ['silica'] : [],
-        scienceBranch: null,
-        scienceTargetTechId: null,
+        harvestAccumulators: {},
         colonyTier: 1,
         defenseLevel,
         defenseHp,
@@ -682,83 +682,99 @@ export function createInitialGameState(
     );
   }
 
-  // Raider Garrison patrols on Bandit Holdout planets
+  // Raider Garrison patrols on Bandit Holdout planets (2 garrisons on Ring 3-4)
   let gaveAoeMissile = false;
   for (const planet of planets) {
     if (planet.ring >= 2 && planet.owner === 'bandit') {
       const tier = planet.ring;
-      const hp = 72 + tier * 34;
-      const maxShield = 22 + tier * 12;
-      const a = rng.range(0, Math.PI * 2);
-      const ex = planet.x + Math.cos(a) * (planet.orbitRadius + 60);
-      const ey = planet.y + Math.sin(a) * (planet.orbitRadius + 60);
-      const useSpecial = !gaveAoeMissile && (planet.ring === 2 || planet.ring === 3);
-      if (useSpecial) gaveAoeMissile = true;
-      enemies.push(
-        createEnemyShip({
-          id: nextId('enemy'),
-          name: 'Raider Garrison',
-          kind: 'patrol',
-          enemyClass: 'standard',
-          weaponArchetype: useSpecial || tier >= 3 ? 'missile' : 'pulse',
-          faction: 'bandit',
-          disposition: 'hostile',
-          provoked: false,
-          aoeShieldRadius: useSpecial ? 95 : undefined,
-          aoeShieldDps: useSpecial ? 11 : undefined,
-          x: ex,
-          y: ey,
-          angle: a + Math.PI / 2,
-          hp,
-          maxShield,
-          speed: 150 + tier * 9,
-          damage: 8 + tier * 3,
-          range: 345,
-          fireRate: 1.3,
-          fireCooldown: 0.5,
-          tier,
-          homeX: planet.x,
-          homeY: planet.y,
-          stolenCargo: [],
-        }),
-      );
+      const scale = tierDifficultyScale(tier);
+      const garrisonCount = tier >= 3 ? 2 : 1;
+      for (let g = 0; g < garrisonCount; g++) {
+        const hp = Math.round((72 + tier * 34) * scale);
+        const maxShield = Math.round((22 + tier * 12) * scale);
+        const a = rng.range(0, Math.PI * 2) + g * Math.PI;
+        const ex = planet.x + Math.cos(a) * (planet.orbitRadius + 60);
+        const ey = planet.y + Math.sin(a) * (planet.orbitRadius + 60);
+        const useSpecial = !gaveAoeMissile && (planet.ring === 2 || planet.ring === 3);
+        if (useSpecial) gaveAoeMissile = true;
+        enemies.push(
+          createEnemyShip({
+            id: nextId('enemy'),
+            name: tier >= 4 ? 'Elite Raider Garrison' : 'Raider Garrison',
+            kind: 'patrol',
+            enemyClass: 'standard',
+            weaponArchetype: useSpecial || tier >= 3 ? (g === 1 && tier >= 4 ? 'rail' : 'missile') : 'pulse',
+            faction: 'bandit',
+            disposition: 'hostile',
+            provoked: false,
+            aoeShieldRadius: useSpecial || (tier >= 4 && g === 0) ? 98 : undefined,
+            aoeShieldDps: useSpecial || (tier >= 4 && g === 0) ? Math.round((11 + tier * 3) * scale) : undefined,
+            x: ex,
+            y: ey,
+            angle: a + Math.PI / 2,
+            hp,
+            maxShield,
+            speed: 150 + tier * 10,
+            damage: Math.round((8 + tier * 3.2) * scale),
+            range: tier >= 3 ? 385 : 345,
+            fireRate: tier >= 4 ? 1.45 : 1.3,
+            fireCooldown: 0.5,
+            tier,
+            homeX: planet.x,
+            homeY: planet.y,
+            stolenCargo: [],
+          }),
+        );
+      }
     }
   }
 
-  // Deep-space roaming bandits & smugglers in Rings 2-4 (2 ships)
-  for (let i = 0; i < 2; i++) {
-    const ring = i === 0 && !gaveAoeMissile ? 2 : rng.int(2, 4);
+  // Deep-space roaming bandits & smugglers across Rings 2-4 (denser & tougher in Rings 3-4)
+  const roamingRings = [2, 2, 3, 3, 3, 4, 4, 4, 4];
+  for (let i = 0; i < roamingRings.length; i++) {
+    const ring = roamingRings[i];
+    const scale = tierDifficultyScale(ring);
     const a = rng.range(0, Math.PI * 2);
     const r = rng.range(1200 + (ring - 2) * 800, 1700 + (ring - 2) * 850);
     const ex = Math.round(Math.cos(a) * r);
     const ey = Math.round(Math.sin(a) * r);
     const dest = pickHostileDest();
-    const isSmuggler = rng.next() < 0.45;
-    const hp = 68 + ring * 38;
+    if (ring >= 3 && i % 3 === 2) {
+      enemies.push(createScoutShip(rng, nextId, ring, ex, ey, dest));
+      continue;
+    }
+    const isSmuggler = ring <= 3 && rng.next() < 0.3;
+    const hp = Math.round((68 + ring * 38) * scale);
     const useAoeFallback = i === 0 && !gaveAoeMissile;
     if (useAoeFallback) gaveAoeMissile = true;
-    const maxShield = isSmuggler || useAoeFallback ? 18 + ring * 8 : 0;
+    const hasAoe = useAoeFallback || (!isSmuggler && ring >= 4 && rng.next() < 0.4);
+    const usesMissile = !isSmuggler && (useAoeFallback || (ring >= 3 && rng.next() < 0.45));
+    const maxShield = isSmuggler || hasAoe || ring >= 3 ? Math.round((18 + ring * 8) * scale) : 0;
     enemies.push(
       createEnemyShip({
         id: nextId('enemy'),
-        name: isSmuggler ? 'Shadow Smuggler' : 'Dusk Raider',
+        name: isSmuggler
+          ? 'Shadow Smuggler'
+          : ring >= 4
+            ? 'Void Marauder'
+            : 'Dusk Raider',
         kind: isSmuggler ? 'smuggler' : 'bandit',
         enemyClass: 'standard',
-        weaponArchetype: useAoeFallback ? 'missile' : 'pulse',
+        weaponArchetype: usesMissile ? 'missile' : ring >= 4 ? 'rail' : 'pulse',
         faction: 'bandit',
         disposition: 'hostile',
         provoked: false,
-        aoeShieldRadius: useAoeFallback ? 95 : undefined,
-        aoeShieldDps: useAoeFallback ? 11 : undefined,
+        aoeShieldRadius: hasAoe ? (ring >= 4 ? 105 : 95) : undefined,
+        aoeShieldDps: hasAoe ? Math.round((11 + ring * 3) * scale) : undefined,
         x: ex,
         y: ey,
         angle: a,
         hp,
         maxShield,
-        speed: 158 + ring * 10,
-        damage: 9 + ring * 3,
-        range: 335,
-        fireRate: 1.35,
+        speed: 158 + ring * 11,
+        damage: Math.round((9 + ring * 3.2) * scale),
+        range: usesMissile ? 405 : ring >= 4 ? 395 : 335,
+        fireRate: ring >= 4 ? 1.45 : 1.35,
         fireCooldown: 0.55,
         tier: ring,
         homeX: ex,
@@ -767,7 +783,7 @@ export function createInitialGameState(
         destY: dest.y,
         stolenCargo: isSmuggler
           ? [{ id: 'contraband', amount: 1 }]
-          : rng.next() < 0.2
+          : rng.next() < 0.24
             ? [
                 {
                   id: rng.pick(['silica', 'aether', 'alloys'] as const),
@@ -780,22 +796,34 @@ export function createInitialGameState(
     );
   }
 
-  // Ring 2-3 Pack Squad (2 ships)
-  {
+  // Pack Squads: Ring 2 (2 ships), Ring 3 (3 ships), Ring 4 (2 squads of 3-4 ships)
+  const packSpecs: { tier: number; minR: number; maxR: number; count: number }[] = [
+    { tier: 2, minR: 1350, maxR: 1750, count: 2 },
+    { tier: 3, minR: 2150, maxR: 2650, count: 3 },
+    { tier: 4, minR: 3000, maxR: 3450, count: 3 },
+    { tier: 4, minR: 3100, maxR: 3550, count: 4 },
+  ];
+  for (const ps of packSpecs) {
     const packAngle = rng.range(0, Math.PI * 2);
-    const packR = rng.range(1550, 2400);
+    const packR = rng.range(ps.minR, ps.maxR);
     const packX = Math.round(Math.cos(packAngle) * packR);
     const packY = Math.round(Math.sin(packAngle) * packR);
-    enemies.push(...createPackSquad(rng, nextId, 2, packX, packY, pickHostileDest(), 2));
+    enemies.push(...createPackSquad(rng, nextId, ps.tier, packX, packY, pickHostileDest(), ps.count));
   }
 
-  // Ring 3-4 Dreadnought
-  {
-    const dreadAngle = rng.range(0, Math.PI * 2);
-    const dreadR = rng.range(2450, 3250);
+  // Ring 3 & Ring 4 Dreadnoughts (1 in Ring 3, 2 in Ring 4)
+  const dreadSpecs: { tier: number; minR: number; maxR: number }[] = [
+    { tier: 3, minR: 2250, maxR: 2700 },
+    { tier: 4, minR: 3050, maxR: 3450 },
+    { tier: 4, minR: 3150, maxR: 3550 },
+  ];
+  for (let i = 0; i < dreadSpecs.length; i++) {
+    const ds = dreadSpecs[i];
+    const dreadAngle = rng.range(0, Math.PI * 2) + i * 2.1;
+    const dreadR = rng.range(ds.minR, ds.maxR);
     const dreadX = Math.round(Math.cos(dreadAngle) * dreadR);
     const dreadY = Math.round(Math.sin(dreadAngle) * dreadR);
-    enemies.push(createDreadnoughtShip(rng, nextId, 3, dreadX, dreadY, pickHostileDest()));
+    enemies.push(createDreadnoughtShip(rng, nextId, ds.tier, dreadX, dreadY, pickHostileDest()));
   }
 
   const state: GameState = {
@@ -820,15 +848,17 @@ export function createInitialGameState(
     routes: [],
     routeRoundRobin: {},
     worldEvents: [],
-    eventSpawnCooldown: 24,
+    eventSpawnCooldown: 90,
     unlockedTechs: [],
     techProgress: {},
+    activeResearchTechId: null,
+    activeResearchPlanetId: null,
     fogRevealPoints: [],
     victoryAchieved: false,
     victoryDismissed: false,
     nextEntitySeq: entitySeq,
     raidCooldown: 120,
-    patrolSpawnCooldown: 28,
+    patrolSpawnCooldown: 24,
   };
 
   const seqNextId = (prefix: string): string => `${prefix}_${state.nextEntitySeq++}`;

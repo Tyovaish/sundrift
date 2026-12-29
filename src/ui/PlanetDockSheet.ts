@@ -13,7 +13,6 @@ import {
   QUALITY_META,
   QUALITY_ORDER,
   QUALITY_RANK,
-  QUALITY_UPGRADE_SPECS,
   RARITY_META,
   RATED_RESOURCES,
   RAW_RESOURCES,
@@ -28,11 +27,9 @@ import {
 import type {
   ColonyFocus,
   GameState,
-  HarvestBidTier,
   PartSlotType,
   Planet,
   PlayerShip,
-  RatedResourceId,
   RawResourceId,
   ResourceId,
   ResourceQuality,
@@ -50,8 +47,8 @@ import {
   getCombinedResourceTotalAtLeastQuality,
   getCrateIngredientCosts,
   getEffectiveHarvestQuality,
+  getEffectiveHarvestRatePerSec,
   getFocusSwitchCost,
-  getHarvestingMaxQuality,
   getManufacturingMaxQuality,
   getMaxHarvestSlots,
   getPlanetDefenseUpgradeCost,
@@ -63,7 +60,6 @@ import {
   getUpgradeColonyCost,
 } from '../sim/colonies';
 import {
-  getHarvestConversionQuote,
   getLocationById,
   getResourcePrice,
   getStationCargoPreview,
@@ -71,7 +67,7 @@ import {
 } from '../sim/economy';
 import { computeShipStats, formatPartSummary } from '../sim/lootGen';
 import {
-  getScienceBranchSwitchCost,
+  getActiveResearchPlanet,
   getTechProgress,
   hasTech,
 } from '../sim/techTree';
@@ -106,7 +102,8 @@ export class PlanetDockSheet {
   private activeTab: DockTab = 'trade';
   private selectedFocus: ColonyFocus = 'harvesting';
   private pendingFocusSwitch: ColonyFocus | null = null;
-  private pendingScienceBranchSwitch: TechBranch | null = null;
+  private selectedScienceBranch: TechBranch = 'ring_nav';
+  private pendingTechSwitchId: string | null = null;
   private selectedMfgQuality: ResourceQuality = 'low';
   private selectedStationQuality: ResourceQuality = 'normal';
   private useQuantumRelicForCrate: Record<PartSlotType, boolean> = {
@@ -136,7 +133,7 @@ export class PlanetDockSheet {
     if (locationId && locationId !== this.locationId) {
       this.locationId = locationId;
       this.pendingFocusSwitch = null;
-      this.pendingScienceBranchSwitch = null;
+      this.pendingTechSwitchId = null;
       if (isPlanet) {
         this.selectedMfgQuality = getManufacturingMaxQuality(loc);
         if (
@@ -210,7 +207,7 @@ export class PlanetDockSheet {
             : loc.focus === 'manufacturing'
               ? 'Manufacture'
               : 'Research'
-        : 'Trade';
+        : 'Overview';
 
     const tabsHtml = isPlanet
       ? `
@@ -292,7 +289,7 @@ export class PlanetDockSheet {
     const loc = getLocationById(state, locationId);
     const cargoSig = JSON.stringify(player.cargo);
     const invSig = player.inventory.map((x) => x.id).join(',');
-    const techSig = `${state.unlockedTechs.join(',')}:${JSON.stringify(state.techProgress ?? {})}`;
+    const techSig = `${state.activeResearchTechId ?? ''}:${state.activeResearchPlanetId ?? ''}:${state.unlockedTechs.join(',')}:${JSON.stringify(state.techProgress ?? {})}`;
     const qrlSig = MANUFACTURING_CRATE_SLOT_ORDER.map((s) =>
       this.useQuantumRelicForCrate[s] ? '1' : '0',
     ).join('');
@@ -300,137 +297,117 @@ export class PlanetDockSheet {
     if (isPlanet) {
       const p = loc as Planet;
       const stockSig = JSON.stringify(p.stockpile);
-      return `${this.activeTab}:${this.selectedFocus}:${this.pendingFocusSwitch ?? ''}:${this.pendingScienceBranchSwitch ?? ''}:${this.selectedMfgQuality}:${qrlSig}:${Math.floor(player.credits)}:${Math.round(player.hp)}:${cargoSig}:${invSig}:${techSig}:${p.probed}:${p.owner}:${p.focus}:${p.scienceBranch ?? ''}:${p.scienceTargetTechId ?? ''}:${(p.harvestResources ?? []).join(',')}:${p.colonyTier}:${p.defenseLevel ?? 0}:${Math.round(p.defenseHp)}:${p.hasRelay}:${stockSig}`;
+      const accumSig = (p.harvestResources ?? [])
+        .map((r) => `${r}:${Math.round((p.harvestAccumulators?.[r] ?? 0) * 10)}:${p.deposits[r].quality}`)
+        .join(',');
+      return `${this.activeTab}:${this.selectedFocus}:${this.pendingFocusSwitch ?? ''}:${this.selectedScienceBranch}:${this.pendingTechSwitchId ?? ''}:${this.selectedMfgQuality}:${qrlSig}:${Math.floor(player.credits)}:${Math.round(player.hp)}:${cargoSig}:${invSig}:${techSig}:${p.probed}:${p.owner}:${p.focus}:${(p.harvestResources ?? []).join(',')}:${accumSig}:${p.colonyTier}:${p.defenseLevel ?? 0}:${Math.round(p.defenseHp)}:${p.hasRelay}:${stockSig}`;
     }
     return `${this.activeTab}:${this.selectedStationQuality}:${Math.floor(player.credits)}:${Math.round(player.hp)}:${cargoSig}:${invSig}:${techSig}:${loc.shopParts.map((sp) => sp.id).join(',')}`;
   }
 
   /**
-   * Colony-tab-only control: pick or switch the Science colony's research tree specialization.
-   * Selecting next research / funding tiers happens exclusively in the Research tab.
-   */
-  private renderScienceBranchSelector(
-    player: PlayerShip,
-    planet: Planet,
-  ): string {
-    const switchCost = getScienceBranchSwitchCost(planet);
-    const activeBranch = planet.scienceBranch;
-
-    const branchBtns = TECH_BRANCH_ORDER.map((branch) => {
-      const meta = TECH_BRANCH_META[branch];
-      const isActive = activeBranch === branch;
-      const confirming = this.pendingScienceBranchSwitch === branch;
-      if (isActive) {
-        return `
-          <button type="button" class="sd-btn sm sage" disabled style="border-color:${esc(meta.color)};">
-            ${esc(meta.short)} ACTIVE
-          </button>
-        `;
-      }
-      if (activeBranch === null) {
-        return `
-          <button type="button" class="sd-btn sm amber" data-confirm-sci-branch="${esc(branch)}">
-            ${esc(meta.short)} (Free)
-          </button>
-        `;
-      }
-      if (confirming) {
-        const canAfford = player.credits >= switchCost;
-        return `
-          <button type="button" class="sd-btn sm danger" data-confirm-sci-branch="${esc(branch)}" ${canAfford ? '' : 'disabled'}>
-            Confirm (-${switchCost}CR)
-          </button>
-        `;
-      }
-      return `
-        <button type="button" class="sd-btn sm" data-stage-sci-branch="${esc(branch)}">
-          ${esc(meta.short)} (-${switchCost}CR)
-        </button>
-      `;
-    }).join('');
-
-    return `
-      <div class="sd-card" style="padding:10px 11px;border-color:rgba(136,183,196,0.55);">
-        <div class="sd-between">
-          <div class="sd-row" style="gap:6px;">
-            ${getColonyFocusIconSvg('science', 15)}
-            <span class="sd-title" style="color:#88b7c4;">Research Specialization</span>
-          </div>
-          <span class="sd-badge ${activeBranch ? 'ice' : 'amber'}">
-            ${activeBranch ? esc(TECH_BRANCH_META[activeBranch].short) : 'Not Selected'}
-          </span>
-        </div>
-        <div class="sd-sub" style="font-size:11px;margin:4px 0 8px;">
-          ${
-            activeBranch
-              ? `Switching specialization later costs ${switchCost} CR. Select active research technologies in the <strong>Research</strong> tab.`
-              : `Choose a tech tree for this Science colony (first choice is free; switching later costs ${120 + planet.ring * 50} CR).`
-          }
-        </div>
-        <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;">
-          ${branchBtns}
-        </div>
-      </div>
-    `;
-  }
-
-  /**
-   * Research-tab view: shows ALL tiers (Tier 1, 2, 3) of the colony's focused research tree,
-   * including locked tiers with explicit prerequisite upgrade + Quantum Relic requirements.
+   * Science Research Console (Colony Dock Only):
+   * Schedules a single global technology across all 5 tech sections.
+   * Switching away from a tech with applied Quantum Relics warns and requires confirmation.
    */
   private renderScienceResearchTiers(
     state: GameState,
     player: PlayerShip,
     planet: Planet,
   ): string {
-    const activeBranch = planet.scienceBranch;
     const vaultRelics = planet.stockpile.relics ?? 0;
     const cargoRelics = player.cargo.relics ?? 0;
     const totalRelicsAvail = vaultRelics + cargoRelics;
 
-    if (!activeBranch) {
-      return `
-        <div class="sd-card amber" style="padding:12px;">
-          <div class="sd-row" style="gap:6px;">
-            ${getColonyFocusIconSvg('science', 16)}
-            <span class="sd-title">Choose a Research Specialization (Free)</span>
+    const activeTechId = state.activeResearchTechId;
+    const activeNode = activeTechId
+      ? TECH_TREE.find((t) => t.id === activeTechId) ?? null
+      : null;
+    const activeProgress = activeTechId ? getTechProgress(state, activeTechId) : 0;
+    const activePlanet = getActiveResearchPlanet(state);
+
+    let activeCardHtml = '';
+    if (activeNode) {
+      const remaining = Math.max(0, activeNode.costRelics - activeProgress);
+      const pct = Math.min(
+        100,
+        Math.round((activeProgress / Math.max(1, activeNode.costRelics)) * 100),
+      );
+      const activeBranchMeta = TECH_BRANCH_META[activeNode.branch];
+      activeCardHtml = `
+        <div class="sd-card amber" style="padding:10px 11px;border-color:${esc(activeBranchMeta.color)}88;">
+          <div class="sd-between">
+            <div class="sd-row" style="gap:6px;min-width:0;">
+              ${getColonyFocusIconSvg('science', 15)}
+              <span class="sd-title" style="font-size:13px;">${esc(activeNode.name)}</span>
+            </div>
+            <span class="sd-badge ice">ACTIVE · ${activeProgress}/${activeNode.costRelics} QRL</span>
           </div>
-          <p class="sd-sub" style="margin:6px 0 10px;">
-            Pick a tech tree for <strong>${esc(planet.name)}</strong> to begin researching right away. Switching specialization later costs ${120 + planet.ring * 50} CR.
-          </p>
-          <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;">
-            ${TECH_BRANCH_ORDER.map((branch) => {
-              const meta = TECH_BRANCH_META[branch];
-              return `
-                <button type="button" class="sd-btn sm amber" data-confirm-sci-branch="${esc(branch)}">
-                  ${esc(meta.short)}
-                </button>
-              `;
-            }).join('')}
+          <div class="sd-sub" style="font-size:11px;margin-top:3px;">
+            ${esc(activeNode.description)}
+            ${activePlanet ? `<br/>Actively researching at <strong>${esc(activePlanet.name)}</strong>.` : ''}
+          </div>
+          <div class="sd-bar-track" style="margin-top:6px;">
+            <div class="sd-bar-fill" style="width:${pct}%;background:${esc(activeBranchMeta.color)};"></div>
+          </div>
+          <div class="sd-between" style="margin-top:8px;">
+            <span class="sd-sub" style="font-size:10.5px;">
+              Auto-feeds lab QRL · Avail: <strong>${totalRelicsAvail} QRL</strong>
+            </span>
+            <div class="sd-row" style="gap:5px;">
+              <button type="button" class="sd-btn sm sage" data-fund-sci="1" ${totalRelicsAvail >= 1 ? '' : 'disabled'}>
+                +1 QRL
+              </button>
+              ${
+                remaining > 1
+                  ? `<button type="button" class="sd-btn sm primary" data-fund-sci="${remaining}" ${totalRelicsAvail >= 1 ? '' : 'disabled'}>
+                      ${totalRelicsAvail >= remaining ? `Complete (${remaining} QRL)` : `Fund +${totalRelicsAvail}`}
+                    </button>`
+                  : ''
+              }
+            </div>
+          </div>
+        </div>
+      `;
+    } else {
+      activeCardHtml = `
+        <div class="sd-card amber" style="padding:10px 11px;">
+          <div class="sd-row" style="gap:6px;">
+            ${getColonyFocusIconSvg('science', 15)}
+            <span class="sd-title">No Active Research Scheduled</span>
+          </div>
+          <div class="sd-sub" style="font-size:11px;margin-top:4px;">
+            Select any available technology below to schedule research. Only one technology can be researched at a time — switching later discards any Quantum Relics already applied.
           </div>
         </div>
       `;
     }
 
-    const branchMeta = TECH_BRANCH_META[activeBranch];
-    const branchNodes = TECH_TREE.filter((t) => t.branch === activeBranch);
-    const unlockedCount = branchNodes.filter((t) => hasTech(state, t.id)).length;
+    const branchTabs = TECH_BRANCH_ORDER.map((branch) => {
+      const meta = TECH_BRANCH_META[branch];
+      const total = TECH_TREE.filter((t) => t.branch === branch).length;
+      const done = TECH_TREE.filter((t) => t.branch === branch && hasTech(state, t.id)).length;
+      return `
+        <button type="button" class="sd-tab ${this.selectedScienceBranch === branch ? 'active' : ''}" data-sci-branch-tab="${esc(branch)}" style="flex-direction:column;gap:1px;padding:5px 3px;font-size:10px;">
+          <span>${esc(meta.short)}</span>
+          <span class="sd-mono" style="font-size:9px;opacity:0.8;">${done}/${total}</span>
+        </button>
+      `;
+    }).join('');
 
-    const tiersHtml = ([1, 2, 3] as const)
+    const branchMeta = TECH_BRANCH_META[this.selectedScienceBranch];
+    const branchNodes = TECH_TREE.filter((t) => t.branch === this.selectedScienceBranch);
+    const tiers = Array.from(new Set(branchNodes.map((n) => n.tier))).sort((a, b) => a - b);
+
+    const tiersHtml = tiers
       .map((tier) => {
         const tierNodes = branchNodes.filter((t) => t.tier === tier);
-        if (tierNodes.length === 0) return '';
-
         const cardsHtml = tierNodes
           .map((node) => {
             const unlocked = hasTech(state, node.id);
             const prereqsMet = node.requires.every((reqId) => hasTech(state, reqId));
-            const isTarget = !unlocked && planet.scienceTargetTechId === node.id;
+            const isTarget = !unlocked && activeTechId === node.id;
             const progress = getTechProgress(state, node.id);
-            const remaining = Math.max(0, node.costRelics - progress);
-            const pct = unlocked
-              ? 100
-              : Math.min(100, Math.round((progress / Math.max(1, node.costRelics)) * 100));
 
             if (unlocked) {
               return `
@@ -462,12 +439,11 @@ export class PlanetDockSheet {
                   </div>
                   <div class="sd-sub" style="font-size:11px;margin-top:3px;">${esc(node.description)}</div>
                   <div style="margin-top:6px;padding-top:5px;border-top:1px solid rgba(242,231,211,0.08);">
-                    <div class="sd-sub" style="font-size:10px;color:#a9b0c2;margin-bottom:4px;">Requirements to unlock:</div>
                     <div class="sd-row" style="gap:5px;flex-wrap:wrap;">
                       ${reqItems}
                       <span class="sd-badge ice" style="font-size:10px;gap:4px;">
                         ${getResourceIconSvg('relics', 11)}
-                        <span>${progress}/${node.costRelics} Quantum Relics</span>
+                        <span>${node.costRelics} QRL</span>
                       </span>
                     </div>
                   </div>
@@ -475,51 +451,36 @@ export class PlanetDockSheet {
               `;
             }
 
-            const fundControls = isTarget
-              ? `<div class="sd-between" style="margin-top:7px;">
-                  <span class="sd-sub" style="font-size:10px;">
-                    Auto-feeds vault QRL · Avail: ${totalRelicsAvail} QRL
-                  </span>
-                  <div class="sd-row" style="gap:5px;">
-                    <button type="button" class="sd-btn sm sage" data-fund-sci="1" ${totalRelicsAvail >= 1 ? '' : 'disabled'}>
-                      +1 QRL
-                    </button>
-                    ${
-                      remaining > 1
-                        ? `<button type="button" class="sd-btn sm primary" data-fund-sci="${remaining}" ${totalRelicsAvail >= 1 ? '' : 'disabled'}>
-                            ${totalRelicsAvail >= remaining ? `Complete (${remaining} QRL)` : `Fund +${totalRelicsAvail}`}
-                          </button>`
-                        : ''
-                    }
-                  </div>
-                </div>`
-              : `<div class="sd-between" style="margin-top:6px;">
-                  <span class="sd-row sd-mono" style="gap:4px;font-size:11px;color:#88b7c4;">
-                    ${getResourceIconSvg('relics', 12)}
-                    <span>${progress}/${node.costRelics} Quantum Relics</span>
-                  </span>
-                  <button type="button" class="sd-btn sm amber" data-set-sci-target="${esc(node.id)}">
-                    Research Next
-                  </button>
-                </div>`;
+            const wouldLoseRelics = Boolean(activeTechId && activeTechId !== node.id && activeProgress > 0);
+            const confirmingSwitch = this.pendingTechSwitchId === node.id;
+
+            let actionBtn = '';
+            if (isTarget) {
+              actionBtn = `<span class="sd-badge ice">Researching</span>`;
+            } else if (wouldLoseRelics && !confirmingSwitch) {
+              actionBtn = `<button type="button" class="sd-btn sm" data-stage-sci-target="${esc(node.id)}">Switch Tech</button>`;
+            } else if (wouldLoseRelics && confirmingSwitch) {
+              actionBtn = `<button type="button" class="sd-btn sm danger" data-set-sci-target="${esc(node.id)}">Confirm (Lose ${activeProgress} QRL)</button>`;
+            } else {
+              actionBtn = `<button type="button" class="sd-btn sm amber" data-set-sci-target="${esc(node.id)}">Schedule Research</button>`;
+            }
 
             return `
               <div class="sd-card ${isTarget ? 'amber' : ''}" style="padding:8px 10px;background:${isTarget ? 'rgba(38,44,62,0.95)' : 'rgba(18,22,34,0.8)'};">
                 <div class="sd-between">
                   <span class="sd-title" style="font-size:12px;">${esc(node.name)}</span>
                   <span class="sd-badge ${isTarget ? 'ice' : 'amber'}">
-                    ${isTarget ? `ACTIVE · ${progress}/${node.costRelics} QRL` : `Available · ${node.costRelics} QRL`}
+                    ${isTarget ? `${progress}/${node.costRelics} QRL` : `${node.costRelics} QRL`}
                   </span>
                 </div>
                 <div class="sd-sub" style="font-size:11px;margin-top:3px;">${esc(node.description)}</div>
-                ${
-                  isTarget || progress > 0
-                    ? `<div class="sd-bar-track" style="margin-top:6px;">
-                        <div class="sd-bar-fill" style="width:${pct}%;background:#88b7c4;"></div>
-                      </div>`
-                    : ''
-                }
-                ${fundControls}
+                <div class="sd-between" style="margin-top:7px;">
+                  <span class="sd-row sd-mono" style="gap:4px;font-size:11px;color:#88b7c4;">
+                    ${getResourceIconSvg('relics', 12)}
+                    <span>${progress}/${node.costRelics} Quantum Relics</span>
+                  </span>
+                  ${actionBtn}
+                </div>
               </div>
             `;
           })
@@ -533,16 +494,11 @@ export class PlanetDockSheet {
       .join('');
 
     return `
-      <div class="sd-card" style="padding:10px 11px;border-color:${esc(branchMeta.color)}88;">
-        <div class="sd-between">
-          <div class="sd-row" style="gap:6px;">
-            ${getColonyFocusIconSvg('science', 15)}
-            <span class="sd-title" style="color:${esc(branchMeta.color)};">${esc(branchMeta.name)} Tree</span>
-          </div>
-          <span class="sd-badge ice">${unlockedCount}/${branchNodes.length} Unlocked</span>
-        </div>
-        <div class="sd-sub" style="font-size:11px;margin-top:4px;">
-          Synthesized or deposited <strong>Quantum Relics</strong> fund the active technology automatically. Change specialization in the <strong>Colony</strong> tab.
+      ${activeCardHtml}
+      <div class="sd-card" style="padding:10px 11px;border-color:${esc(branchMeta.color)}66;">
+        <div class="sd-tabs" style="grid-template-columns:repeat(5,minmax(0,1fr));gap:3px;margin-bottom:8px;">${branchTabs}</div>
+        <div class="sd-sub" style="font-size:11px;color:${esc(branchMeta.color)};">
+          <strong>${esc(branchMeta.name)}:</strong> ${esc(branchMeta.desc)}
         </div>
         ${tiersHtml}
       </div>
@@ -559,7 +515,7 @@ export class PlanetDockSheet {
     isHostileShielded: boolean,
   ): string {
     const needsRepair = player.hp < maxHp - 0.5;
-    const freeSpace = cargoCap - cargoUsed;
+    // Hull repairs are restricted strictly to Trade Stations and player Manufacturing colonies
     const repairBtn = `
       <button type="button" class="sd-btn sage block" id="dock-repair" ${!isHostileShielded && needsRepair ? '' : 'disabled'}>
         Repair Hull (${Math.round(player.hp)}/${Math.round(maxHp)})
@@ -570,13 +526,13 @@ export class PlanetDockSheet {
       return `
         <div class="sd-card alert">
           <div class="sd-sub" style="color:#ffd1c7;">
-            Raider orbital defense shields are active. Neutralize defenses in orbit before docking to trade.
+            Raider orbital defense shields are active. Neutralize defenses in orbit before docking.
           </div>
         </div>
       `;
     }
 
-    // Case A: Manufacturing Colony -> 5 Slot-Specific Level-Gated Loot Crates + Vault
+    // Case A: Manufacturing Colony -> Hull Repair + 5 Slot-Specific Loot Crates
     if (planet.owner === 'player' && planet.focus === 'manufacturing') {
       return `
         ${repairBtn}
@@ -584,15 +540,12 @@ export class PlanetDockSheet {
       `;
     }
 
-    // Case B: Refining Colony -> Alloy Refinement ABOVE Upgrading Ores
+    // Case B: Refining Colony -> Alloy Smelter ONLY (no mineral quality upgrades, no hull repair)
     if (planet.owner === 'player' && planet.focus === 'refining') {
-      return `
-        ${repairBtn}
-        ${this.renderRefiningTrade(state, player, planet)}
-      `;
+      return this.renderRefiningTrade(state, player, planet);
     }
 
-    // Case C: Science Colony -> Full Research Tree (All Tiers) + Quantum Synthesis Lab (NO Credit Buy/Speedup)
+    // Case C: Science Colony -> Single-Queue Research Console + Quantum Synthesis Lab (no hull repair)
     if (planet.owner === 'player' && planet.focus === 'science') {
       const vaultUsed = getCargoUsed(planet.stockpile);
       const vaultCap = getColonyStorageCap(state, planet);
@@ -626,7 +579,6 @@ export class PlanetDockSheet {
       }).join('');
 
       return `
-        ${repairBtn}
         ${this.renderScienceResearchTiers(state, player, planet)}
         <div class="sd-card" style="padding:10px 11px;border-color:rgba(136,183,196,0.4);">
           <div class="sd-between">
@@ -670,14 +622,13 @@ export class PlanetDockSheet {
       `;
     }
 
-    // Case D: Neutral world -> Block ore purchases until colonized & harvesting selection made
+    // Case D: Neutral world -> Colonization prompt (no resource purchasing or hull repair)
     if (planet.owner !== 'player') {
       return `
-        ${repairBtn}
         <div class="sd-card amber" style="padding:12px;">
-          <div class="sd-title">No Harvesting Operations Active</div>
+          <div class="sd-title">Unclaimed Frontier World</div>
           <p class="sd-sub" style="margin:6px 0 10px;">
-            Raw ores cannot be purchased from a planet until it is colonized as a <strong>Harvesting Colony</strong> and an active harvest resource is selected.
+            Resources cannot be bought or sold at planetary outposts — visit <strong>Trade Space Stations</strong> for market trading and hull repairs. Use the <strong>Colony</strong> tab to survey &amp; colonize this world.
           </p>
           <button type="button" class="sd-btn primary block" data-dock-tab="colony">
             Open Colony Tab to Probe / Colonize
@@ -686,15 +637,18 @@ export class PlanetDockSheet {
       `;
     }
 
-    // Case E: Owned Harvesting Colony -> Must have an active harvesting selection first
+    // Case E: Owned Harvesting Colony -> Deterministic rate/sec generation overview (NO credit purchasing!)
     const activeHarvests = planet.harvestResources ?? [];
+    const vaultUsed = getCargoUsed(planet.stockpile);
+    const vaultCap = getColonyStorageCap(state, planet);
+    const stockEntries = listCargoEntries(planet.stockpile);
+
     if (activeHarvests.length === 0) {
       return `
-        ${repairBtn}
         <div class="sd-card amber" style="padding:12px;">
           <div class="sd-title">Select a Harvest Resource First</div>
           <p class="sd-sub" style="margin:6px 0 10px;">
-            This Harvesting Colony has no active ore selected yet. Pick a resource in the <strong>Colony</strong> tab to start mining and unlock local ore purchases.
+            This Harvesting Colony has no active ore selected yet. Pick a resource in the <strong>Colony</strong> tab to start continuous mining.
           </p>
           <button type="button" class="sd-btn primary block" data-dock-tab="colony">
             Choose Harvest Ore in Colony Tab
@@ -707,20 +661,14 @@ export class PlanetDockSheet {
       .map((resId) => {
         const meta = RESOURCES[resId];
         const deposit = planet.deposits[resId];
-        const purity = getEffectiveHarvestQuality(planet, resId);
-        const maxPurity = deposit.purity;
-        const isCapped = QUALITY_RANK[purity] < QUALITY_RANK[maxPurity];
-        const qMeta = QUALITY_META[purity];
-        const maxQMeta = QUALITY_META[maxPurity];
-        const held = getResourceCount(player.cargo, resId, purity);
-
-        const stdQuote = getHarvestConversionQuote(state, planet, resId, 'standard', player);
-        const ocQuote = getHarvestConversionQuote(state, planet, resId, 'overclocked', player);
-
-        const canStd1 = freeSpace >= 1 && player.credits >= stdQuote.unitPrice;
-        const canStd5 = freeSpace >= 5 && player.credits >= stdQuote.unitPrice * 5;
-        const canOc1 = freeSpace >= 1 && player.credits >= ocQuote.unitPrice;
-        const canOc5 = freeSpace >= 5 && player.credits >= ocQuote.unitPrice * 5;
+        const quality = getEffectiveHarvestQuality(planet, resId);
+        const qMeta = QUALITY_META[quality];
+        const ratePerSec = getEffectiveHarvestRatePerSec(state, planet, resId);
+        const accum = Math.max(0, Math.min(1, planet.harvestAccumulators?.[resId] ?? 0));
+        const accumPct = Math.round(accum * 100);
+        const purityPct = Math.round(deposit.purityRating * 100);
+        const inVault = getResourceCount(planet.stockpile, resId, quality);
+        const inHold = getResourceCount(player.cargo, resId, quality);
 
         return `
           <div class="sd-card sage" style="padding:10px 11px;">
@@ -729,33 +677,21 @@ export class PlanetDockSheet {
                 ${getResourceIconSvg(resId, 16)}
                 <span class="sd-title" style="color:${esc(meta.color)};">${esc(meta.name)}</span>
                 <span class="sd-badge ${esc(qMeta.badgeClass)}">${esc(qMeta.label)}</span>
-                ${isCapped ? `<span class="sd-badge" style="color:${esc(maxQMeta.color)};font-size:9px;">Max ${esc(maxQMeta.short)}</span>` : ''}
-                <span class="sd-badge sage">HARVESTING</span>
               </div>
-              <span class="sd-mono" style="font-size:12px;">Hold: <strong>${held}</strong></span>
+              <span class="sd-mono" style="font-size:12px;color:#7ea88e;font-weight:600;">+${ratePerSec.toFixed(2)}/s</span>
             </div>
-            <div class="sd-sub" style="font-size:11px;margin-top:4px;">
-              Deposit Yield: <strong>${Math.round(deposit.probability * 100)}%</strong>${isCapped ? ` · Colony Lv ${planet.colonyTier} caps harvest at <strong>${esc(qMeta.label)}</strong> (Planet Max: ${esc(maxQMeta.label)}).` : ' · Failed conversion rolls still consume credits.'}
+            <div style="margin-top:7px;">
+              <div class="sd-between" style="font-size:10.5px;color:#a9b0c2;">
+                <span>Next Whole Unit Progress</span>
+                <span class="sd-mono">${accumPct}%</span>
+              </div>
+              <div class="sd-bar-track" style="margin-top:3px;">
+                <div class="sd-bar-fill" style="width:${accumPct}%;background:${esc(meta.color)};"></div>
+              </div>
             </div>
-            <div class="sd-stack" style="gap:6px;margin-top:8px;">
-              <div class="sd-between" style="padding:6px 8px;border-radius:8px;background:rgba(16,19,29,0.6);">
-                <div class="sd-mono" style="font-size:11px;">
-                  <span style="color:#f2e7d3;">Standard</span> · <span style="color:#e8a863;">${stdQuote.unitPrice} CR</span> · <span style="color:#7ea88e;">${Math.round(stdQuote.successChance * 100)}% chance</span>
-                </div>
-                <div class="sd-row" style="gap:5px;">
-                  <button type="button" class="sd-btn sm" data-harvest-buy="${esc(resId)}" data-bid="standard" data-amt="1" ${canStd1 ? '' : 'disabled'}>×1</button>
-                  <button type="button" class="sd-btn sm" data-harvest-buy="${esc(resId)}" data-bid="standard" data-amt="5" ${canStd5 ? '' : 'disabled'}>×5</button>
-                </div>
-              </div>
-              <div class="sd-between" style="padding:6px 8px;border-radius:8px;background:rgba(46,35,24,0.45);border:1px solid rgba(232,168,99,0.22);">
-                <div class="sd-mono" style="font-size:11px;">
-                  <span style="color:#e8a863;">Overclocked</span> · <span style="color:#e8a863;">${ocQuote.unitPrice} CR</span> · <span style="color:#9bc4aa;">${Math.round(ocQuote.successChance * 100)}% chance</span>
-                </div>
-                <div class="sd-row" style="gap:5px;">
-                  <button type="button" class="sd-btn sm amber" data-harvest-buy="${esc(resId)}" data-bid="overclocked" data-amt="1" ${canOc1 ? '' : 'disabled'}>×1</button>
-                  <button type="button" class="sd-btn sm amber" data-harvest-buy="${esc(resId)}" data-bid="overclocked" data-amt="5" ${canOc5 ? '' : 'disabled'}>×5</button>
-                </div>
-              </div>
+            <div class="sd-between" style="margin-top:7px;font-size:11px;color:#a9b0c2;">
+              <span>Purity Upgrade Chance: <strong style="color:#f2e7d3;">${purityPct}%</strong>${quality === 'high' ? ' (Max Quality)' : ' on Lv-Up'}</span>
+              <span class="sd-mono">Vault ${inVault} · Hold ${inHold}</span>
             </div>
           </div>
         `;
@@ -764,63 +700,27 @@ export class PlanetDockSheet {
 
     return `
       <div class="sd-card" style="padding:9px 11px;">
-        <div class="sd-sub" style="font-size:11px;">
-          Only currently harvested resource(s) can be funded with credits here. Switch active harvest resources in the <strong>Colony</strong> tab. Sell cargo at <strong>Trade Space Stations</strong>.
-        </div>
-      </div>
-      ${repairBtn}
-      <div class="sd-stack">${rows}</div>
-    `;
-  }
-
-  private renderPurifyRow(
-    planet: Planet,
-    player: PlayerShip,
-    resId: RatedResourceId,
-    canLowToNrm: boolean,
-    canNrmToHigh: boolean,
-  ): string {
-    const meta = RESOURCES[resId];
-    const lowAvail = getCombinedResourceTotal(planet, player, resId, 'low');
-    const nrmAvail = getCombinedResourceTotal(planet, player, resId, 'normal');
-    const highAvail = getCombinedResourceTotal(planet, player, resId, 'high');
-    const lowBatches = Math.floor(lowAvail / QUALITY_UPGRADE_SPECS.low.inputCount);
-    const nrmBatches = Math.floor(nrmAvail / QUALITY_UPGRADE_SPECS.normal.inputCount);
-
-    return `
-      <div class="sd-card" style="padding:9px 10px;">
         <div class="sd-between">
-          <div class="sd-row" style="gap:6px;">
-            ${getResourceIconSvg(resId, 15)}
-            <span class="sd-title" style="font-size:13px;color:${esc(meta.color)};">${esc(meta.name)}</span>
-          </div>
-          <span class="sd-mono" style="font-size:11px;color:#a9b0c2;">
-            L:${lowAvail} · N:${nrmAvail} · H:${highAvail}
-          </span>
+          <span class="sd-title">Harvesting Operations · Lv ${planet.colonyTier}/3</span>
+          <span class="sd-mono" style="font-size:11px;color:${vaultUsed >= vaultCap ? '#f0957f' : '#7ea88e'};">Vault ${vaultUsed}/${vaultCap}</span>
         </div>
-        <div class="sd-row" style="margin-top:7px;justify-content:space-between;">
-          <div class="sd-row" style="gap:5px;">
-            <button type="button" class="sd-btn sm sage" data-purify-res="${esc(resId)}" data-purify-from="low" data-purify-batches="1" ${canLowToNrm && lowBatches >= 1 ? '' : 'disabled'}>
-              ${canLowToNrm ? '2 LOW → 1 NRM' : 'LOW→NRM (Lv 2)'}
-            </button>
-            ${
-              canLowToNrm && lowBatches > 1
-                ? `<button type="button" class="sd-btn sm" data-purify-res="${esc(resId)}" data-purify-from="low" data-purify-batches="${lowBatches}">Max (${lowBatches})</button>`
-                : ''
-            }
-          </div>
-          <div class="sd-row" style="gap:5px;">
-            <button type="button" class="sd-btn sm amber" data-purify-res="${esc(resId)}" data-purify-from="normal" data-purify-batches="1" ${canNrmToHigh && nrmBatches >= 1 ? '' : 'disabled'}>
-              ${canNrmToHigh ? '2 NRM → 1 HIGH' : 'NRM→HIGH (Lv 3)'}
-            </button>
-            ${
-              canNrmToHigh && nrmBatches > 1
-                ? `<button type="button" class="sd-btn sm" data-purify-res="${esc(resId)}" data-purify-from="normal" data-purify-batches="${nrmBatches}">Max (${nrmBatches})</button>`
-                : ''
-            }
-          </div>
+        <div class="sd-sub" style="font-size:11px;margin-top:4px;">
+          Mines base resources continuously — each time progress reaches 100%, 1 whole unit is stored. Extract in orbit or connect a Trade Route. (Buying &amp; selling resources happens at <strong>Trade Space Stations</strong>.)
         </div>
+        ${
+          stockEntries.length > 0
+            ? `<div class="sd-row" style="margin-top:7px;gap:5px;">
+                ${stockEntries
+                  .map((e) => {
+                    const qStr = e.quality ? `[${QUALITY_META[e.quality].short}]` : '';
+                    return `<span class="sd-badge" style="gap:4px;color:${esc(RESOURCES[e.id].color)};">${getResourceIconSvg(e.id, 12)}<span>${e.amount} ${esc(qStr)}</span></span>`;
+                  })
+                  .join('')}
+              </div>`
+            : ''
+        }
       </div>
+      <div class="sd-stack">${rows}</div>
     `;
   }
 
@@ -853,20 +753,6 @@ export class PlanetDockSheet {
       `;
     }).join('');
 
-    const canLowToNrm = planet.colonyTier >= QUALITY_UPGRADE_SPECS.low.minColonyTier;
-    const canNrmToHigh = planet.colonyTier >= QUALITY_UPGRADE_SPECS.normal.minColonyTier;
-
-    const alloyPurifyCard = this.renderPurifyRow(
-      planet,
-      player,
-      'alloys',
-      canLowToNrm,
-      canNrmToHigh,
-    );
-    const orePurifyRows = RAW_RESOURCES.map((resId) =>
-      this.renderPurifyRow(planet, player, resId, canLowToNrm, canNrmToHigh),
-    ).join('');
-
     return `
       <div class="sd-section-hdr" style="margin-top:0;">Alloy Refinement</div>
       <div class="sd-card amber" style="padding:10px 11px;">
@@ -877,7 +763,7 @@ export class PlanetDockSheet {
           </span>
         </div>
         <div class="sd-sub" style="font-size:11px;margin:4px 0 8px;">
-          Smelts stored base ores into <strong>Refined Alloys</strong> (buy Alloys at <strong>Trade Space Stations</strong>, or feed ores here via routes/deposit). Max Quality: <strong>${esc(QUALITY_META[maxQ].label)}</strong> · Vault ${vaultUsed}/${vaultCap}.
+          Smelts stored base ores into <strong>Refined Alloys</strong> matching your input grade. Upgrade Harvesting colonies with high purity % for higher-grade ores. Max Output: <strong>${esc(QUALITY_META[maxQ].label)}</strong> · Vault ${vaultUsed}/${vaultCap}.
         </div>
         <div class="sd-stack" style="gap:4px;">${recipeRows}</div>
         ${
@@ -908,13 +794,6 @@ export class PlanetDockSheet {
             : ''
         }
       </div>
-      ${alloyPurifyCard}
-
-      <div class="sd-section-hdr" style="margin-top:6px;">Upgrading Ores (0 CR — Resource Cost Only)</div>
-      <div class="sd-sub" style="font-size:11px;">
-        Combine 2 lower-grade ore units into 1 higher-grade unit from Planetary Storage + Cargo Hold.
-      </div>
-      <div class="sd-stack">${orePurifyRows}</div>
     `;
   }
 
@@ -954,7 +833,8 @@ export class PlanetDockSheet {
     const crateCards = MANUFACTURING_CRATE_SLOT_ORDER.map((slot) => {
       const slotSpec = MANUFACTURING_CRATE_SLOTS[slot];
       const costs = getCrateIngredientCosts(slot, activeQ);
-      const useQrl = this.useQuantumRelicForCrate[slot];
+      const allowRelics = boxSpec.allowRelics;
+      const useQrl = allowRelics && this.useQuantumRelicForCrate[slot];
       const relicCost = useQrl ? costs.relicCost : 0;
 
       const baseOk = costs.baseCosts.every(
@@ -972,6 +852,13 @@ export class PlanetDockSheet {
         })
         .join('');
 
+      const relicControl = allowRelics
+        ? `<label style="display:inline-flex;align-items:center;gap:5px;font-size:11px;color:#88b7c4;cursor:pointer;">
+            <input type="checkbox" data-toggle-qrl="${esc(slot)}" ${useQrl ? 'checked' : ''} />
+            +${costs.relicCost} ${getResourceIconSvg('relics', 12)} Relic Chance
+          </label>`
+        : `<span class="sd-sub" style="font-size:10px;">Relic infusion: High-Grade (Lv 3) only</span>`;
+
       return `
         <div class="sd-card" style="padding:10px 11px;border-color:${esc(qMeta.color)}55;">
           <div class="sd-between">
@@ -988,10 +875,7 @@ export class PlanetDockSheet {
             <span class="sd-badge" style="gap:4px;color:${alloyOk ? '#9bc4aa' : '#f0957f'};">${getResourceIconSvg('alloys', 12)}<span>${alloysAvail}/${costs.alloyCost} ALY</span></span>
           </div>
           <div class="sd-between" style="margin-top:8px;">
-            <label style="display:inline-flex;align-items:center;gap:5px;font-size:11px;color:#88b7c4;cursor:pointer;">
-              <input type="checkbox" data-toggle-qrl="${esc(slot)}" ${useQrl ? 'checked' : ''} />
-              +${costs.relicCost} ${getResourceIconSvg('relics', 12)} Relic Odds
-            </label>
+            ${relicControl}
             <button type="button" class="sd-btn sm primary" data-craft-box="${esc(slot)}" ${canCraft ? '' : 'disabled'}>
               ${hasCargoSlot ? `Build ${esc(slotSpec.shortLabel)}` : 'Hold Full'}
             </button>
@@ -1004,13 +888,13 @@ export class PlanetDockSheet {
     const depositCandidates = listCargoEntries(player.cargo).filter((e) => e.id !== 'contraband');
 
     return `
-      <div class="sd-card amber" style="padding:10px 11px;">
+      <div class="sd-card" style="padding:10px 11px;border-color:rgba(184,140,216,0.55);">
         <div class="sd-between">
-          <span class="sd-title">Manufacturing Foundry · Lv ${planet.colonyTier}/3</span>
+          <span class="sd-title" style="color:#d6b8ec;">Manufacturing Foundry · Lv ${planet.colonyTier}/3</span>
           <span class="sd-mono" style="font-size:11px;color:#e8a863;">Vault ${vaultUsed}/${vaultCap}</span>
         </div>
         <div class="sd-sub" style="font-size:11px;margin-top:4px;">
-          Colony level gates crate quality (Lv1 Low, Lv2 Normal, Lv3 High). <strong>Higher-quality ores &amp; alloys can fill lower-grade crates.</strong> Pulls from Vault first, then Cargo Hold.
+          Colony level gates crate grade (Lv1 Low, Lv2 Normal, Lv3 High). Quantum Relics can only be infused on <strong>High-Grade crates</strong> for a chance at Relic-tier gear. Repairs hulls on-site.
         </div>
         ${
           vaultEntries.length > 0
@@ -1060,7 +944,7 @@ export class PlanetDockSheet {
         <div class="sd-card amber">
           <div class="sd-title">Unprobed Frontier World</div>
           <p class="sd-sub" style="margin:6px 0 10px;">
-            Launch a survey probe to reveal per-resource generation probabilities, purity ratings (Low / Normal / High), and colonization options.
+            Launch a survey probe to reveal per-resource harvest rates (/sec), starting quality, and purity % upgrade chances.
           </p>
           <button type="button" class="sd-btn primary block" id="dock-launch-probe" ${canLaunch ? '' : 'disabled'}>
             ${probeFlying ? 'Survey Probe En Route...' : `Launch Survey Probe (${probeCost} CR)`}
@@ -1072,24 +956,26 @@ export class PlanetDockSheet {
     const depositsHtml = `
       <div class="sd-card" style="padding:10px 11px;">
         <div class="sd-between">
-          <div class="sd-section-hdr" style="margin:0;">Planetary Deposits (Max Planet Quality)</div>
-          <span class="sd-sub" style="font-size:10px;">Lv1 Low · Lv2 Nrm · Lv3 High</span>
+          <div class="sd-section-hdr" style="margin:0;">Planetary Deposits (Rate/s &amp; Purity %)</div>
+          <span class="sd-sub" style="font-size:10px;">Purity % rolls +1 quality on Lv-Up</span>
         </div>
         <div class="sd-grid-2" style="margin-top:6px;">
           ${RAW_RESOURCES.map((r) => {
             const dep = planet.deposits[r];
-            const pct = Math.round(dep.probability * 100);
+            const purityPct = Math.round(dep.purityRating * 100);
             const meta = RESOURCES[r];
-            const qMeta = QUALITY_META[dep.purity];
+            const qMeta = QUALITY_META[dep.quality];
+            const barPct = Math.min(100, Math.round((dep.ratePerSec / 0.45) * 100));
             return `
               <div>
                 <div class="sd-between" style="font-size:11px;">
                   <span class="sd-row" style="gap:4px;color:${esc(meta.color)};">${getResourceIconSvg(r, 13)}<span>${esc(meta.name)}</span></span>
-                  <span class="sd-mono" style="color:${esc(qMeta.color)};">Max ${esc(qMeta.short)} · ${pct}%</span>
+                  <span class="sd-mono" style="color:${esc(qMeta.color)};">${esc(qMeta.short)} · ${dep.ratePerSec.toFixed(2)}/s</span>
                 </div>
                 <div class="sd-bar-track" style="margin-top:3px;">
-                  <div class="sd-bar-fill" style="width:${pct}%;background:${esc(meta.color)};"></div>
+                  <div class="sd-bar-fill" style="width:${barPct}%;background:${esc(meta.color)};"></div>
                 </div>
+                <div class="sd-sub" style="font-size:9.5px;margin-top:2px;">Purity Upgrade Chance: ${purityPct}%</div>
               </div>
             `;
           }).join('')}
@@ -1163,17 +1049,16 @@ export class PlanetDockSheet {
       }).join('');
 
       const maxHarvestSlots = getMaxHarvestSlots(planet);
-      const maxHarvestQ = getHarvestingMaxQuality(planet);
       const activeHarvests = planet.harvestResources ?? [];
       const harvestPicker =
         planet.focus === 'harvesting'
           ? `
             <div class="sd-section-hdr" style="margin-top:10px;">
-              Active Harvest (${activeHarvests.length}/${maxHarvestSlots} · Lv${planet.colonyTier} Max: ${esc(QUALITY_META[maxHarvestQ].label)}${planet.colonyTier < 3 ? ' · Upgrade for higher quality' : ''})
+              Active Harvest (${activeHarvests.length}/${maxHarvestSlots} · Upgrade rolls Purity % for higher quality)
             </div>
             ${
               activeHarvests.length === 0
-                ? `<div class="sd-sub" style="font-size:11px;margin-bottom:6px;color:#e8a863;">Select an ore below to begin harvesting and enable buying ore here.</div>`
+                ? `<div class="sd-sub" style="font-size:11px;margin-bottom:6px;color:#e8a863;">Select an ore below to begin continuous mining.</div>`
                 : ''
             }
             <div class="sd-grid-2">
@@ -1182,8 +1067,8 @@ export class PlanetDockSheet {
                 const meta = RESOURCES[res];
                 const effectiveQ = getEffectiveHarvestQuality(planet, res);
                 const effMeta = QUALITY_META[effectiveQ];
-                const maxMeta = QUALITY_META[dep.purity];
-                const capped = QUALITY_RANK[effectiveQ] < QUALITY_RANK[dep.purity];
+                const rate = getEffectiveHarvestRatePerSec(state, planet, res);
+                const purityPct = Math.round(dep.purityRating * 100);
                 const sel = activeHarvests.includes(res);
                 return `
                   <button type="button" class="sd-card" data-toggle-harvest="${esc(res)}" style="text-align:left;padding:8px 10px;cursor:pointer;border-color:${sel ? meta.color : 'rgba(242,231,211,0.14)'};background:${sel ? 'rgba(42,52,68,0.95)' : 'rgba(20,24,36,0.85)'};">
@@ -1195,7 +1080,7 @@ export class PlanetDockSheet {
                       <span class="sd-badge ${esc(effMeta.badgeClass)}">${esc(effMeta.short)}</span>
                     </div>
                     <div class="sd-between" style="margin-top:4px;font-size:10px;color:#a9b0c2;">
-                      <span>Yield ${Math.round(dep.probability * 100)}%${capped ? ` · Max ${esc(maxMeta.short)}` : ''}</span>
+                      <span>${rate.toFixed(2)}/s · ${purityPct}% Purity</span>
                       ${sel ? `<span style="color:#7ea88e;font-weight:700;">ACTIVE ✓</span>` : `<span>Tap to select</span>`}
                     </div>
                   </button>
@@ -1203,11 +1088,6 @@ export class PlanetDockSheet {
               }).join('')}
             </div>
           `
-          : '';
-
-      const sciencePicker =
-        planet.focus === 'science'
-          ? `<div style="margin-top:10px;">${this.renderScienceBranchSelector(player, planet)}</div>`
           : '';
 
       const depositCandidates = listCargoEntries(player.cargo).filter(
@@ -1269,7 +1149,6 @@ export class PlanetDockSheet {
           <div class="sd-grid-2">${focusBtns}</div>
 
           ${harvestPicker}
-          ${sciencePicker}
 
           <div class="sd-stack" style="margin-top:10px;">
             ${
@@ -1282,7 +1161,7 @@ export class PlanetDockSheet {
                       ? `<div class="sd-sub" style="font-size:10px;color:#a9b0c2;">
                           ${
                             getCombinedResourceTotal(planet, player, 'relics') < upCost.relics
-                              ? 'Need Quantum Relics: synthesize at a Science colony or clear Frontier Events.'
+                              ? 'Need Quantum Relics: synthesize at a Science colony or clear High-difficulty Events.'
                               : getCombinedResourceTotal(planet, player, 'alloys') < upCost.alloys
                                 ? 'Need Refined Alloys: smelt ores at a Refining colony or buy at a Trade Station.'
                                 : `Need ${upCost.credits} CR: sell cargo at Trade Stations or clear Frontier Events.`
@@ -1374,10 +1253,12 @@ export class PlanetDockSheet {
 
       const focusNote =
         this.selectedFocus === 'harvesting'
-          ? `<div class="sd-sub" style="font-size:11px;margin-top:8px;color:#e8a863;">After colonizing, select your active harvest ore in the Colony tab to start production and ore purchases.</div>`
+          ? `<div class="sd-sub" style="font-size:11px;margin-top:8px;color:#e8a863;">After colonizing, select your active harvest ore in the Colony tab to start continuous extraction.</div>`
           : this.selectedFocus === 'science'
-            ? `<div class="sd-sub" style="font-size:11px;margin-top:8px;color:#88b7c4;">After colonizing, choose a free Tech Research tree (Extraction, Ship, or Relay) on this world.</div>`
-            : '';
+            ? `<div class="sd-sub" style="font-size:11px;margin-top:8px;color:#88b7c4;">After colonizing, schedule &amp; fund technologies one at a time in the Research tab.</div>`
+            : this.selectedFocus === 'manufacturing'
+              ? `<div class="sd-sub" style="font-size:11px;margin-top:8px;color:#d6b8ec;">Manufacturing colonies craft ship gear crates and also provide on-site hull repair.</div>`
+              : '';
 
       const missingHint = !canColonize
         ? `<div class="sd-sub" style="font-size:10px;margin-top:6px;color:#f0957f;">
@@ -1712,23 +1593,6 @@ export class PlanetDockSheet {
       });
     });
 
-    container.querySelectorAll<HTMLElement>('[data-harvest-buy]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const resourceId = btn.dataset.harvestBuy as RawResourceId | undefined;
-        const bidTier = btn.dataset.bid as HarvestBidTier | undefined;
-        const amount = Number(btn.dataset.amt ?? '1');
-        if (!resourceId || !bidTier) return;
-        this.dispatchAndRefresh(state, {
-          type: 'buy_harvest_conversion',
-          playerId: pid,
-          planetId: locationId,
-          resourceId,
-          bidTier,
-          amount,
-        });
-      });
-    });
-
     container.querySelectorAll<HTMLElement>('[data-trade-buy]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const resourceId = btn.dataset.tradeBuy as ResourceId | undefined;
@@ -1765,28 +1629,26 @@ export class PlanetDockSheet {
       });
     });
 
-    container.querySelectorAll<HTMLElement>('[data-stage-sci-branch]').forEach((btn) => {
+    container.querySelectorAll<HTMLElement>('[data-sci-branch-tab]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const branch = btn.dataset.stageSciBranch as TechBranch | undefined;
+        const branch = btn.dataset.sciBranchTab as TechBranch | undefined;
         if (!branch) return;
-        this.pendingScienceBranchSwitch = branch;
+        this.selectedScienceBranch = branch;
+        this.pendingTechSwitchId = null;
         this.lastSig = '';
         this.lastRenderMs = 0;
         this.render(container, this.transport.getState(), locationId);
       });
     });
 
-    container.querySelectorAll<HTMLElement>('[data-confirm-sci-branch]').forEach((btn) => {
+    container.querySelectorAll<HTMLElement>('[data-stage-sci-target]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const branch = btn.dataset.confirmSciBranch as TechBranch | undefined;
-        if (!branch) return;
-        this.pendingScienceBranchSwitch = null;
-        this.dispatchAndRefresh(state, {
-          type: 'set_science_branch',
-          playerId: pid,
-          planetId: locationId,
-          branch,
-        });
+        const techId = btn.dataset.stageSciTarget;
+        if (!techId) return;
+        this.pendingTechSwitchId = techId;
+        this.lastSig = '';
+        this.lastRenderMs = 0;
+        this.render(container, this.transport.getState(), locationId);
       });
     });
 
@@ -1794,6 +1656,7 @@ export class PlanetDockSheet {
       btn.addEventListener('click', () => {
         const techId = btn.dataset.setSciTarget;
         if (!techId) return;
+        this.pendingTechSwitchId = null;
         this.dispatchAndRefresh(state, {
           type: 'set_science_target',
           playerId: pid,
@@ -1811,23 +1674,6 @@ export class PlanetDockSheet {
           playerId: pid,
           planetId: locationId,
           amount,
-        });
-      });
-    });
-
-    container.querySelectorAll<HTMLElement>('[data-purify-res]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const resourceId = btn.dataset.purifyRes as RatedResourceId | undefined;
-        const fromQuality = btn.dataset.purifyFrom as 'low' | 'normal' | undefined;
-        const batches = Number(btn.dataset.purifyBatches ?? '1');
-        if (!resourceId || !fromQuality) return;
-        this.dispatchAndRefresh(state, {
-          type: 'upgrade_resource_quality',
-          playerId: pid,
-          planetId: locationId,
-          resourceId,
-          fromQuality,
-          batches,
         });
       });
     });
@@ -1864,13 +1710,14 @@ export class PlanetDockSheet {
       btn.addEventListener('click', () => {
         const slot = btn.dataset.craftBox as PartSlotType | undefined;
         if (!slot) return;
+        const allowRelics = MANUFACTURING_BOX_SPECS[this.selectedMfgQuality].allowRelics;
         this.dispatchAndRefresh(state, {
           type: 'craft_equipment_box',
           playerId: pid,
           planetId: locationId,
           slot,
           quality: this.selectedMfgQuality,
-          useQuantumRelic: this.useQuantumRelicForCrate[slot],
+          useQuantumRelic: allowRelics ? this.useQuantumRelicForCrate[slot] : false,
         });
       });
     });
@@ -1919,7 +1766,7 @@ export class PlanetDockSheet {
         const focus = btn.dataset.confirmFocus as ColonyFocus | undefined;
         if (!focus) return;
         this.pendingFocusSwitch = null;
-        this.pendingScienceBranchSwitch = null;
+        this.pendingTechSwitchId = null;
         this.dispatchAndRefresh(state, {
           type: 'set_colony_focus',
           playerId: pid,
@@ -1997,7 +1844,7 @@ export class PlanetDockSheet {
     this.container = null;
     this.locationId = null;
     this.pendingFocusSwitch = null;
-    this.pendingScienceBranchSwitch = null;
+    this.pendingTechSwitchId = null;
     this.lastSig = '';
     this.lastRenderMs = 0;
   }

@@ -257,6 +257,7 @@ export function attackRouteCourier(
   emit({
     kind: 'alert',
     text: `Attacking ${freighter.name}`,
+    suppressToast: true,
     sfx: 'alert',
     worldX: pos.x,
     worldY: pos.y,

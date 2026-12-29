@@ -19,6 +19,8 @@ export interface InputControllerCallbacks {
 }
 
 const JOYSTICK_MAX_RADIUS = 46;
+const JOYSTICK_BOOST_THRESHOLD = 66;
+const JOYSTICK_BOOST_MAX_RADIUS = 76;
 const JOYSTICK_DEADZONE = 5;
 const TAP_MAX_DIST_PX = 14;
 const TAP_MAX_DURATION_MS = 240;
@@ -48,7 +50,6 @@ export class InputController {
   private readonly canvasHost: HTMLElement;
   private readonly joystickRing: HTMLElement;
   private readonly joystickKnob: HTMLElement;
-  private readonly boostBtn: HTMLElement;
   private readonly callbacks: InputControllerCallbacks;
   private readonly abortController = new AbortController();
 
@@ -60,8 +61,7 @@ export class InputController {
 
   private joyX = 0;
   private joyY = 0;
-  private pointerBoost = false;
-  private boostPointerId: number | null = null;
+  private stickBoost = false;
 
   private readonly pressedKeys = new Set<string>();
   private firstInteracted = false;
@@ -70,13 +70,11 @@ export class InputController {
     canvasHost: HTMLElement,
     joystickRing: HTMLElement,
     joystickKnob: HTMLElement,
-    boostBtn: HTMLElement,
     callbacks: InputControllerCallbacks
   ) {
     this.canvasHost = canvasHost;
     this.joystickRing = joystickRing;
     this.joystickKnob = joystickKnob;
-    this.boostBtn = boostBtn;
     this.callbacks = callbacks;
 
     this.bindEvents();
@@ -97,11 +95,6 @@ export class InputController {
     this.canvasHost.addEventListener('pointercancel', this.handleCanvasPointerEnd, { signal });
     this.canvasHost.addEventListener('lostpointercapture', this.handleCanvasPointerLost, { signal });
 
-    this.boostBtn.addEventListener('pointerdown', this.handleBoostPointerDown, { signal });
-    this.boostBtn.addEventListener('pointerup', this.handleBoostPointerEnd, { signal });
-    this.boostBtn.addEventListener('pointercancel', this.handleBoostPointerEnd, { signal });
-    this.boostBtn.addEventListener('pointerleave', this.handleBoostPointerEnd, { signal });
-
     window.addEventListener('keydown', this.handleKeyDown, { signal });
     window.addEventListener('keyup', this.handleKeyUp, { signal });
     window.addEventListener('blur', this.handleWindowBlur, { signal });
@@ -120,6 +113,7 @@ export class InputController {
     this.maxDragDist = 0;
     this.joyX = 0;
     this.joyY = 0;
+    this.stickBoost = false;
 
     try {
       this.canvasHost.setPointerCapture(e.pointerId);
@@ -134,7 +128,7 @@ export class InputController {
 
     this.joystickRing.style.left = `${localX.toFixed(1)}px`;
     this.joystickRing.style.top = `${localY.toFixed(1)}px`;
-    this.joystickRing.classList.remove('hidden');
+    this.joystickRing.classList.remove('hidden', 'boosting');
     this.joystickKnob.style.transform = 'translate3d(0px, 0px, 0)';
   };
 
@@ -149,10 +143,13 @@ export class InputController {
       this.maxDragDist = dist;
     }
 
-    const clamped = Math.min(dist, JOYSTICK_MAX_RADIUS);
+    const clamped = Math.min(dist, JOYSTICK_BOOST_MAX_RADIUS);
     const knobX = dist > 0 ? (dx / dist) * clamped : 0;
     const knobY = dist > 0 ? (dy / dist) * clamped : 0;
     this.joystickKnob.style.transform = `translate3d(${knobX.toFixed(1)}px, ${knobY.toFixed(1)}px, 0)`;
+
+    this.stickBoost = dist >= JOYSTICK_BOOST_THRESHOLD;
+    this.joystickRing.classList.toggle('boosting', this.stickBoost);
 
     if (dist <= JOYSTICK_DEADZONE) {
       this.joyX = 0;
@@ -199,27 +196,12 @@ export class InputController {
     this.activePointerId = null;
     this.joyX = 0;
     this.joyY = 0;
+    this.stickBoost = false;
     this.maxDragDist = 0;
     this.joystickRing.classList.add('hidden');
+    this.joystickRing.classList.remove('boosting');
     this.joystickKnob.style.transform = 'translate3d(0px, 0px, 0)';
   }
-
-  private readonly handleBoostPointerDown = (e: PointerEvent): void => {
-    if (e.pointerType === 'mouse' && e.button !== 0) return;
-    e.stopPropagation();
-    this.notifyFirstInteraction();
-
-    this.boostPointerId = e.pointerId;
-    this.pointerBoost = true;
-    this.boostBtn.classList.add('active');
-  };
-
-  private readonly handleBoostPointerEnd = (e: PointerEvent): void => {
-    if (this.boostPointerId !== null && e.pointerId !== this.boostPointerId) return;
-    this.boostPointerId = null;
-    this.pointerBoost = false;
-    this.boostBtn.classList.remove('active');
-  };
 
   private isTypingTarget(target: EventTarget | null): boolean {
     if (!(target instanceof HTMLElement)) return false;
@@ -295,16 +277,13 @@ export class InputController {
     return {
       moveX,
       moveY,
-      boost: this.pointerBoost || keyboardBoost,
+      boost: this.stickBoost || keyboardBoost,
       focusEnemyId,
     };
   }
 
   reset(): void {
     this.pressedKeys.clear();
-    this.pointerBoost = false;
-    this.boostPointerId = null;
-    this.boostBtn.classList.remove('active');
     this.clearJoystick();
   }
 

@@ -2,7 +2,6 @@ import {
   addCargo,
   getPlayerCargoUsed,
   getResourceCount,
-  HARVEST_BID_TIERS,
   isRatedResource,
   listCargoEntries,
   QUALITY_META,
@@ -14,16 +13,13 @@ import { SeededRng } from '../core/rng';
 import type {
   GameEvent,
   GameState,
-  HarvestBidTier,
   Planet,
   PlayerShip,
-  RawResourceId,
   ResourceId,
   ResourceQuality,
   Station,
   StationMarketMod,
 } from '../core/types';
-import { getEffectiveHarvestQuality } from './colonies';
 import { computeShipStats } from './lootGen';
 
 const MARKET_RESOURCES: ResourceId[] = [
@@ -178,36 +174,12 @@ export function isPlanetLocation(loc: Planet | Station): loc is Planet {
 }
 
 export function canBuyResourceAtPlanet(
-  planet: Planet,
-  resourceId: ResourceId,
-  quality: ResourceQuality = 'normal',
+  _planet: Planet,
+  _resourceId: ResourceId,
+  _quality: ResourceQuality = 'normal',
 ): boolean {
-  const meta = RESOURCES[resourceId];
-  if (meta.contraband) return false;
-
-  // Ore cannot be bought on neutral planets; a colony must make a harvesting selection first
-  if (planet.owner !== 'player') return false;
-
-  switch (planet.focus) {
-    case 'harvesting': {
-      if (!meta.raw) return false;
-      const rawId = resourceId as RawResourceId;
-      if (!planet.harvestResources || planet.harvestResources.length === 0) return false;
-      if (!planet.harvestResources.includes(rawId)) return false;
-      const deposit = planet.deposits[rawId];
-      return deposit ? deposit.purity === quality : false;
-    }
-    case 'refining': {
-      return false;
-    }
-    case 'science': {
-      // Quantum Relics cannot be bought or sped up with credits at Science planets
-      return false;
-    }
-    case 'manufacturing': {
-      return false;
-    }
-  }
+  // Resources can only be bought & sold at Trade Space Stations, never at colonies
+  return false;
 }
 
 export function getResourcePrice(
@@ -228,7 +200,7 @@ export function getResourcePrice(
 
   if (!isPlanetLocation(loc)) {
     const marketMod = getStationMarketMod(state, loc, resourceId);
-    // Space Station pricing (ONLY place to sell cargo & ship equipment, and convert Quantum Relics -> Credits)
+    // Space Station pricing (ONLY place to buy/sell cargo & ship equipment, and convert Quantum Relics -> Credits)
     if (loc.isBlackMarket) {
       if (resourceId === 'contraband') {
         mult = action === 'buy' ? 0.75 : 0.72;
@@ -265,65 +237,10 @@ export function getResourcePrice(
       }
     }
   } else {
-    // Planet Trade pricing (buy-only)
-    const ownedDiscount = loc.owner === 'player' ? 0.92 : 1.0;
-    if (loc.focus === 'harvesting') {
-      const isActivelyHarvested =
-        meta.raw &&
-        loc.owner === 'player' &&
-        loc.harvestResources.includes(resourceId as RawResourceId);
-      mult = isActivelyHarvested ? 0.8 * ownedDiscount : 0.95 * ownedDiscount;
-    } else if (loc.focus === 'science') {
-      mult = resourceId === 'relics' ? 1.15 * ownedDiscount : 1.15;
-    } else {
-      mult = 1.15;
-    }
+    mult = 1.15;
   }
 
   return Math.max(5, Math.round(meta.basePrice * qMult * mult));
-}
-
-export interface HarvestConversionQuote {
-  unitPrice: number;
-  successChance: number;
-  purity: ResourceQuality;
-  maxPurity: ResourceQuality;
-  bidLabel: string;
-}
-
-export function getHarvestConversionQuote(
-  state: GameState,
-  planet: Planet,
-  resourceId: RawResourceId,
-  bidTier: HarvestBidTier,
-  player: PlayerShip,
-): HarvestConversionQuote {
-  const deposit = planet.deposits[resourceId] ?? {
-    probability: 0.5,
-    purity: 'low' as ResourceQuality,
-  };
-  const effectivePurity = getEffectiveHarvestQuality(planet, resourceId);
-  const bid = HARVEST_BID_TIERS[bidTier] ?? HARVEST_BID_TIERS.standard;
-  const baseUnit = getResourcePrice(
-    state,
-    planet.id,
-    resourceId,
-    'buy',
-    player,
-    effectivePurity,
-  );
-  const unitPrice = Math.max(5, Math.round(baseUnit * bid.priceMult));
-  const successChance = Math.max(
-    0.1,
-    Math.min(bid.maxChance, Number((deposit.probability + bid.yieldBonus).toFixed(2))),
-  );
-  return {
-    unitPrice,
-    successChance,
-    purity: effectivePurity,
-    maxPurity: deposit.purity,
-    bidLabel: bid.label,
-  };
 }
 
 function canDockAt(player: PlayerShip, loc: Planet | Station): boolean {
@@ -337,84 +254,6 @@ function canDockAt(player: PlayerShip, loc: Planet | Station): boolean {
     }
   }
   return true;
-}
-
-export function executeHarvestConversion(
-  state: GameState,
-  player: PlayerShip,
-  planetId: string,
-  resourceId: RawResourceId,
-  bidTier: HarvestBidTier,
-  amount: number,
-  rng: SeededRng,
-  emit: (ev: Omit<GameEvent, 'id' | 'time'>) => void,
-): { attempted: number; succeeded: number; spent: number } {
-  const zero = { attempted: 0, succeeded: 0, spent: 0 };
-  if (!player.alive || amount <= 0) return zero;
-  const qty = Math.floor(amount);
-  if (qty <= 0) return zero;
-
-  const planet = state.planets.find((p) => p.id === planetId);
-  if (!planet || !canDockAt(player, planet)) return zero;
-
-  // Must be an owned harvesting colony with an explicit active selection for this resource
-  if (
-    planet.owner !== 'player' ||
-    planet.focus !== 'harvesting' ||
-    !planet.harvestResources ||
-    !planet.harvestResources.includes(resourceId)
-  ) {
-    return zero;
-  }
-
-  const quote = getHarvestConversionQuote(state, planet, resourceId, bidTier, player);
-  const stats = computeShipStats(player, state.unlockedTechs);
-  if (getPlayerCargoUsed(player) + qty > stats.cargoCapacity) return zero;
-
-  const totalCost = quote.unitPrice * qty;
-  if (player.credits < totalCost) return zero;
-
-  player.credits -= totalCost;
-  let succeeded = 0;
-  for (let i = 0; i < qty; i++) {
-    if (rng.next() < quote.successChance) {
-      succeeded += 1;
-    }
-  }
-
-  if (succeeded > 0) {
-    addCargo(player.cargo, resourceId, succeeded, quote.purity);
-  }
-
-  const qTag = `[${QUALITY_META[quote.purity].short}]`;
-  const failed = qty - succeeded;
-  if (succeeded === qty) {
-    emit({
-      kind: 'info',
-      text: `${quote.bidLabel} conversion succeeded: +${succeeded} ${RESOURCES[resourceId].short}${qTag} (-${totalCost} CR).`,
-      sfx: 'trade',
-      worldX: planet.x,
-      worldY: planet.y,
-    });
-  } else if (succeeded > 0) {
-    emit({
-      kind: 'info',
-      text: `${quote.bidLabel} conversion: +${succeeded}/${qty} ${RESOURCES[resourceId].short}${qTag} (${failed} yield miss${failed > 1 ? 'es' : ''}, -${totalCost} CR).`,
-      sfx: 'trade',
-      worldX: planet.x,
-      worldY: planet.y,
-    });
-  } else {
-    emit({
-      kind: 'alert',
-      text: `${quote.bidLabel} conversion failed — 0/${qty} ${RESOURCES[resourceId].short}${qTag} recovered (-${totalCost} CR).`,
-      sfx: 'alert',
-      worldX: planet.x,
-      worldY: planet.y,
-    });
-  }
-
-  return { attempted: qty, succeeded, spent: totalCost };
 }
 
 export function executeTrade(
@@ -434,14 +273,14 @@ export function executeTrade(
   const loc = getLocationById(state, locationId);
   if (!loc || !canDockAt(player, loc)) return false;
 
+  // Resources can ONLY be bought or sold at Trade Space Stations, never at planets/colonies
+  if (isPlanetLocation(loc)) return false;
+
   const resolvedQuality: ResourceQuality = isRatedResource(resourceId)
     ? quality
     : 'normal';
 
   if (action === 'sell') {
-    // Rule: Resources (including Quantum Relics) can ONLY be sold at Trade Space Stations, never at planets
-    if (isPlanetLocation(loc)) return false;
-
     const held = getResourceCount(
       player.cargo,
       resourceId,
@@ -469,23 +308,18 @@ export function executeTrade(
     emit({
       kind: 'info',
       text: '',
+      suppressToast: true,
+      lootPopup: { kind: 'credits', amount: totalEarned },
       sfx: 'trade',
-      worldX: loc.x,
-      worldY: loc.y,
+      worldX: player.x,
+      worldY: player.y,
     });
     return true;
   }
 
-  // Buy
-  if (isPlanetLocation(loc)) {
-    if (!canBuyResourceAtPlanet(loc, resourceId, resolvedQuality)) {
-      return false;
-    }
-  } else {
-    // Trade Stations always allow buying Base resources & Alloys (and contraband at Black Market)
-    if (resourceId === 'contraband' && !loc.isBlackMarket) {
-      return false;
-    }
+  // Buy at Trade Space Station (contraband only at Black Market)
+  if (resourceId === 'contraband' && !loc.isBlackMarket) {
+    return false;
   }
 
   const unitPrice = getResourcePrice(
@@ -578,11 +412,13 @@ export function sellAllCargo(
     player.credits += totalEarned;
     player.stats.creditsEarned += totalEarned;
     emit({
-      kind: 'info',
-      text: `+${totalEarned} CR at ${loc.name}`,
+      kind: 'loot',
+      text: '',
+      suppressToast: true,
+      lootPopup: { kind: 'credits', amount: totalEarned },
       sfx: 'trade',
-      worldX: loc.x,
-      worldY: loc.y,
+      worldX: player.x,
+      worldY: player.y,
     });
   }
 

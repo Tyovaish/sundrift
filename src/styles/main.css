@@ -137,6 +137,30 @@ body {
   background: radial-gradient(circle, rgba(232, 168, 99, 0.1) 0%, rgba(20, 23, 34, 0.45) 75%);
   border: 1.5px solid rgba(232, 168, 99, 0.36);
   box-shadow: 0 6px 20px rgba(8, 10, 16, 0.45);
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+
+.joystick-ring::after {
+  content: '';
+  position: absolute;
+  width: 146px;
+  height: 146px;
+  border-radius: 50%;
+  border: 1px dashed rgba(232, 168, 99, 0.3);
+  pointer-events: none;
+  transition: border-color 120ms ease, box-shadow 120ms ease, transform 120ms ease;
+}
+
+.joystick-ring.boosting {
+  border-color: rgba(244, 189, 106, 0.92);
+  box-shadow: 0 0 22px rgba(232, 168, 99, 0.45);
+}
+
+.joystick-ring.boosting::after {
+  border-style: solid;
+  border-color: rgba(244, 189, 106, 0.85);
+  box-shadow: 0 0 18px rgba(232, 168, 99, 0.42), inset 0 0 16px rgba(232, 168, 99, 0.18);
+  transform: scale(1.03);
 }
 
 .joystick-knob {
@@ -147,6 +171,11 @@ body {
   border: 1.5px solid rgba(242, 231, 211, 0.55);
   box-shadow: 0 4px 12px rgba(8, 10, 16, 0.5);
   will-change: transform;
+}
+
+.joystick-ring.boosting .joystick-knob {
+  background: linear-gradient(155deg, #fff0cf 0%, #f4bd6a 55%, #d46b54 100%);
+  box-shadow: 0 0 18px rgba(244, 189, 106, 0.72);
 }
 
 /* ==========================================================================
@@ -642,17 +671,23 @@ button.conquest-pill:active {
   color: #f6dfc0;
 }
 
-.thumb-btn.boost {
-  background: rgba(30, 34, 51, 0.92);
-  border-color: var(--border-warm);
+.thumb-btn.ship-quick {
+  position: relative;
+  background: linear-gradient(155deg, rgba(28, 36, 52, 0.94), rgba(18, 23, 36, 0.95));
+  border-color: rgba(136, 183, 196, 0.45);
+  color: var(--ice);
+}
+
+.thumb-btn.ship-quick.active,
+.thumb-btn.ship-quick:active {
+  background: rgba(232, 168, 99, 0.24);
+  border-color: var(--amber);
   color: var(--amber);
 }
 
-.thumb-btn.boost.active,
-.thumb-btn.boost:active {
-  background: rgba(232, 168, 99, 0.26);
-  border-color: var(--amber);
-  color: var(--cream);
+.thumb-btn-svg {
+  display: block;
+  flex-shrink: 0;
 }
 
 .thumb-btn-icon {
@@ -666,6 +701,22 @@ button.conquest-pill:active {
   font-weight: 600;
   letter-spacing: 0.04em;
   line-height: 1;
+}
+
+@keyframes sd-hazard-pulse {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(212, 107, 84, 0.45);
+  }
+  50% {
+    box-shadow: 0 0 14px 2px rgba(212, 107, 84, 0.65);
+  }
+}
+
+.hud-banner-chip.hazard {
+  background: rgba(98, 24, 24, 0.95);
+  border-color: #ff6b52;
+  color: #ffe0d6;
+  animation: sd-hazard-pulse 1.3s ease-in-out infinite;
 }
 
 /* ==========================================================================
@@ -1645,6 +1696,15 @@ button:active {
 
 .sd-banner-dismiss:hover {
   background: rgba(242, 231, 211, 0.16);
+}
+
+.sd-banner-dismiss.wide {
+  width: auto;
+  min-width: auto;
+  padding: 0 9px;
+  font-size: 10.5px;
+  white-space: nowrap;
+  gap: 3px;
 }
 
 .sd-raid-route-tag {

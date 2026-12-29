@@ -1,12 +1,13 @@
 import {
   getCargoUsed,
+  getRequiredRingTech,
   getResourceCount,
   TECH_TREE,
 } from '../core/constants';
 import type { GameState, PlayerShip } from '../core/types';
 import { getColonizeCost, getColonyStorageCap, getProbeCost } from './colonies';
 import { areRoutesUnlocked, getMaxRoutes } from './routes';
-import { getAvailableBranchTechs, getTechProgress } from './techTree';
+import { getAvailableTechs, getTechProgress } from './techTree';
 
 export interface RingProgress {
   ring: number;
@@ -22,7 +23,6 @@ export interface RingProgress {
 
 export type ColonyAlertKind =
   | 'no_harvest_ore'
-  | 'no_science_branch'
   | 'no_science_tech'
   | 'vault_full';
 
@@ -71,15 +71,15 @@ const ACT_META: Record<number, { title: string; subtitle: string }> = {
   },
   2: {
     title: 'Act II · Mid-Rim Expansion',
-    subtitle: 'Upgrade ship hardpoints & gear, clear Raider Holdouts, and unite Ring 2.',
+    subtitle: 'Research Ring 2 Shielding, upgrade ship hardpoints & gear, clear Raider Holdouts, and unite Ring 2.',
   },
   3: {
     title: 'Act III · Deep Frontier Assault',
-    subtitle: 'Expand Science-backed routes & Subspace Relays to break Ring 3 fortifications.',
+    subtitle: 'Research Ring 3 Shielding and expand Science-backed convoys to break Ring 3 fortifications.',
   },
   4: {
     title: 'Act IV · Outer Rim Unification',
-    subtitle: 'Locate and conquer the final outer worlds to unify all 18 planets.',
+    subtitle: 'Research Ring 4 Shielding and conquer the final outer worlds to unify all 18 planets.',
   },
 };
 
@@ -136,6 +136,9 @@ export function getRingProgress(state: GameState): RingProgress[] {
 
 export function getColonyAlerts(state: GameState): ColonyAlert[] {
   const alerts: ColonyAlert[] = [];
+  const availableTechs = getAvailableTechs(state);
+  let flaggedIdleScience = false;
+
   for (const p of state.planets) {
     if (p.owner !== 'player') continue;
 
@@ -150,30 +153,16 @@ export function getColonyAlerts(state: GameState): ColonyAlert[] {
       continue;
     }
 
-    if (p.focus === 'science') {
-      if (!p.scienceBranch) {
-        alerts.push({
-          planetId: p.id,
-          planetName: p.name,
-          kind: 'no_science_branch',
-          label: 'Pick Tech Tree',
-          detail: `Dock at ${p.name} and select a free Research Specialization (Extraction, Ship, or Relay).`,
-        });
-        continue;
-      }
-      if (!p.scienceTargetTechId) {
-        const available = getAvailableBranchTechs(state, p.scienceBranch);
-        if (available.length > 0) {
-          alerts.push({
-            planetId: p.id,
-            planetName: p.name,
-            kind: 'no_science_tech',
-            label: 'Idle Research Lab',
-            detail: `Dock at ${p.name} and pick the next technology to research in its Research tab.`,
-          });
-          continue;
-        }
-      }
+    if (p.focus === 'science' && !state.activeResearchTechId && !flaggedIdleScience && availableTechs.length > 0) {
+      flaggedIdleScience = true;
+      alerts.push({
+        planetId: p.id,
+        planetName: p.name,
+        kind: 'no_science_tech',
+        label: 'Idle Research Lab',
+        detail: `Dock at ${p.name} and schedule the next technology to research.`,
+      });
+      continue;
     }
 
     const cap = getColonyStorageCap(state, p);
@@ -189,6 +178,33 @@ export function getColonyAlerts(state: GameState): ColonyAlert[] {
     }
   }
   return alerts;
+}
+
+function getRingShieldDirective(
+  state: GameState,
+  ring: number,
+  act: number,
+): CampaignDirective | null {
+  const reqTechId = getRequiredRingTech(ring);
+  if (!reqTechId || state.unlockedTechs.includes(reqTechId)) return null;
+  const node = TECH_TREE.find((t) => t.id === reqTechId);
+  const cost = node?.costRelics ?? 3;
+  const prog = getTechProgress(state, reqTechId);
+  const sciColony = state.planets.find(
+    (p) => p.owner === 'player' && p.focus === 'science',
+  );
+  return {
+    id: `ring_tech_${reqTechId}`,
+    act,
+    headline: `Research ${node?.name ?? `Ring ${ring} Drive`} (${prog}/${cost} QRL)`,
+    detail: sciColony
+      ? `Dock at ${sciColony.name} to research ${node?.name ?? `Ring ${ring} shielding`} before entering Ring ${ring} — unshielded hulls take continuous radiation damage.`
+      : `Establish a Science colony and research ${node?.name ?? `Ring ${ring} shielding`} before entering Ring ${ring}.`,
+    ctaLabel: sciColony ? 'Track Lab' : 'Tech Tree',
+    actionKind: sciColony ? 'waypoint' : 'open_tech',
+    targetLocationId: sciColony?.id,
+    targetRing: ring,
+  };
 }
 
 function getRingExpansionDirective(
@@ -304,21 +320,107 @@ function getRingExpansionDirective(
     };
   }
 
-  // 3. Undiscovered worlds in this ring -> explore ? markers
+  // 3. Undiscovered worlds in this ring -> set direct ? waypoint to nearest uncharted planet
   const undiscovered = inRing.filter((p) => !p.discovered);
-  if (undiscovered.length > 0) {
+  const nearestUncharted = nearestTo(undiscovered, refX, refY);
+  if (nearestUncharted) {
     return {
       id: `explore_ring_${ring}`,
       act,
       headline: `Explore Ring ${ring} (${undiscovered.length} ? uncharted world${undiscovered.length > 1 ? 's' : ''})`,
-      detail: `Investigate ? markers in Ring ${ring} on your Star Map or screen edge to uncover undiscovered worlds.`,
-      ctaLabel: 'Open Map',
-      actionKind: 'open_map',
+      detail: `Track the nearest ? signal in Ring ${ring} to uncover uncharted worlds.`,
+      ctaLabel: 'Track',
+      actionKind: 'waypoint',
+      targetLocationId: nearestUncharted.id,
       targetRing: ring,
     };
   }
 
   return null;
+}
+
+/**
+ * Checks whether a user-pinned guide directive is still incomplete/valid.
+ * Keeps the guide locked onto a tracked task until it completes or the player untracks it.
+ */
+export function isDirectiveStillValid(
+  state: GameState,
+  directive: CampaignDirective,
+): boolean {
+  const player = getLocalPlayer(state);
+  const id = directive.id;
+
+  if (id === 'victory_endless') {
+    return state.victoryAchieved;
+  }
+  if (id.startsWith('alert_no_harvest_ore_')) {
+    const pid = id.slice('alert_no_harvest_ore_'.length);
+    const p = state.planets.find((pl) => pl.id === pid);
+    return Boolean(p && p.owner === 'player' && p.focus === 'harvesting' && p.harvestResources.length === 0);
+  }
+  if (id.startsWith('alert_no_science_tech_')) {
+    return !state.activeResearchTechId && getAvailableTechs(state).length > 0;
+  }
+  if (id.startsWith('ring_tech_')) {
+    const techId = id.slice('ring_tech_'.length);
+    return !state.unlockedTechs.includes(techId);
+  }
+  if (id.startsWith('probe_')) {
+    const pid = id.slice('probe_'.length);
+    const p = state.planets.find((pl) => pl.id === pid);
+    return Boolean(p && p.owner === 'neutral' && !p.probed);
+  }
+  if (id.startsWith('colonize_') || id.startsWith('claim_')) {
+    const pid = id.startsWith('colonize_')
+      ? id.slice('colonize_'.length)
+      : id.slice('claim_'.length);
+    const p = state.planets.find((pl) => pl.id === pid);
+    return Boolean(p && p.owner !== 'player');
+  }
+  if (id.startsWith('siege_')) {
+    const pid = id.slice('siege_'.length);
+    const p = state.planets.find((pl) => pl.id === pid);
+    return Boolean(p && p.owner === 'bandit' && p.defenseHp > 0);
+  }
+  if (id.startsWith('gather_alloys_') || id.startsWith('need_alloys_')) {
+    const pid = id.startsWith('gather_alloys_')
+      ? id.slice('gather_alloys_'.length)
+      : id.slice('need_alloys_'.length);
+    const p = state.planets.find((pl) => pl.id === pid);
+    if (!p || p.owner === 'player') return false;
+    const needed = getColonizeCost(p).alloys;
+    const held = player ? getResourceCount(player.cargo, 'alloys') : 0;
+    return held < needed;
+  }
+  if (id.startsWith('earn_cr_')) {
+    const pid = id.slice('earn_cr_'.length);
+    const p = state.planets.find((pl) => pl.id === pid);
+    if (!p || p.owner === 'player') return false;
+    return (player?.credits ?? 0) < getColonizeCost(p).credits;
+  }
+  if (id.startsWith('explore_ring_')) {
+    if (directive.targetLocationId) {
+      const p = state.planets.find((pl) => pl.id === directive.targetLocationId);
+      return Boolean(p && !p.discovered);
+    }
+    const ring = directive.targetRing ?? 1;
+    return state.planets.some((p) => p.ring === ring && !p.discovered);
+  }
+  if (id === 'act1_extract_starter') {
+    const homeworld = state.planets.find((p) => p.owner === 'player');
+    const stock = homeworld ? getCargoUsed(homeworld.stockpile) : 0;
+    return (player?.credits ?? 0) < 165 && stock > 0 && state.planets.filter((p) => p.owner === 'player').length === 1;
+  }
+  if (id === 'act1_research_logistics' || id === 'act2_research_logistics') {
+    return !areRoutesUnlocked(state);
+  }
+  if (id === 'act1_first_route' || id === 'act2_first_route') {
+    const myRoutes = player
+      ? state.routes.filter((r) => r.ownerId === player.id)
+      : state.routes;
+    return myRoutes.length === 0;
+  }
+  return false;
 }
 
 export function getCampaignGuide(state: GameState): CampaignGuideSummary {
@@ -356,7 +458,7 @@ export function getCampaignGuide(state: GameState): CampaignGuideSummary {
     };
   }
 
-  // Priority 1: Stalled colony configuration alerts (no harvest ore / no science branch or target)
+  // Priority 1: Stalled colony configuration alerts (no harvest ore / idle research lab)
   const criticalAlert = alerts.find((a) => a.kind !== 'vault_full');
   if (criticalAlert) {
     return {
@@ -390,7 +492,7 @@ export function getCampaignGuide(state: GameState): CampaignGuideSummary {
 
   let nextDirective: CampaignDirective | null = null;
 
-  // Act I foundational loop: Haul -> Refining -> Science -> Automated Logistics -> First Route -> Finish Ring 1
+  // Act I foundational loop: Extract -> Refining -> Science -> Automated Logistics -> First Route -> Finish Ring 1
   if (currentAct === 1) {
     const logisticsNode = TECH_TREE.find((t) => t.id === 'col_logistics');
     const logisticsCost = logisticsNode?.costRelics ?? 3;
@@ -399,37 +501,22 @@ export function getCampaignGuide(state: GameState): CampaignGuideSummary {
     if (ownedCount === 1) {
       const homeworld = ownedPlanets[0];
       const homeStock = homeworld ? getCargoUsed(homeworld.stockpile) : 0;
-      const playerCargo = player ? getCargoUsed(player.cargo) : 0;
-      const station = state.stations.find((s) => s.discovered);
       const ring1Neutral = state.planets.find(
         (p) => p.ring === 1 && p.discovered && p.owner === 'neutral',
       );
 
-      // If player is short on credits to probe + colonize, guide them to extract & sell first
-      if (player && player.credits < 165 && (homeStock > 0 || playerCargo > 0)) {
-        if (playerCargo > 0 && station) {
-          nextDirective = {
-            id: 'act1_sell_starter',
-            act: 1,
-            headline: `Sell Cargo at ${station.name}`,
-            detail: 'Fly to Solace Trade Station and tap SELL ALL or Dock to fund your first colony.',
-            ctaLabel: 'Track Station',
-            actionKind: 'waypoint',
-            targetLocationId: station.id,
-            targetRing: 1,
-          };
-        } else if (homeworld) {
-          nextDirective = {
-            id: 'act1_extract_starter',
-            act: 1,
-            headline: `Extract Ore at ${homeworld.name}`,
-            detail: 'Orbit your homeworld and tap EXTRACT, then haul ore to Solace Trade Station for Credits.',
-            ctaLabel: 'Track Home',
-            actionKind: 'waypoint',
-            targetLocationId: homeworld.id,
-            targetRing: 1,
-          };
-        }
+      // Only prompt extraction if credits are genuinely short and homeworld has stock (no post-loot sell nagging)
+      if (player && player.credits < 165 && homeStock > 0 && getCargoUsed(player.cargo) === 0 && homeworld) {
+        nextDirective = {
+          id: 'act1_extract_starter',
+          act: 1,
+          headline: `Extract Ore at ${homeworld.name}`,
+          detail: 'Orbit your homeworld and tap EXTRACT to haul ore for credits.',
+          ctaLabel: 'Track Home',
+          actionKind: 'waypoint',
+          targetLocationId: homeworld.id,
+          targetRing: 1,
+        };
       }
 
       if (!nextDirective) {
@@ -460,16 +547,14 @@ export function getCampaignGuide(state: GameState): CampaignGuideSummary {
         'Specialize this colony as Science to synthesize Quantum Relics & unlock Automated Logistics.',
       );
     } else if (!routesUnlocked) {
-      const sciColony =
-        ownedPlanets.find((p) => p.focus === 'science' && p.scienceBranch === 'colony') ??
-        ownedPlanets.find((p) => p.focus === 'science');
+      const sciColony = ownedPlanets.find((p) => p.focus === 'science');
       nextDirective = {
         id: 'act1_research_logistics',
         act: 1,
         headline: `Research Automated Logistics (${logisticsProg}/${logisticsCost} QRL)`,
         detail: sciColony
-          ? `Deliver ores + alloys (or QRL from Frontier Events) to ${sciColony.name} to unlock your first 3 Trade Routes.`
-          : 'Research Automated Logistics in the Extraction tech tree to unlock automated Trade Routes.',
+          ? `Dock at ${sciColony.name} and schedule Automated Logistics to unlock your first 3 Trade Routes.`
+          : 'Research Automated Logistics at a Science colony to unlock automated Trade Routes.',
         ctaLabel: sciColony ? 'Track Lab' : 'Tech Tree',
         actionKind: sciColony ? 'waypoint' : 'open_tech',
         targetLocationId: sciColony?.id,
@@ -487,7 +572,10 @@ export function getCampaignGuide(state: GameState): CampaignGuideSummary {
       nextDirective = getRingExpansionDirective(state, player, 1, 1);
     }
   } else if (currentAct === 2) {
-    if (!routesUnlocked && hasScience) {
+    const ringShield = getRingShieldDirective(state, 2, 2);
+    if (ringShield) {
+      nextDirective = ringShield;
+    } else if (!routesUnlocked && hasScience) {
       const sciColony = ownedPlanets.find((p) => p.focus === 'science');
       const prog = getTechProgress(state, 'col_logistics');
       nextDirective = {
@@ -515,22 +603,33 @@ export function getCampaignGuide(state: GameState): CampaignGuideSummary {
         2,
         2,
         !hasMfg
-          ? 'Consider specializing a world as Manufacturing to craft stronger ship gear for Raider Holdouts.'
+          ? 'Consider specializing a world as Manufacturing to craft stronger ship gear & repair hulls.'
           : undefined,
       );
     }
   } else {
-    nextDirective = getRingExpansionDirective(state, player, currentAct, currentAct);
+    const ringShield = getRingShieldDirective(state, currentAct, currentAct);
+    if (ringShield) {
+      nextDirective = ringShield;
+    } else {
+      nextDirective = getRingExpansionDirective(state, player, currentAct, currentAct);
+    }
   }
 
   if (!nextDirective) {
+    const fallbackPlanet = nearestTo(
+      state.planets.filter((p) => p.ring === currentAct && p.owner !== 'player'),
+      player?.x ?? 0,
+      player?.y ?? 0,
+    );
     nextDirective = {
       id: `explore_ring_${currentAct}`,
       act: currentAct,
       headline: `Expand into Ring ${currentAct}`,
       detail: `Unite all ${totalCount} frontier worlds (${ownedCount}/${totalCount} owned).`,
-      ctaLabel: 'Star Map',
-      actionKind: 'open_map',
+      ctaLabel: fallbackPlanet ? 'Track' : 'Star Map',
+      actionKind: fallbackPlanet ? 'waypoint' : 'open_map',
+      targetLocationId: fallbackPlanet?.id,
       targetRing: currentAct,
     };
   }

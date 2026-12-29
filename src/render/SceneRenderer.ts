@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import {
   BIOME_PALETTES,
+  getMaxSafeRing,
   getPlayerCargoUsed,
   RARITY_META,
   RESOURCES,
@@ -661,9 +662,24 @@ export class SceneRenderer {
           depthWrite: false,
         });
         const loop = new THREE.LineLoop(geo, mat);
+        loop.userData.ringNumber = rIdx + 1;
         loop.computeLineDistances();
         loop.position.z = -20;
         this.ringGuidesGroup.add(loop);
+      }
+    }
+
+    const maxSafeRing = getMaxSafeRing(state.unlockedTechs);
+    for (const child of this.ringGuidesGroup.children) {
+      const ringNum = (child.userData?.ringNumber as number | undefined) ?? 1;
+      const mat = (child as THREE.LineLoop).material as THREE.LineDashedMaterial;
+      if (!mat) continue;
+      if (ringNum > maxSafeRing) {
+        mat.color.setHex(0xd46b54);
+        mat.opacity = 0.5;
+      } else {
+        mat.color.setHex(0x3b445e);
+        mat.opacity = 0.4;
       }
     }
 
@@ -2382,8 +2398,8 @@ export class SceneRenderer {
             : 0.08 + pulse * 0.06;
         }
 
-        // Draw amber salvage beam & packets while player is salvaging inside ring
-        if (playerInRange && localPlayer) {
+        // Draw amber salvage beam & packets only once player explicitly starts salvage inside ring
+        if (ev.salvageStarted && playerInRange && localPlayer) {
           const beamLine = new THREE.Line(
             new THREE.BufferGeometry().setFromPoints([
               new THREE.Vector3(ex, ey, 1.5),

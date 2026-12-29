@@ -446,10 +446,9 @@ export class RoutesSheet {
     const logisticsCost = logisticsNode?.costRelics ?? 3;
     const logisticsProg = getTechProgress(state, 'col_logistics');
     const logisticsPct = Math.min(100, Math.round((logisticsProg / Math.max(1, logisticsCost)) * 100));
-    const scienceColony =
-      state.planets.find(
-        (p) => p.owner === 'player' && p.focus === 'science' && p.scienceBranch === 'colony',
-      ) ?? state.planets.find((p) => p.owner === 'player' && p.focus === 'science');
+    const scienceColony = state.planets.find(
+      (p) => p.owner === 'player' && p.focus === 'science',
+    );
 
     const nextRouteTechs = [
       { id: 'col_freight_grid', label: 'Sector Freight Grid (+2)' },

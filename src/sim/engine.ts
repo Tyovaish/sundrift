@@ -24,11 +24,9 @@ import {
   toggleHarvestResource,
   upgradeColony,
   upgradePlanetDefense,
-  upgradeResourceQualityAtColony,
 } from './colonies';
 import { tickCombat } from './combat';
 import {
-  executeHarvestConversion,
   executeTrade,
   getLocationById,
   sellAllCargo,
@@ -45,6 +43,7 @@ import {
 import {
   dismissWorldEvent,
   startEscortEvent,
+  startSalvageEvent,
   tickWorldEvents,
   trackWorldEvent,
 } from './worldEvents';
@@ -59,7 +58,6 @@ import {
   buildRelayBeacon,
   fundScienceResearch,
   relayWarp,
-  setScienceBranch,
   setScienceTarget,
 } from './techTree';
 
@@ -220,7 +218,7 @@ export class GameEngine {
       }
 
       case 'upgrade_colony': {
-        upgradeColony(this.state, player, cmd.planetId, emit);
+        upgradeColony(this.state, player, cmd.planetId, this.rng, emit);
         break;
       }
 
@@ -279,33 +277,6 @@ export class GameEngine {
         break;
       }
 
-      case 'upgrade_resource_quality': {
-        upgradeResourceQualityAtColony(
-          this.state,
-          player,
-          cmd.planetId,
-          cmd.resourceId,
-          cmd.fromQuality,
-          cmd.batches ?? 1,
-          emit,
-        );
-        break;
-      }
-
-      case 'buy_harvest_conversion': {
-        executeHarvestConversion(
-          this.state,
-          player,
-          cmd.planetId,
-          cmd.resourceId,
-          cmd.bidTier,
-          cmd.amount,
-          this.rng,
-          emit,
-        );
-        break;
-      }
-
       case 'trade_resource': {
         executeTrade(
           this.state,
@@ -332,7 +303,11 @@ export class GameEngine {
         if (Math.hypot(player.x - loc.x, player.y - loc.y) > loc.orbitRadius + 55) {
           break;
         }
-        if ('biome' in loc && loc.owner === 'bandit' && loc.defenseHp > 0) {
+        // Hull repair is ONLY available at Trade Space Stations and player-owned Manufacturing colonies
+        const isStation = !('biome' in loc);
+        const isPlayerManufacturing =
+          'biome' in loc && loc.owner === 'player' && loc.focus === 'manufacturing';
+        if (!isStation && !isPlayerManufacturing) {
           break;
         }
         const stats = computeShipStats(player, this.state.unlockedTechs);
@@ -553,11 +528,6 @@ export class GameEngine {
         break;
       }
 
-      case 'set_science_branch': {
-        setScienceBranch(this.state, player, cmd.planetId, cmd.branch, emit);
-        break;
-      }
-
       case 'set_science_target': {
         setScienceTarget(this.state, player, cmd.planetId, cmd.techId, emit);
         break;
@@ -585,6 +555,11 @@ export class GameEngine {
 
       case 'start_escort': {
         startEscortEvent(this.state, player, cmd.eventId, emit);
+        break;
+      }
+
+      case 'start_salvage': {
+        startSalvageEvent(this.state, player, cmd.eventId, emit);
         break;
       }
 

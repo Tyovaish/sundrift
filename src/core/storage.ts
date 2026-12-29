@@ -18,6 +18,20 @@ function migrateGameState(raw: GameState): GameState | null {
   if (raw.version !== STATE_VERSION) return null;
 
   const legacyRaw = raw as unknown as Record<string, unknown>;
+  const unlocked = Array.isArray(raw.unlockedTechs) ? [...raw.unlockedTechs] : [];
+  if (unlocked.includes('ship_hull_frame')) {
+    const idx = unlocked.indexOf('ship_hull_frame');
+    unlocked.splice(idx, 1);
+    for (const replacement of ['ship_storage_bay', 'ship_utility_bay', 'energy_core_2']) {
+      if (!unlocked.includes(replacement)) unlocked.push(replacement);
+    }
+  }
+
+  let activeResearchTechId: string | null =
+    typeof raw.activeResearchTechId === 'string' ? raw.activeResearchTechId : null;
+  let activeResearchPlanetId: string | null =
+    typeof raw.activeResearchPlanetId === 'string' ? raw.activeResearchPlanetId : null;
+
   const state: GameState = {
     ...raw,
     version: STATE_VERSION,
@@ -26,11 +40,14 @@ function migrateGameState(raw: GameState): GameState | null {
     mines: Array.isArray(raw.mines) ? raw.mines : [],
     worldEvents: Array.isArray(raw.worldEvents) ? raw.worldEvents : [],
     eventSpawnCooldown:
-      typeof raw.eventSpawnCooldown === 'number' ? raw.eventSpawnCooldown : 12,
+      typeof raw.eventSpawnCooldown === 'number' ? raw.eventSpawnCooldown : 90,
+    unlockedTechs: unlocked,
     techProgress:
       raw.techProgress && typeof raw.techProgress === 'object'
         ? { ...raw.techProgress }
         : {},
+    activeResearchTechId,
+    activeResearchPlanetId,
     routeRoundRobin:
       raw.routeRoundRobin && typeof raw.routeRoundRobin === 'object'
         ? { ...raw.routeRoundRobin }
@@ -46,6 +63,15 @@ function migrateGameState(raw: GameState): GameState | null {
       if ('kind' in legacy) {
         delete legacy.kind;
       }
+    }
+  }
+
+  for (const ev of state.worldEvents) {
+    if (!ev.difficulty) {
+      ev.difficulty = ev.ring >= 3 ? 'high' : ev.ring === 2 ? 'medium' : 'low';
+    }
+    if (ev.kind === 'debris_field' && typeof ev.salvageStarted !== 'boolean') {
+      ev.salvageStarted = false;
     }
   }
 
@@ -83,20 +109,68 @@ function migrateGameState(raw: GameState): GameState | null {
     if (typeof planet.refiningCycleCount !== 'number') {
       planet.refiningCycleCount = 0;
     }
-    if (planet.scienceBranch === undefined) {
-      planet.scienceBranch = null;
+    const legacyPlanet = planet as unknown as {
+      scienceBranch?: unknown;
+      scienceTargetTechId?: string | null;
+      harvestResource?: string;
+    };
+    if (!activeResearchTechId && typeof legacyPlanet.scienceTargetTechId === 'string') {
+      activeResearchTechId = legacyPlanet.scienceTargetTechId;
+      activeResearchPlanetId = planet.id;
     }
-    if (planet.scienceTargetTechId === undefined) {
-      planet.scienceTargetTechId = null;
-    }
+    if ('scienceBranch' in legacyPlanet) delete legacyPlanet.scienceBranch;
+    if ('scienceTargetTechId' in legacyPlanet) delete legacyPlanet.scienceTargetTechId;
+
     if (!Array.isArray(planet.harvestResources)) {
-      const legacy = (planet as unknown as { harvestResource?: string }).harvestResource;
+      const legacy = legacyPlanet.harvestResource;
       planet.harvestResources =
         legacy === 'silica' || legacy === 'helium' || legacy === 'aether' || legacy === 'biospice'
           ? [legacy]
           : [];
     }
+    if (!planet.harvestAccumulators || typeof planet.harvestAccumulators !== 'object') {
+      planet.harvestAccumulators = {};
+    }
+
+    if (planet.deposits) {
+      for (const resKey of ['silica', 'helium', 'aether', 'biospice'] as const) {
+        const dep = planet.deposits[resKey] as unknown as {
+          ratePerSec?: number;
+          purityRating?: number;
+          baseQuality?: 'low' | 'normal';
+          quality?: 'low' | 'normal' | 'high';
+          probability?: number;
+          purity?: 'low' | 'normal' | 'high';
+        };
+        if (!dep) continue;
+        if (typeof dep.ratePerSec !== 'number') {
+          const prob = typeof dep.probability === 'number' ? dep.probability : 0.45;
+          dep.ratePerSec = Number(Math.max(0.08, Math.min(0.48, prob * 0.42)).toFixed(2));
+        }
+        if (typeof dep.purityRating !== 'number') {
+          const legacyPurity = dep.purity ?? 'normal';
+          dep.purityRating =
+            legacyPurity === 'high' ? 0.72 : legacyPurity === 'normal' ? 0.48 : 0.25;
+        }
+        if (!dep.baseQuality) {
+          dep.baseQuality = dep.purity === 'high' ? 'normal' : 'low';
+        }
+        if (!dep.quality) {
+          dep.quality =
+            planet.colonyTier >= 3 && dep.purity === 'high'
+              ? 'high'
+              : planet.colonyTier >= 2 && dep.purity !== 'low'
+                ? 'normal'
+                : dep.baseQuality;
+        }
+        delete dep.probability;
+        delete dep.purity;
+      }
+    }
   }
+
+  state.activeResearchTechId = activeResearchTechId;
+  state.activeResearchPlanetId = activeResearchPlanetId;
 
   for (const enemy of state.enemies) {
     if (!enemy.enemyClass) enemy.enemyClass = 'standard';

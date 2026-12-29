@@ -242,26 +242,26 @@ export const COLONY_FOCUSES: Record<
   harvesting: {
     name: 'Harvesting',
     short: 'Harvest',
-    desc: 'Harvest native resources at planet purity (Lv1-2: 1 resource, Lv3: 2 parallel). Stops when storage is full.',
+    desc: 'Harvests native base resources/sec (Lv1-2: 1 ore, Lv3: 2 parallel). Upgrading colony rolls planet purity % to boost ore quality up to High.',
     color: '#7ea88e',
   },
   refining: {
     name: 'Refining',
     short: 'Refining',
-    desc: 'Refines mixed base ores into Alloys & purifies Low→Normal (Lv2) and Normal→High (Lv3) for resources only.',
+    desc: 'Smelts base ores into Refined Alloys (Lv1 Low, Lv2 Normal, Lv3 High). Mixed base ores grant +1 Synergy Alloy.',
     color: '#e8a863',
   },
   science: {
     name: 'Science',
     short: 'Science',
-    desc: 'Synthesizes Quantum Relics from ores & alloys and researches a selected Tech Tree using Quantum Relics.',
+    desc: 'Synthesizes Quantum Relics from ores & alloys and researches your single active technology.',
     color: '#88b7c4',
   },
   manufacturing: {
     name: 'Manufacturing',
     short: 'Manufacture',
-    desc: 'Vaults base & refined resources to build slot-specific Loot Crates (Lv1 Low, Lv2 Normal, Lv3 High).',
-    color: '#d46b54',
+    desc: 'Repairs hull & crafts slot-specific Loot Crates (Lv1 Low, Lv2 Normal, Lv3 High). High crates can use Relics for Relic-tier odds.',
+    color: '#b88cd8',
   },
 };
 
@@ -279,38 +279,48 @@ export const HARVEST_SLOTS_BY_TIER: Record<number, number> = {
 
 export const FOCUS_SWITCH_BASE_COST = 150; // total = 150 + ring * 75 CR, resets colonyTier to 1
 
-export const SCIENCE_BRANCH_SWITCH_BASE_COST = 120; // total = 120 + ring * 50 CR when changing a Science colony's tech tree focus
-
-export const TECH_BRANCH_ORDER: TechBranch[] = ['colony', 'ship', 'relay'];
+export const TECH_BRANCH_ORDER: TechBranch[] = [
+  'ring_nav',
+  'ship_energy',
+  'ship_slots',
+  'colony',
+  'relay',
+];
 
 export const TECH_BRANCH_META: Record<
   TechBranch,
   { name: string; short: string; desc: string; color: string }
 > = {
-  colony: {
-    name: 'Extraction & Colony',
-    short: 'Extraction',
-    desc: 'Boosts harvesting yield, automated routes, orbital defenses, refining, and manufacturing.',
-    color: '#7ea88e',
+  ring_nav: {
+    name: 'Frontier Rings',
+    short: 'Rings',
+    desc: 'Shielding drives required to safely enter Rings 2, 3, and 4 without continuous shield & hull damage.',
+    color: '#d46b54',
   },
-  ship: {
-    name: 'Ship Systems',
-    short: 'Ship',
-    desc: 'Unlocks extra weapon, storage, and utility hardpoints, reactor energy, fuel, and advanced probes.',
+  ship_energy: {
+    name: 'Ship Energy',
+    short: 'Energy',
+    desc: 'Expands reactor energy capacity and hyper-fuel tanks for heavier weapon & module loadouts.',
     color: '#e8a863',
   },
+  ship_slots: {
+    name: 'Ship Slots',
+    short: 'Slots',
+    desc: 'Unlocks additional weapon hardpoints, cargo bays, and utility mounts on your ship frame.',
+    color: '#b88cd8',
+  },
+  colony: {
+    name: 'Colony & Industry',
+    short: 'Colony',
+    desc: 'Boosts harvesting rate/sec, automated trade routes, orbital defenses, refining, and manufacturing.',
+    color: '#7ea88e',
+  },
   relay: {
-    name: 'Relay & Navigation',
+    name: 'Sensors & Relays',
     short: 'Relay',
-    desc: 'Expands deep-space sensors, unlocks Subspace Relay warping, faster convoys, and stealth transponders.',
+    desc: 'Expands sensors, upgrades probes, unlocks Subspace Relay warping, faster convoys, and stealth.',
     color: '#88b7c4',
   },
-};
-
-export const HARVESTING_MAX_QUALITY: Record<number, ResourceQuality> = {
-  1: 'low',
-  2: 'normal',
-  3: 'high',
 };
 
 export const REFINING_MAX_QUALITY: Record<number, ResourceQuality> = {
@@ -323,31 +333,6 @@ export const MANUFACTURING_MAX_QUALITY: Record<number, ResourceQuality> = {
   1: 'low',
   2: 'normal',
   3: 'high',
-};
-
-export interface HarvestBidSpec {
-  id: 'standard' | 'overclocked';
-  label: string;
-  priceMult: number;
-  yieldBonus: number;
-  maxChance: number;
-}
-
-export const HARVEST_BID_TIERS: Record<'standard' | 'overclocked', HarvestBidSpec> = {
-  standard: {
-    id: 'standard',
-    label: 'Standard',
-    priceMult: 1.0,
-    yieldBonus: 0,
-    maxChance: 0.95,
-  },
-  overclocked: {
-    id: 'overclocked',
-    label: 'Overclocked',
-    priceMult: 1.6,
-    yieldBonus: 0.25,
-    maxChance: 0.95,
-  },
 };
 
 export interface RefiningAlloyRecipe {
@@ -407,28 +392,6 @@ export const SCIENCE_RELIC_SYNTHESIS_RECIPES: Record<ResourceQuality, ScienceRel
     baseRequired: 2,
     alloyRequired: 1,
     baseChance: 0.85,
-  },
-};
-
-export interface QualityUpgradeSpec {
-  fromQuality: 'low' | 'normal';
-  toQuality: 'normal' | 'high';
-  minColonyTier: number;
-  inputCount: number; // resource-only cost (0 CR)
-}
-
-export const QUALITY_UPGRADE_SPECS: Record<'low' | 'normal', QualityUpgradeSpec> = {
-  low: {
-    fromQuality: 'low',
-    toQuality: 'normal',
-    minColonyTier: 2,
-    inputCount: 2,
-  },
-  normal: {
-    fromQuality: 'normal',
-    toQuality: 'high',
-    minColonyTier: 3,
-    inputCount: 2,
   },
 };
 
@@ -498,6 +461,7 @@ export interface ManufacturingBoxSpec {
   label: string;
   baseCost: number;
   alloyCost: number;
+  allowRelics: boolean;
   relicCost: number;
   baseOddsLabel: string;
   relicOddsLabel: string;
@@ -510,9 +474,10 @@ export const MANUFACTURING_BOX_SPECS: Record<ResourceQuality, ManufacturingBoxSp
     label: 'Low-Grade Crate',
     baseCost: 4,
     alloyCost: 2,
-    relicCost: 1,
+    allowRelics: false,
+    relicCost: 0,
     baseOddsLabel: '65% Dust · 35% Sage',
-    relicOddsLabel: '10% Relic · 45% Sage · 45% Dust',
+    relicOddsLabel: '65% Dust · 35% Sage',
   },
   normal: {
     quality: 'normal',
@@ -520,9 +485,10 @@ export const MANUFACTURING_BOX_SPECS: Record<ResourceQuality, ManufacturingBoxSp
     label: 'Normal-Grade Crate',
     baseCost: 4,
     alloyCost: 2,
-    relicCost: 2,
+    allowRelics: false,
+    relicCost: 0,
     baseOddsLabel: '55% Sage · 45% Amber',
-    relicOddsLabel: '24% Relic · 48% Amber · 28% Sage',
+    relicOddsLabel: '55% Sage · 45% Amber',
   },
   high: {
     quality: 'high',
@@ -530,9 +496,10 @@ export const MANUFACTURING_BOX_SPECS: Record<ResourceQuality, ManufacturingBoxSp
     label: 'High-Grade Crate',
     baseCost: 4,
     alloyCost: 2,
+    allowRelics: true,
     relicCost: 3,
-    baseOddsLabel: '80% Amber · 20% Relic',
-    relicOddsLabel: '48% Relic · 52% Amber',
+    baseOddsLabel: '100% Amber',
+    relicOddsLabel: '42% Relic · 58% Amber',
   },
 };
 
@@ -608,12 +575,117 @@ export const BIOME_PALETTES: Record<
 };
 
 export const TECH_TREE: TechNodeDef[] = [
-  // Extraction & Colony Branch
+  // Frontier Rings Branch
+  {
+    id: 'ring_2_drive',
+    branch: 'ring_nav',
+    name: 'Ring 2 Radiation Shielding',
+    description: 'Shields your ship against Ring 2 frontier radiation so you can safely cross into Ring 2.',
+    costRelics: 2,
+    requires: [],
+    tier: 1,
+  },
+  {
+    id: 'ring_3_drive',
+    branch: 'ring_nav',
+    name: 'Ring 3 Deep-Drift Shielding',
+    description: 'Reinforces hull & shield resonance to safely operate inside Ring 3 deep frontier space.',
+    costRelics: 5,
+    requires: ['ring_2_drive'],
+    tier: 2,
+  },
+  {
+    id: 'ring_4_drive',
+    branch: 'ring_nav',
+    name: 'Ring 4 Outer Rim Shielding',
+    description: 'Full spectrum frontier shielding required to enter Ring 4 without continuous shield & hull damage.',
+    costRelics: 9,
+    requires: ['ring_3_drive'],
+    tier: 3,
+  },
+
+  // Ship Energy Branch
+  {
+    id: 'energy_core_1',
+    branch: 'ship_energy',
+    name: 'Auxiliary Reactor Cells',
+    description: '+5 Max Ship Energy for heavier weapons and utility modules.',
+    costRelics: 2,
+    requires: [],
+    tier: 1,
+  },
+  {
+    id: 'ship_hyperfuel',
+    branch: 'ship_energy',
+    name: 'Hyper-Fuel Refining',
+    description: '+40% Hyper-Fuel capacity and +45% fuel regeneration rate.',
+    costRelics: 3,
+    requires: [],
+    tier: 1,
+  },
+  {
+    id: 'energy_core_2',
+    branch: 'ship_energy',
+    name: 'Plasma Conduit Grid',
+    description: '+7 Max Ship Energy to sustain multi-weapon & high-tier loadouts.',
+    costRelics: 5,
+    requires: ['energy_core_1'],
+    tier: 2,
+  },
+  {
+    id: 'energy_core_3',
+    branch: 'ship_energy',
+    name: 'Quantum Fusion Core',
+    description: '+10 Max Ship Energy for full Relic-grade ship configurations.',
+    costRelics: 9,
+    requires: ['energy_core_2'],
+    tier: 3,
+  },
+
+  // Ship Slots Branch
+  {
+    id: 'ship_twin_guns',
+    branch: 'ship_slots',
+    name: 'Twin Weapon Hardpoint',
+    description: 'Unlocks a 2nd Weapon hardpoint on your ship frame.',
+    costRelics: 2,
+    requires: [],
+    tier: 1,
+  },
+  {
+    id: 'ship_storage_bay',
+    branch: 'ship_slots',
+    name: 'Secondary Cargo Bay',
+    description: 'Unlocks a 2nd Storage slot for expanded hauling and loot capacity.',
+    costRelics: 4,
+    requires: ['ship_twin_guns'],
+    tier: 2,
+  },
+  {
+    id: 'ship_utility_bay',
+    branch: 'ship_slots',
+    name: 'Secondary Utility Mount',
+    description: 'Unlocks a 2nd Utility slot for scanners, stealth emitters, or harvesters.',
+    costRelics: 4,
+    requires: ['ship_twin_guns'],
+    tier: 2,
+  },
+  {
+    id: 'ship_tri_guns',
+    branch: 'ship_slots',
+    name: 'Tri-Weapon Hardpoint',
+    description: 'Unlocks a 3rd Weapon hardpoint for maximum broadside firepower.',
+    costRelics: 9,
+    requires: ['ship_storage_bay', 'ship_utility_bay'],
+    tier: 3,
+  },
+
+  // Colony & Industry Branch
   {
     id: 'col_drills',
     branch: 'colony',
     name: 'Deep Core Harvesters',
-    description: '+35% colony harvesting yield & probability boost.',
+    description: '+35% colony harvesting resources/sec and ship extraction speed.',
     costRelics: 2,
     requires: [],
     tier: 1,
@@ -664,54 +736,7 @@ export const TECH_TREE: TechNodeDef[] = [
     tier: 3,
   },
 
-  // Ship Branch
-  {
-    id: 'ship_twin_guns',
-    branch: 'ship',
-    name: 'Twin Weapon Hardpoint',
-    description: 'Unlocks a 2nd Weapon slot and +4 Max Ship Energy.',
-    costRelics: 2,
-    requires: [],
-    tier: 1,
-  },
-  {
-    id: 'ship_hyperfuel',
-    branch: 'ship',
-    name: 'Hyper-Fuel Refining',
-    description: '+40% Hyper-Fuel capacity, +45% fuel regen, and +3 Max Ship Energy.',
-    costRelics: 3,
-    requires: [],
-    tier: 1,
-  },
-  {
-    id: 'ship_hull_frame',
-    branch: 'ship',
-    name: 'Expanded Reactor Frame',
-    description: 'Unlocks 2nd Storage & 2nd Utility slots and +6 Max Ship Energy.',
-    costRelics: 5,
-    requires: ['ship_twin_guns'],
-    tier: 2,
-  },
-  {
-    id: 'ship_probes',
-    branch: 'ship',
-    name: 'Multi-Spectrum Probes',
-    description: 'Probing reveals wider fog and recovers +1 Quantum Relic per surveyed world.',
-    costRelics: 5,
-    requires: ['ship_hyperfuel'],
-    tier: 2,
-  },
-  {
-    id: 'ship_tri_guns',
-    branch: 'ship',
-    name: 'Tri-Weapon Reactor Core',
-    description: 'Unlocks a 3rd Weapon hardpoint and +8 Max Ship Energy.',
-    costRelics: 9,
-    requires: ['ship_hull_frame'],
-    tier: 3,
-  },
-
-  // Relay & Map Branch
+  // Sensors & Relays Branch
   {
     id: 'rel_sensors',
     branch: 'relay',
@@ -720,6 +745,15 @@ export const TECH_TREE: TechNodeDef[] = [
     costRelics: 2,
     requires: [],
     tier: 1,
+  },
+  {
+    id: 'ship_probes',
+    branch: 'relay',
+    name: 'Multi-Spectrum Probes',
+    description: 'Probing reveals wider fog and recovers +1 Quantum Relic per surveyed world.',
+    costRelics: 4,
+    requires: ['rel_sensors'],
+    tier: 2,
   },
   {
     id: 'rel_network',
@@ -749,6 +783,51 @@ export const TECH_TREE: TechNodeDef[] = [
     tier: 3,
   },
 ];
+
+export const RING_REQUIRED_TECH: Record<number, string | null> = {
+  1: null,
+  2: 'ring_2_drive',
+  3: 'ring_3_drive',
+  4: 'ring_4_drive',
+};
+
+export function getRingAtPosition(
+  x: number,
+  y: number,
+  worldRadius = WORLD_RADIUS,
+): number {
+  const dist = Math.hypot(x, y);
+  const ringStep = worldRadius * 0.25;
+  if (dist <= ringStep) return 1;
+  if (dist <= ringStep * 2) return 2;
+  if (dist <= ringStep * 3) return 3;
+  return 4;
+}
+
+export function getRequiredRingTech(ring: number): string | null {
+  return RING_REQUIRED_TECH[ring] ?? null;
+}
+
+export function getMaxSafeRing(unlockedTechs: string[]): number {
+  if (unlockedTechs.includes('ring_4_drive')) return 4;
+  if (unlockedTechs.includes('ring_3_drive')) return 3;
+  if (unlockedTechs.includes('ring_2_drive')) return 2;
+  return 1;
+}
+
+export function upgradeQualityStep(q: ResourceQuality): ResourceQuality {
+  if (q === 'low') return 'normal';
+  return 'high';
+}
+
+export const EVENT_DIFFICULTY_META: Record<
+  'low' | 'medium' | 'high',
+  { label: string; short: string; color: string; badgeClass: string }
+> = {
+  low: { label: 'Low Risk', short: 'LOW', color: '#7ea88e', badgeClass: 'sage' },
+  medium: { label: 'Medium Risk', short: 'MED', color: '#e8a863', badgeClass: 'amber' },
+  high: { label: 'High Risk', short: 'HIGH', color: '#d46b54', badgeClass: 'terra' },
+};
 
 export const PROBE_COST = 45;
 export const RELAY_BUILD_COST = 240;

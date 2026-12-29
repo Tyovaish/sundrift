@@ -50,7 +50,7 @@ describe('SUNDRIFT V4 Routes, Colonies, Tech & Victory', () => {
       expect(target.probed).toBe(true);
       expect(target.discovered).toBe(true);
       expect(player.credits).toBeGreaterThan(creditsBefore - probeCost);
-      expect(RAW_RESOURCES.some((r) => (target.deposits[r]?.probability ?? 0) > 0)).toBe(true);
+      expect(RAW_RESOURCES.some((r) => (target.deposits[r]?.ratePerSec ?? 0) > 0)).toBe(true);
 
       // Colonize neutral probed world -> starts with NO harvest resource selected until player chooses
       player.credits = 5000;
@@ -69,7 +69,7 @@ describe('SUNDRIFT V4 Routes, Colonies, Tech & Victory', () => {
       expect(target.harvestResources).toEqual([]);
 
       // Pick an initial harvest resource, then switch to another resource present on this planet
-      const availableRaw = RAW_RESOURCES.filter((r) => (target.deposits[r]?.probability ?? 0) > 0);
+      const availableRaw = RAW_RESOURCES.filter((r) => (target.deposits[r]?.ratePerSec ?? 0) > 0);
       const firstChoice = availableRaw[0];
       engine.dispatch({
         type: 'toggle_harvest_resource',
@@ -117,18 +117,30 @@ describe('SUNDRIFT V4 Routes, Colonies, Tech & Victory', () => {
   });
 
   describe('Colony Production (V4 Focuses)', () => {
-    it('harvests ONLY the selected resource at its designated purity, refines alloys, and synthesizes Quantum Relics on Science', () => {
+    it('harvests deterministically via ratePerSec whole-number accumulation, rolls purity upgrade chance on level-up, refines alloys, and synthesizes Quantum Relics on Science', () => {
       const state = createInitialGameState(makeFaction(), 2002);
       const engine = new GameEngine(state);
       const player = state.players[state.localPlayerId];
       state.enemies = [];
       player.credits = 5000;
+      addCargo(player.cargo, 'relics', 10);
+      addCargo(player.cargo, 'alloys', 20, 'normal');
 
       const colony = state.planets[0];
 
-      // 1. Harvesting -> produces ONLY selected resource, quality capped by colony level (Lv1 Low -> Lv2 Normal -> Lv3 High)
-      colony.deposits.helium = { probability: 1, purity: 'high' };
-      colony.deposits.silica = { probability: 1, purity: 'low' };
+      // 1. Harvesting -> deterministic ratePerSec accumulation generating whole units
+      colony.deposits.helium = {
+        ratePerSec: 0.5,
+        purityRating: 1.0, // 100% upgrade chance for deterministic test
+        baseQuality: 'low',
+        quality: 'low',
+      };
+      colony.deposits.silica = {
+        ratePerSec: 0.5,
+        purityRating: 0.0,
+        baseQuality: 'low',
+        quality: 'low',
+      };
       engine.dispatch({
         type: 'set_colony_focus',
         playerId: player.id,
@@ -142,28 +154,33 @@ describe('SUNDRIFT V4 Routes, Colonies, Tech & Victory', () => {
         resourceId: 'helium',
       });
 
-      // Lv 1 caps high-purity planet at Low quality
+      // Lv 1 starts at deposit quality ('low'); 0.5/s * 2.0s = 1 whole unit
       colony.colonyTier = 1;
       colony.stockpile = emptyCargo();
-      colony.productionTimer = 0;
-      for (let i = 0; i < 120; i++) engine.step(0.05); // 6s
-      expect(getResourceCount(colony.stockpile, 'helium', 'low')).toBeGreaterThan(0);
-      expect(getResourceCount(colony.stockpile, 'helium', 'high')).toBe(0);
+      colony.harvestAccumulators = {};
+      for (let i = 0; i < 40; i++) engine.step(0.05); // 2.0s
+      expect(getResourceCount(colony.stockpile, 'helium', 'low')).toBeGreaterThanOrEqual(1);
       expect(getResourceCount(colony.stockpile, 'silica')).toBe(0);
 
-      // Lv 2 unlocks Normal quality; Lv 3 unlocks full planet max High quality
-      colony.colonyTier = 2;
-      colony.stockpile = emptyCargo();
-      colony.productionTimer = 0;
-      for (let i = 0; i < 200; i++) engine.step(0.05);
-      expect(getResourceCount(colony.stockpile, 'helium', 'normal')).toBeGreaterThan(0);
-      expect(getResourceCount(colony.stockpile, 'helium', 'high')).toBe(0);
+      // Upgrading Lv 1 -> Lv 2 rolls purityRating (1.0 -> upgrades Low -> Normal)
+      engine.dispatch({ type: 'upgrade_colony', playerId: player.id, planetId: colony.id });
+      expect(colony.colonyTier).toBe(2);
+      expect(colony.deposits.helium.quality).toBe('normal');
 
-      colony.colonyTier = 3;
       colony.stockpile = emptyCargo();
-      colony.productionTimer = 0;
-      for (let i = 0; i < 200; i++) engine.step(0.05);
-      expect(getResourceCount(colony.stockpile, 'helium', 'high')).toBeGreaterThan(0);
+      colony.harvestAccumulators = {};
+      for (let i = 0; i < 40; i++) engine.step(0.05);
+      expect(getResourceCount(colony.stockpile, 'helium', 'normal')).toBeGreaterThanOrEqual(1);
+
+      // Upgrading Lv 2 -> Lv 3 rolls purityRating (1.0 -> upgrades Normal -> High)
+      engine.dispatch({ type: 'upgrade_colony', playerId: player.id, planetId: colony.id });
+      expect(colony.colonyTier).toBe(3);
+      expect(colony.deposits.helium.quality).toBe('high');
+
+      colony.stockpile = emptyCargo();
+      colony.harvestAccumulators = {};
+      for (let i = 0; i < 40; i++) engine.step(0.05);
+      expect(getResourceCount(colony.stockpile, 'helium', 'high')).toBeGreaterThanOrEqual(1);
 
       // 2. Refining -> produces Refined Alloys in stockpile from quality base ores
       engine.dispatch({
@@ -447,8 +464,8 @@ describe('SUNDRIFT V4 Routes, Colonies, Tech & Victory', () => {
     });
   });
 
-  describe('Per-Colony Science Tech Tree & Subspace Relay Warp', () => {
-    it('enforces tree focus switch fees, prerequisites, Quantum Relic funding, and supports building a Relay Beacon and warping', () => {
+  describe('Single-Queue Global Science Tech Tree & Subspace Relay Warp', () => {
+    it('enforces single-queue research, prerequisites, Quantum Relic loss on switch, funding, and Relay Beacon warp', () => {
       const state = createInitialGameState(makeFaction(), 2004);
       const engine = new GameEngine(state);
       const player = state.players[state.localPlayerId];
@@ -456,23 +473,12 @@ describe('SUNDRIFT V4 Routes, Colonies, Tech & Victory', () => {
 
       const sciColony = state.planets[0];
       sciColony.focus = 'science';
-      sciColony.scienceBranch = null;
-      sciColony.scienceTargetTechId = null;
+      state.activeResearchTechId = null;
+      state.activeResearchPlanetId = null;
       player.x = sciColony.x;
       player.y = sciColony.y;
       player.credits = 10000;
       addCargo(player.cargo, 'relics', 25);
-
-      // Initial branch selection is free
-      const crBeforeFirstPick = player.credits;
-      engine.dispatch({
-        type: 'set_science_branch',
-        playerId: player.id,
-        planetId: sciColony.id,
-        branch: 'colony',
-      });
-      expect(sciColony.scienceBranch).toBe('colony');
-      expect(player.credits).toBe(crBeforeFirstPick);
 
       // Cannot target a tech whose prerequisite is not unlocked
       engine.dispatch({
@@ -481,19 +487,36 @@ describe('SUNDRIFT V4 Routes, Colonies, Tech & Victory', () => {
         planetId: sciColony.id,
         techId: 'col_refining',
       });
-      expect(sciColony.scienceTargetTechId).toBeNull();
+      expect(state.activeResearchTechId).toBeNull();
       expect(state.unlockedTechs).not.toContain('col_refining');
 
-      // Switch to Relay branch -> charges credit switch fee
-      const crBeforeSwitch = player.credits;
+      // Start researching col_logistics, deposit 1 relic into progress, then switch -> applied relic is discarded!
       engine.dispatch({
-        type: 'set_science_branch',
+        type: 'set_science_target',
         playerId: player.id,
         planetId: sciColony.id,
-        branch: 'relay',
+        techId: 'col_logistics',
       });
-      expect(sciColony.scienceBranch).toBe('relay');
-      expect(player.credits).toBeLessThan(crBeforeSwitch);
+      expect(state.activeResearchTechId).toBe('col_logistics');
+      expect(state.activeResearchPlanetId).toBe(sciColony.id);
+      engine.dispatch({
+        type: 'deposit_colony_cargo',
+        playerId: player.id,
+        planetId: sciColony.id,
+        resourceId: 'relics',
+        amount: 1,
+      });
+      expect(state.techProgress['col_logistics']).toBe(1);
+
+      // Switch to rel_sensors -> col_logistics progress is wiped (applied relics lost)
+      engine.dispatch({
+        type: 'set_science_target',
+        playerId: player.id,
+        planetId: sciColony.id,
+        techId: 'rel_sensors',
+      });
+      expect(state.activeResearchTechId).toBe('rel_sensors');
+      expect(state.techProgress['col_logistics'] ?? 0).toBe(0);
 
       // Unlock rel_sensors -> rel_network using Quantum Relics and verify Research Completed banner payload
       let completedBannerTechIds: string[] = [];
@@ -519,6 +542,8 @@ describe('SUNDRIFT V4 Routes, Colonies, Tech & Victory', () => {
       }
       expect(completedBannerTechIds).toEqual(['rel_sensors', 'rel_network']);
       expect(state.unlockedTechs).toContain('rel_network');
+      expect(state.activeResearchTechId).toBeNull();
+      expect(state.activeResearchPlanetId).toBeNull();
 
       const remotePlanet = state.planets.find((p) => p.ring >= 3)!;
       remotePlanet.owner = 'player';
