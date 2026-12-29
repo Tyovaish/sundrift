@@ -31,6 +31,7 @@ import { getColonyFocusIconSvg } from '../render/colonyIcons';
 import { getFactionIconSvg } from '../render/factionIcons';
 import { getResourceIconSvg } from '../render/resourceIcons';
 import {
+  getColonyOrbitNeedsStatus,
   getColonyStorageCap,
   getDepositableCargoCount,
   getEffectiveHarvestQuality,
@@ -937,9 +938,16 @@ export class HudView {
       } else if (!p.probed) {
         subHtml = `Unprobed · Launch Probe (${getProbeCost()} CR) or Dock`;
       } else if (p.owner === 'player') {
+        const orbitNeed = getColonyOrbitNeedsStatus(state, p);
+        const needChip = orbitNeed
+          ? orbitNeed.isMissingInput
+            ? `<span class="orbit-res-chip" style="color:#fce3c2;border-color:rgba(232,168,99,0.55);background:rgba(232,168,99,0.16);">${esc(orbitNeed.label)}</span>`
+            : `<span class="orbit-res-chip" style="color:#b5dfc4;border-color:rgba(126,168,142,0.45);">${esc(orbitNeed.label)}</span>`
+          : '';
+
         if (stockEntries.length > 0) {
           const chips = stockEntries
-            .slice(0, 3)
+            .slice(0, needChip ? 2 : 3)
             .map((e) => {
               const qMeta = e.quality ? QUALITY_META[e.quality] : null;
               const qTag = qMeta
@@ -953,11 +961,11 @@ export class HudView {
             : isExtracting
               ? `<span style="color:#7ea88e;font-weight:600;">Extracting…</span>`
               : `<span style="color:#a9b0c2;">${stockTotal}/${storageCap}</span>`;
-          subHtml = `<div class="orbit-res-row">${statusPrefix}${defChip}${chips}</div>`;
+          subHtml = `<div class="orbit-res-row">${statusPrefix}${needChip}${defChip}${chips}</div>`;
         } else {
           const activeList = p.harvestResources ?? [];
           const statusPrefix = isDepositing
-            ? `<span style="color:#e8a863;font-weight:600;">Depositing…</span>`
+            ? `<span style="color:#e8a863;font-weight:600;">Depositing…</span>${needChip}`
             : p.focus === 'harvesting'
               ? activeList.length > 0
                 ? activeList
@@ -968,7 +976,7 @@ export class HudView {
                     })
                     .join('')
                 : `<span style="color:#e8a863;">Select harvest ore</span>`
-              : `<span>${esc(COLONY_FOCUSES[p.focus].name)}</span>`;
+              : needChip || `<span>${esc(COLONY_FOCUSES[p.focus].name)}</span>`;
           subHtml = `<div class="orbit-res-row">${statusPrefix}${defChip}<span style="color:#a9b0c2;">0/${storageCap}</span></div>`;
         }
       } else {

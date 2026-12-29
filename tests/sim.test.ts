@@ -16,6 +16,7 @@ import {
 import { SeededRng } from '../src/core/rng';
 import type { ColonyFocus, FactionIconId, PartSlotType, ShipPart } from '../src/core/types';
 import {
+  getColonyOrbitNeedsStatus,
   getColonyProductionSummary,
   getColonyStorageCap,
   getFocusSwitchCost,
@@ -1585,6 +1586,88 @@ describe('SUNDRIFT V4 Core Simulation', () => {
       const sciSummary = getColonyProductionSummary(state, colony);
       expect(sciSummary.active).toBe(true);
       expect(sciSummary.items[0].resourceId).toBe('relics');
+    });
+
+    it('reports exact input needs for refining and science colonies when orbiting', () => {
+      const state = createInitialGameState(
+        createPlayerFaction('Orbit Guild', 'sunburst'),
+        9221,
+      );
+      const colony = state.planets.find((p) => p.owner === 'player')!;
+
+      // Harvesting colony returns null (handled by ore chips)
+      colony.focus = 'harvesting';
+      expect(getColonyOrbitNeedsStatus(state, colony)).toBeNull();
+
+      // Refining colony: empty or holding only alloys still needs 2 Ore
+      colony.focus = 'refining';
+      colony.colonyTier = 2;
+      colony.stockpile = emptyCargo();
+      addCargo(colony.stockpile, 'alloys', 5, 'low');
+      expect(getColonyOrbitNeedsStatus(state, colony)).toEqual({
+        label: 'Needs 2 Ore',
+        isMissingInput: true,
+      });
+
+      // Refining colony with 1 Ore needs 1 Ore
+      addCargo(colony.stockpile, 'silica', 1, 'low');
+      expect(getColonyOrbitNeedsStatus(state, colony)).toEqual({
+        label: 'Needs 1 Ore',
+        isMissingInput: true,
+      });
+
+      // Refining colony with 3 Normal Ore at Lv2 reports active Refining NRM
+      colony.stockpile = emptyCargo();
+      addCargo(colony.stockpile, 'helium', 3, 'normal');
+      expect(getColonyOrbitNeedsStatus(state, colony)).toEqual({
+        label: 'Refining NRM',
+        isMissingInput: false,
+      });
+
+      // Science colony: empty needs 2 Ore & 1 Alloy
+      colony.focus = 'science';
+      colony.scienceBranch = null;
+      colony.scienceTargetTechId = null;
+      colony.stockpile = emptyCargo();
+      expect(getColonyOrbitNeedsStatus(state, colony)).toEqual({
+        label: 'Needs 2 Ore & 1 Alloy',
+        isMissingInput: true,
+      });
+
+      // Science colony with Ore only needs 1 Alloy
+      addCargo(colony.stockpile, 'silica', 4, 'low');
+      expect(getColonyOrbitNeedsStatus(state, colony)).toEqual({
+        label: 'Needs 1 Alloy',
+        isMissingInput: true,
+      });
+      expect(getColonyProductionSummary(state, colony).items[0].detail).toBe('Needs 1 Alloy');
+
+      // Science colony with 1 Ore & 1 Alloy needs 1 Ore
+      colony.stockpile = emptyCargo();
+      addCargo(colony.stockpile, 'silica', 1, 'low');
+      addCargo(colony.stockpile, 'alloys', 1, 'low');
+      expect(getColonyOrbitNeedsStatus(state, colony)).toEqual({
+        label: 'Needs 1 Ore',
+        isMissingInput: true,
+      });
+
+      // Science colony with Ore + Alloy prompts tree/research selection, then active Synth %
+      addCargo(colony.stockpile, 'silica', 1, 'low');
+      expect(getColonyOrbitNeedsStatus(state, colony)).toEqual({
+        label: 'Pick Research Tree',
+        isMissingInput: true,
+      });
+
+      colony.scienceBranch = 'colony';
+      expect(getColonyOrbitNeedsStatus(state, colony)).toEqual({
+        label: 'Select Research',
+        isMissingInput: true,
+      });
+
+      colony.scienceTargetTechId = 'col_drills';
+      const activeSci = getColonyOrbitNeedsStatus(state, colony);
+      expect(activeSci?.isMissingInput).toBe(false);
+      expect(activeSci?.label).toMatch(/^Synth \d+%$/);
     });
   });
 });

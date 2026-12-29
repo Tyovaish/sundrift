@@ -47,7 +47,10 @@ import {
   generateShipPart,
 } from './lootGen';
 import { onPlanetCapturedForQuest, onPlanetProbedForQuest } from './quests';
-import { advanceScienceColonyResearch } from './techTree';
+import {
+  advanceScienceColonyResearch,
+  getAvailableBranchTechs,
+} from './techTree';
 
 function hasTechLocal(state: GameState, techId: string): boolean {
   return state.unlockedTechs.includes(techId);
@@ -335,6 +338,98 @@ export function getScienceReadiness(
   };
 }
 
+export interface ColonyOrbitNeedsStatus {
+  label: string;
+  isMissingInput: boolean;
+}
+
+export function getColonyOrbitNeedsStatus(
+  state: GameState,
+  planet: Planet,
+): ColonyOrbitNeedsStatus | null {
+  if (planet.owner !== 'player') return null;
+
+  if (planet.focus === 'refining') {
+    const readiness = getRefiningReadiness(planet);
+    if (readiness.readyQuality) {
+      return {
+        label: `Refining ${QUALITY_META[readiness.readyQuality].short}`,
+        isMissingInput: false,
+      };
+    }
+    let rawTotal = 0;
+    for (const r of RAW_RESOURCES) {
+      rawTotal += getResourceCount(planet.stockpile, r);
+    }
+    const oreShort = Math.max(
+      1,
+      REFINING_ALLOY_RECIPES.low.baseRequired - rawTotal,
+    );
+    return {
+      label: `Needs ${oreShort} Ore`,
+      isMissingInput: true,
+    };
+  }
+
+  if (planet.focus === 'science') {
+    const readiness = getScienceReadiness(state, planet);
+    if (!readiness.readyQuality) {
+      const missingOre = Math.max(
+        0,
+        SCIENCE_RELIC_SYNTHESIS_RECIPES.low.baseRequired - readiness.baseTotal,
+      );
+      const missingAlloy = Math.max(
+        0,
+        SCIENCE_RELIC_SYNTHESIS_RECIPES.low.alloyRequired - readiness.alloyTotal,
+      );
+      if (missingOre > 0 && missingAlloy > 0) {
+        return {
+          label: `Needs ${missingOre} Ore & ${missingAlloy} Alloy`,
+          isMissingInput: true,
+        };
+      }
+      if (missingOre > 0) {
+        return {
+          label: `Needs ${missingOre} Ore`,
+          isMissingInput: true,
+        };
+      }
+      if (missingAlloy > 0) {
+        return {
+          label: `Needs ${missingAlloy} Alloy`,
+          isMissingInput: true,
+        };
+      }
+      return {
+        label: 'Needs Ore & Alloy',
+        isMissingInput: true,
+      };
+    }
+
+    if (!planet.scienceBranch) {
+      return {
+        label: 'Pick Research Tree',
+        isMissingInput: true,
+      };
+    }
+    if (
+      !planet.scienceTargetTechId &&
+      getAvailableBranchTechs(state, planet.scienceBranch).length > 0
+    ) {
+      return {
+        label: 'Select Research',
+        isMissingInput: true,
+      };
+    }
+    return {
+      label: `Synth ${Math.round(readiness.activeChance * 100)}%`,
+      isMissingInput: false,
+    };
+  }
+
+  return null;
+}
+
 export interface ColonyProductionItem {
   resourceId: ResourceId;
   quality?: ResourceQuality;
@@ -408,6 +503,7 @@ export function getColonyProductionSummary(
         statusLabel: 'Refining',
       };
     }
+    const needLabel = getColonyOrbitNeedsStatus(state, planet)?.label ?? 'Needs Ore';
     return {
       focus: 'refining',
       active: false,
@@ -415,11 +511,11 @@ export function getColonyProductionSummary(
         {
           resourceId: 'alloys',
           quality: maxQ,
-          detail: 'Needs base ores',
+          detail: needLabel,
         },
       ],
       maxQuality: maxQ,
-      statusLabel: 'Idle — needs base ores',
+      statusLabel: `Idle — ${needLabel.toLowerCase()}`,
     };
   }
 
@@ -439,16 +535,18 @@ export function getColonyProductionSummary(
         statusLabel: 'Synthesizing',
       };
     }
+    const needLabel =
+      getColonyOrbitNeedsStatus(state, planet)?.label ?? 'Needs Ore & Alloy';
     return {
       focus: 'science',
       active: false,
       items: [
         {
           resourceId: 'relics',
-          detail: 'Needs ores + alloys',
+          detail: needLabel,
         },
       ],
-      statusLabel: 'Idle — needs ores + alloys',
+      statusLabel: `Idle — ${needLabel.toLowerCase()}`,
     };
   }
 
