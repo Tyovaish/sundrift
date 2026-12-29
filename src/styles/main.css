@@ -603,7 +603,7 @@ body {
 }
 
 /* ==========================================================================
-   Bottom-Left Layered Corner Menu (Map / Ship / System)
+   Bottom-Left Lo-Fi Hamburger Command Hub Button
    ========================================================================== */
 
 .bottom-nav {
@@ -612,12 +612,11 @@ body {
   bottom: calc(14px + env(safe-area-inset-bottom));
   z-index: 22;
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 8px;
+  align-items: center;
+  justify-content: center;
 }
 
-.nav-layer-trigger {
+.nav-hub-btn {
   position: relative;
   width: 58px;
   height: 58px;
@@ -625,124 +624,62 @@ body {
   min-height: 58px;
   border-radius: 18px;
   border: 1px solid rgba(242, 231, 211, 0.22);
-  background: rgba(20, 23, 34, 0.93);
+  background: linear-gradient(155deg, rgba(28, 32, 47, 0.94), rgba(18, 21, 32, 0.95));
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
   color: var(--cream);
   display: flex;
-  flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 3px;
-  padding: 4px;
+  padding: 0;
   cursor: pointer;
-  box-shadow: 0 8px 20px rgba(6, 8, 14, 0.52);
-  transition: transform 90ms ease, background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+  box-shadow:
+    0 8px 20px rgba(6, 8, 14, 0.54),
+    inset 0 1px 0 rgba(242, 231, 211, 0.12);
+  transition:
+    transform 95ms ease,
+    background 150ms ease,
+    border-color 150ms ease,
+    color 150ms ease,
+    box-shadow 150ms ease;
 }
 
-.nav-layer-trigger:active {
-  transform: scale(0.93);
+.nav-hub-btn:hover {
+  border-color: rgba(232, 168, 99, 0.45);
+  color: #f8eedc;
 }
 
-.nav-layer-trigger.open {
-  background: rgba(42, 36, 32, 0.96);
+.nav-hub-btn:active {
+  transform: scale(0.92);
+}
+
+.nav-hub-btn.active {
+  background: linear-gradient(155deg, rgba(48, 39, 34, 0.96), rgba(26, 23, 30, 0.96));
   border-color: var(--amber);
   color: var(--amber);
+  box-shadow:
+    0 8px 22px rgba(6, 8, 14, 0.58),
+    0 0 0 1px rgba(232, 168, 99, 0.22),
+    inset 0 1px 0 rgba(232, 168, 99, 0.25);
 }
 
-.nav-trigger-ico {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  line-height: 1;
+.nav-hamburger-svg {
+  display: block;
+  transition: transform 150ms ease;
 }
 
-.nav-trigger-lbl {
-  font-family: var(--font-mono);
-  font-size: 8.5px;
-  font-weight: 600;
-  letter-spacing: 0.05em;
-  line-height: 1;
+.nav-hamburger-svg .nav-ham-mid {
+  stroke: var(--amber);
 }
 
-@keyframes sd-layer-pop {
-  0% {
-    opacity: 0;
-    transform: translateY(10px) scale(0.95);
-  }
-  100% {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
-}
-
-.nav-layer-drawer {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 132px;
-  padding: 6px;
-  border-radius: 16px;
-  background: rgba(20, 23, 34, 0.96);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
-  border: 1px solid rgba(232, 168, 99, 0.34);
-  box-shadow: 0 12px 30px rgba(4, 6, 12, 0.65);
-  animation: sd-layer-pop 140ms cubic-bezier(0.2, 0.9, 0.3, 1) forwards;
-}
-
-.nav-layer-item {
-  position: relative;
-  width: 100%;
-  min-height: 40px;
-  padding: 7px 11px;
-  border-radius: 11px;
-  border: 1px solid transparent;
-  background: rgba(242, 231, 211, 0.04);
-  color: var(--cream);
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  cursor: pointer;
-  text-align: left;
-  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease, transform 90ms ease;
-}
-
-.nav-layer-item:hover {
-  background: rgba(242, 231, 211, 0.1);
-  border-color: rgba(242, 231, 211, 0.18);
-}
-
-.nav-layer-item:active {
-  transform: scale(0.97);
-}
-
-.nav-layer-item.active {
-  background: var(--amber-dim);
-  border-color: var(--border-warm);
-  color: var(--amber);
-}
-
-.nav-ico {
-  font-size: 14px;
-  line-height: 1;
-  width: 16px;
-  text-align: center;
-  flex-shrink: 0;
-}
-
-.nav-txt {
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  flex: 1;
+.nav-hub-btn.active .nav-hamburger-svg {
+  transform: scale(0.95);
 }
 
 .nav-badge {
   position: absolute;
-  top: 4px;
-  right: 4px;
+  top: 5px;
+  right: 5px;
   min-width: 16px;
   height: 16px;
   padding: 0 4px;
@@ -755,16 +692,40 @@ body {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-}
-
-.nav-badge.inline {
-  position: static;
-  margin-left: auto;
+  box-shadow: 0 2px 6px rgba(6, 8, 14, 0.5);
 }
 
 .nav-badge.alert {
   background: var(--terracotta);
   color: var(--cream);
+}
+
+/* Command Hub 3x2 Tab Grid */
+.sd-tabs.hub-grid {
+  display: grid;
+  grid-auto-flow: row;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+  padding: 4px;
+}
+
+.sd-tabs.hub-grid .sd-tab {
+  min-height: 34px;
+  padding: 5px 6px;
+  font-size: 11.5px;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.hub-tab-ico {
+  font-size: 11px;
+  opacity: 0.82;
+  line-height: 1;
+}
+
+.sd-tabs.hub-grid .sd-tab.active .hub-tab-ico {
+  color: var(--amber);
+  opacity: 1;
 }
 
 /* ==========================================================================

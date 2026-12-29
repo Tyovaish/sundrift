@@ -26,15 +26,25 @@ import { getRouteCourierPos } from '../sim/routes';
 import { hasTech } from '../sim/techTree';
 import { QuestsSheet } from './QuestsSheet';
 import { RoutesSheet } from './RoutesSheet';
+import { ShipLoadoutSheet } from './ShipLoadoutSheet';
 import { TechTreeSheet } from './TechTreeSheet';
 
-export type MapTab = 'starmap' | 'routes' | 'tech' | 'quests';
+export type MapTab = 'starmap' | 'ship' | 'routes' | 'tech' | 'quests' | 'system';
 
 export interface StarMapCallbacks {
   onClose?: () => void;
   onDock?: (locationId: string) => void;
   onTrackLocation?: (locationId: string | null) => void;
   getTrackedLocationId?: () => string | null;
+  getUnseenShipItemCount?: () => number;
+  onViewShip?: () => void;
+  onSaveCampaign?: () => void;
+  onNewCampaign?: () => void;
+  onToggleAudio?: () => boolean;
+  isAudioEnabled?: () => boolean;
+  canInstallPwa?: () => boolean;
+  onInstallPwa?: () => void;
+  modeLabel?: string;
 }
 
 function esc(value: string | number): string {
@@ -44,6 +54,17 @@ function esc(value: string | number): string {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
+}
+
+function formatDuration(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds));
+  const hrs = Math.floor(s / 3600);
+  const mins = Math.floor((s % 3600) / 60);
+  const secs = s % 60;
+  if (hrs > 0) {
+    return `${hrs}h ${String(mins).padStart(2, '0')}m ${String(secs).padStart(2, '0')}s`;
+  }
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
 function ownerColor(
@@ -103,6 +124,9 @@ export class StarMapSheet {
 
   private activeTab: MapTab = 'starmap';
   private lastTabSig = '';
+  private lastSystemSig = '';
+  private confirmNewCampaign = false;
+  private readonly shipLoadoutSheet: ShipLoadoutSheet;
   private readonly routesSheet: RoutesSheet;
   private readonly techTreeSheet: TechTreeSheet;
   private readonly questsSheet: QuestsSheet;
@@ -127,6 +151,7 @@ export class StarMapSheet {
     private readonly transport: IGameTransport,
     private readonly callbacks: StarMapCallbacks = {},
   ) {
+    this.shipLoadoutSheet = new ShipLoadoutSheet(transport);
     this.routesSheet = new RoutesSheet(transport);
     this.techTreeSheet = new TechTreeSheet(transport);
     this.questsSheet = new QuestsSheet(transport);
@@ -141,18 +166,24 @@ export class StarMapSheet {
     this.destroyActiveSubTab();
     this.activeTab = tab;
     this.lastTabSig = '';
+    this.lastSystemSig = '';
+    this.confirmNewCampaign = false;
     this.lastInspectorSig = '';
     this.lastRenderMs = 0;
   }
 
   private destroyActiveSubTab(): void {
-    if (this.activeTab === 'routes') {
+    if (this.activeTab === 'ship') {
+      this.shipLoadoutSheet.destroy();
+    } else if (this.activeTab === 'routes') {
       this.routesSheet.destroy();
     } else if (this.activeTab === 'tech') {
       this.techTreeSheet.destroy();
     } else if (this.activeTab === 'quests') {
       this.questsSheet.destroy();
     }
+    this.confirmNewCampaign = false;
+    this.lastSystemSig = '';
     this.canvas = null;
     this.inspectorEl = null;
   }
@@ -174,12 +205,13 @@ export class StarMapSheet {
     if (needsHubShell) {
       this.container = container;
       this.lastTabSig = '';
+      this.lastSystemSig = '';
       this.lastInspectorSig = '';
       this.canvas = null;
       this.inspectorEl = null;
       container.innerHTML = `
         <div class="sd-stack sd-map-hub">
-          <div class="sd-tabs" id="map-hub-tabs"></div>
+          <div class="sd-tabs hub-grid" id="map-hub-tabs"></div>
           <div id="map-hub-content" class="sd-stack"></div>
         </div>
       `;
@@ -187,11 +219,19 @@ export class StarMapSheet {
       this.contentEl = container.querySelector<HTMLElement>('#map-hub-content');
     }
 
+    if (this.activeTab === 'ship') {
+      this.callbacks.onViewShip?.();
+    }
+
     this.renderHubTabs(state);
 
     const content = this.contentEl;
     if (!content) return;
 
+    if (this.activeTab === 'ship') {
+      this.shipLoadoutSheet.render(content, state);
+      return;
+    }
     if (this.activeTab === 'routes') {
       this.routesSheet.render(content, state);
       return;
@@ -202,6 +242,10 @@ export class StarMapSheet {
     }
     if (this.activeTab === 'quests') {
       this.questsSheet.render(content, state);
+      return;
+    }
+    if (this.activeTab === 'system') {
+      this.renderSystemTab(content, state);
       return;
     }
 
@@ -249,6 +293,7 @@ export class StarMapSheet {
     const el = this.tabBarEl;
     if (!el) return;
     const player = state.players[state.localPlayerId];
+    const unseenShip = this.callbacks.getUnseenShipItemCount?.() ?? 0;
     const disrupted = player
       ? state.routes.filter((r) => r.ownerId === player.id && r.disrupted).length
       : 0;
@@ -261,10 +306,14 @@ export class StarMapSheet {
       (q) => q.status === 'active' || q.status === 'ready_to_turn_in',
     ).length;
 
-    const sig = `${this.activeTab}:${disrupted}:${totalRoutes}:${unlockedTech}:${readyQuests}:${activeQuests}`;
+    const sig = `${this.activeTab}:${unseenShip}:${disrupted}:${totalRoutes}:${unlockedTech}:${readyQuests}:${activeQuests}`;
     if (sig === this.lastTabSig) return;
     this.lastTabSig = sig;
 
+    const shipPill =
+      unseenShip > 0
+        ? `<span class="sd-badge amber" style="padding:1px 5px;font-size:9px;">${unseenShip}</span>`
+        : '';
     const routePill =
       disrupted > 0
         ? `<span class="sd-badge terra" style="padding:1px 5px;font-size:9px;">${disrupted}</span>`
@@ -280,16 +329,22 @@ export class StarMapSheet {
 
     el.innerHTML = `
       <button type="button" class="sd-tab ${this.activeTab === 'starmap' ? 'active' : ''}" data-map-tab="starmap">
-        <span>Map</span>
+        <span class="hub-tab-ico">✦</span><span>Map</span>
+      </button>
+      <button type="button" class="sd-tab ${this.activeTab === 'ship' ? 'active' : ''}" data-map-tab="ship">
+        <span class="hub-tab-ico">▲</span><span>Ship</span>${shipPill}
       </button>
       <button type="button" class="sd-tab ${this.activeTab === 'routes' ? 'active' : ''}" data-map-tab="routes">
-        <span>Routes</span>${routePill}
+        <span class="hub-tab-ico">⇄</span><span>Routes</span>${routePill}
       </button>
       <button type="button" class="sd-tab ${this.activeTab === 'tech' ? 'active' : ''}" data-map-tab="tech">
-        <span>Tech</span><span class="sd-mono" style="font-size:10px;opacity:0.75;">${unlockedTech}/${TECH_TREE.length}</span>
+        <span class="hub-tab-ico">⚛</span><span>Tech</span><span class="sd-mono" style="font-size:10px;opacity:0.75;">${unlockedTech}/${TECH_TREE.length}</span>
       </button>
       <button type="button" class="sd-tab ${this.activeTab === 'quests' ? 'active' : ''}" data-map-tab="quests">
-        <span>Quests</span>${questPill}
+        <span class="hub-tab-ico">⚑</span><span>Quests</span>${questPill}
+      </button>
+      <button type="button" class="sd-tab ${this.activeTab === 'system' ? 'active' : ''}" data-map-tab="system">
+        <span class="hub-tab-ico">⚙</span><span>System</span>
       </button>
     `;
 
@@ -303,6 +358,143 @@ export class StarMapSheet {
           this.render(this.container, this.transport.getState());
         }
       });
+    });
+  }
+
+  private renderSystemTab(content: HTMLElement, state: GameState): void {
+    const player = state.players[state.localPlayerId];
+    if (!player) return;
+
+    const pf = state.playerFaction;
+    const ownedWorlds = state.planets.filter((p) => p.owner === 'player').length;
+    const activeRoutes = state.routes.filter((r) => r.ownerId === player.id).length;
+    const audioEnabled = this.callbacks.isAudioEnabled?.() ?? true;
+    const canInstallPwa = this.callbacks.canInstallPwa?.() ?? false;
+    const modeLabel = this.callbacks.modeLabel ?? 'Local Sector';
+    const elapsedWhole = Math.floor(state.elapsed);
+
+    const sig = `${elapsedWhole}:${ownedWorlds}:${activeRoutes}:${state.unlockedTechs.length}:${Math.round(player.stats.creditsEarned)}:${player.stats.enemiesDestroyed}:${audioEnabled ? 1 : 0}:${canInstallPwa ? 1 : 0}:${this.confirmNewCampaign ? 1 : 0}`;
+    if (sig === this.lastSystemSig && content.querySelector('.sd-system-root')) return;
+    this.lastSystemSig = sig;
+
+    content.innerHTML = `
+      <div class="sd-stack sd-system-root">
+        <div class="sd-card amber">
+          <div class="sd-between" style="margin-bottom:10px;">
+            <div class="sd-row" style="gap:10px;">
+              ${getFactionIconSvg(pf.iconId, pf.color, 34)}
+              <div>
+                <div class="sd-section-hdr" style="margin:0;">Active Campaign</div>
+                <div class="sd-title" style="font-size:15px;color:${esc(pf.color)};">${esc(pf.name)}</div>
+              </div>
+            </div>
+            <span class="sd-badge amber">${esc(modeLabel)}</span>
+          </div>
+
+          <div class="sd-grid-2">
+            <div class="sd-stat-box">
+              <div class="sd-stat-k">Campaign Time</div>
+              <div class="sd-stat-v">${esc(formatDuration(state.elapsed))}</div>
+            </div>
+            <div class="sd-stat-box">
+              <div class="sd-stat-k">Worlds Owned</div>
+              <div class="sd-stat-v">${ownedWorlds}/${state.planets.length}</div>
+            </div>
+            <div class="sd-stat-box">
+              <div class="sd-stat-k">Active Routes</div>
+              <div class="sd-stat-v">${activeRoutes}</div>
+            </div>
+            <div class="sd-stat-box">
+              <div class="sd-stat-k">Techs Unlocked</div>
+              <div class="sd-stat-v">${state.unlockedTechs.length}/${TECH_TREE.length}</div>
+            </div>
+            <div class="sd-stat-box">
+              <div class="sd-stat-k">Credits Earned</div>
+              <div class="sd-stat-v">${Math.round(player.stats.creditsEarned)} CR</div>
+            </div>
+            <div class="sd-stat-box">
+              <div class="sd-stat-k">Enemies Defeated</div>
+              <div class="sd-stat-v">${player.stats.enemiesDestroyed}</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="sd-card">
+          <div class="sd-between">
+            <div>
+              <div class="sd-title">Lo-Fi Audio</div>
+              <div class="sd-sub">${audioEnabled ? 'Warm Rhodes &amp; ambient vinyl active' : 'Audio currently muted'}</div>
+            </div>
+            <button type="button" id="hub-btn-audio" class="sd-btn sm ${audioEnabled ? 'sage' : ''}">
+              ${audioEnabled ? '♪ On' : '♪̸ Muted'}
+            </button>
+          </div>
+          <div class="sd-sub" style="margin-top:8px;padding-top:8px;border-top:1px solid rgba(242,231,211,0.08);font-size:11px;">
+            Controls: Drag / WASD Fly · Shift Boost · Tap ship to target · M Map · I Ship · R Routes · E Dock
+          </div>
+        </div>
+
+        <div class="sd-card">
+          <div class="sd-title" style="margin-bottom:8px;">Campaign Systems</div>
+          <div class="sd-stack" style="gap:8px;">
+            <button type="button" id="hub-btn-resume" class="sd-btn primary block">Resume Flight</button>
+            <button type="button" id="hub-btn-save" class="sd-btn sage block">Save Campaign</button>
+            ${
+              canInstallPwa
+                ? `<button type="button" id="hub-btn-pwa" class="sd-btn block">Install SUNDRIFT (PWA)</button>`
+                : ''
+            }
+            ${
+              this.confirmNewCampaign
+                ? `<div class="sd-card alert" style="padding:10px;">
+                    <div class="sd-sub" style="color:#ffd9cf;margin-bottom:8px;">
+                      Start a new campaign? Your current unsaved progress will be replaced once you launch a new faction.
+                    </div>
+                    <div class="sd-row">
+                      <button type="button" id="hub-btn-new-confirm" class="sd-btn danger sm" style="flex:1;">Confirm New Campaign</button>
+                      <button type="button" id="hub-btn-new-cancel" class="sd-btn sm" style="flex:1;">Cancel</button>
+                    </div>
+                  </div>`
+                : `<button type="button" id="hub-btn-new" class="sd-btn danger block">New Campaign</button>`
+            }
+          </div>
+        </div>
+      </div>
+    `;
+
+    content.querySelector('#hub-btn-audio')?.addEventListener('click', () => {
+      this.callbacks.onToggleAudio?.();
+      this.lastSystemSig = '';
+      this.renderSystemTab(content, this.transport.getState());
+    });
+
+    content.querySelector('#hub-btn-resume')?.addEventListener('click', () => {
+      this.callbacks.onClose?.();
+    });
+
+    content.querySelector('#hub-btn-save')?.addEventListener('click', () => {
+      this.callbacks.onSaveCampaign?.();
+    });
+
+    content.querySelector('#hub-btn-pwa')?.addEventListener('click', () => {
+      this.callbacks.onInstallPwa?.();
+    });
+
+    content.querySelector('#hub-btn-new')?.addEventListener('click', () => {
+      this.confirmNewCampaign = true;
+      this.lastSystemSig = '';
+      this.renderSystemTab(content, this.transport.getState());
+    });
+
+    content.querySelector('#hub-btn-new-cancel')?.addEventListener('click', () => {
+      this.confirmNewCampaign = false;
+      this.lastSystemSig = '';
+      this.renderSystemTab(content, this.transport.getState());
+    });
+
+    content.querySelector('#hub-btn-new-confirm')?.addEventListener('click', () => {
+      this.confirmNewCampaign = false;
+      this.callbacks.onNewCampaign?.();
     });
   }
 
@@ -980,6 +1172,7 @@ export class StarMapSheet {
       cancelAnimationFrame(this.animFrame);
       this.animFrame = null;
     }
+    this.shipLoadoutSheet.destroy();
     this.routesSheet.destroy();
     this.techTreeSheet.destroy();
     this.questsSheet.destroy();
@@ -989,6 +1182,8 @@ export class StarMapSheet {
     this.canvas = null;
     this.inspectorEl = null;
     this.lastTabSig = '';
+    this.lastSystemSig = '';
+    this.confirmNewCampaign = false;
     this.lastInspectorSig = '';
     this.lastRenderMs = 0;
   }

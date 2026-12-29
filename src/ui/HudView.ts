@@ -191,7 +191,7 @@ export function computeTrackedOffscreenEnemies(
   return offscreenTracked.sort((a, b) => a.dist - b.dist).slice(0, maxIndicators);
 }
 
-export type SheetId = 'map' | 'ship' | 'dock';
+export type SheetId = 'map' | 'dock';
 
 export interface HudCallbacks {
   onOpenSheet?: (sheet: SheetId, target?: string) => void;
@@ -503,8 +503,6 @@ export class HudView {
   private readonly lblDeposit = document.getElementById('lbl-context-deposit');
   private readonly icoDeposit = this.btnDeposit?.querySelector('.thumb-btn-icon') ?? null;
 
-  private readonly badgeMap = document.getElementById('badge-map');
-  private readonly badgeShip = document.getElementById('badge-ship');
   private readonly badgeNavTotal = document.getElementById('badge-nav-total');
 
   private readonly waypointLayer = document.getElementById('waypoint-layer');
@@ -554,6 +552,24 @@ export class HudView {
   ) {
     injectUiStyles();
     this.bindEvents();
+  }
+
+  syncAudioButton(enabled: boolean): void {
+    if (!this.btnAudio) return;
+    this.btnAudio.textContent = enabled ? '♪' : '♪̸';
+    this.btnAudio.style.opacity = enabled ? '1' : '0.55';
+  }
+
+  getUnseenInventoryCount(state: GameState): number {
+    const player = state.players[state.localPlayerId];
+    if (!player) return 0;
+    const currentPartIds = new Set(player.inventory.map((p) => p.id));
+    for (const seenId of this.seenInventoryPartIds) {
+      if (!currentPartIds.has(seenId)) {
+        this.seenInventoryPartIds.delete(seenId);
+      }
+    }
+    return player.inventory.filter((p) => !this.seenInventoryPartIds.has(p.id)).length;
   }
 
   markShipInventoryViewed(state: GameState): void {
@@ -654,9 +670,8 @@ export class HudView {
     if (this.callbacks.onToggleAudio && this.btnAudio) {
       this.btnAudio.addEventListener('click', () => {
         const enabled = this.callbacks.onToggleAudio?.();
-        if (this.btnAudio && enabled !== undefined) {
-          this.btnAudio.textContent = enabled ? '♪' : '♪̸';
-          this.btnAudio.style.opacity = enabled ? '1' : '0.55';
+        if (enabled !== undefined) {
+          this.syncAudioButton(enabled);
         }
       });
     }
@@ -1163,48 +1178,11 @@ export class HudView {
     const activeQuests = state.quests.filter(
       (q) => q.status === 'active' || q.status === 'ready_to_turn_in',
     ).length;
-
-    // Prune seen IDs for items no longer in inventory and only alert on unseen items
-    const currentPartIds = new Set(player.inventory.map((p) => p.id));
-    for (const seenId of this.seenInventoryPartIds) {
-      if (!currentPartIds.has(seenId)) {
-        this.seenInventoryPartIds.delete(seenId);
-      }
-    }
-    const unseenInvCount = player.inventory.filter(
-      (p) => !this.seenInventoryPartIds.has(p.id),
-    ).length;
+    const unseenInvCount = this.getUnseenInventoryCount(state);
 
     const sig = `${raided}:${readyQuests}:${activeQuests}:${unseenInvCount}`;
     if (sig === this.lastBadgesSig) return;
     this.lastBadgesSig = sig;
-
-    if (this.badgeMap) {
-      if (raided > 0) {
-        this.badgeMap.textContent = String(raided);
-        this.badgeMap.style.background = '#d46b54';
-        this.badgeMap.style.color = '#141722';
-        this.badgeMap.classList.remove('hidden');
-      } else if (readyQuests > 0) {
-        this.badgeMap.textContent = String(readyQuests);
-        this.badgeMap.style.background = '#7ea88e';
-        this.badgeMap.style.color = '#141722';
-        this.badgeMap.classList.remove('hidden');
-      } else if (activeQuests > 0) {
-        this.badgeMap.textContent = String(activeQuests);
-        this.badgeMap.style.background = '#e8a863';
-        this.badgeMap.style.color = '#141722';
-        this.badgeMap.classList.remove('hidden');
-      } else {
-        this.badgeMap.textContent = '';
-        this.badgeMap.classList.add('hidden');
-      }
-    }
-
-    if (this.badgeShip) {
-      this.badgeShip.textContent = unseenInvCount > 0 ? String(unseenInvCount) : '';
-      this.badgeShip.classList.toggle('hidden', unseenInvCount <= 0);
-    }
 
     if (this.badgeNavTotal) {
       if (raided > 0) {

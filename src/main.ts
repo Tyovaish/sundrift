@@ -12,7 +12,6 @@ import { createInitialGameState } from './sim/galaxyGen';
 import { getRouteCourierPos } from './sim/routes';
 import { HudView, type SheetId } from './ui/HudView';
 import { PlanetDockSheet } from './ui/PlanetDockSheet';
-import { ShipLoadoutSheet } from './ui/ShipLoadoutSheet';
 import { StarMapSheet, type MapTab } from './ui/StarMapSheet';
 
 interface BeforeInstallPromptEvent extends Event {
@@ -21,8 +20,7 @@ interface BeforeInstallPromptEvent extends Event {
 }
 
 const SHEET_TITLES: Record<SheetId, string> = {
-  map: 'Star Map & Frontier Hub',
-  ship: 'Ship Info & Loadout',
+  map: 'Command Hub',
   dock: 'Port & Colony Control',
 };
 
@@ -53,7 +51,6 @@ class SundriftApp {
   private hud!: HudView;
   private starMapSheet!: StarMapSheet;
   private planetDockSheet!: PlanetDockSheet;
-  private shipLoadoutSheet!: ShipLoadoutSheet;
 
   private activeSheet: SheetId | null = null;
   private dockLocationId: string | null = null;
@@ -71,14 +68,11 @@ class SundriftApp {
   private readonly hudTop = document.getElementById('hud-top')!;
   private readonly thumbActions = document.getElementById('thumb-actions')!;
   private readonly bottomNav = document.getElementById('bottom-nav')!;
-  private readonly navLayerDrawer = document.getElementById('nav-layer-drawer')!;
-  private readonly btnNavLayer = document.getElementById('btn-nav-layer') as HTMLButtonElement;
-  private readonly lblNavLayer = document.getElementById('lbl-nav-layer')!;
+  private readonly btnNavHub = document.getElementById('btn-nav-hub') as HTMLButtonElement;
   private readonly sheetBackdrop = document.getElementById('sheet-backdrop')!;
   private readonly sheetTitle = document.getElementById('sheet-title')!;
   private readonly sheetBody = document.getElementById('sheet-body')!;
   private readonly btnSheetClose = document.getElementById('btn-sheet-close')!;
-  private navLayerOpen = false;
 
   constructor() {
     const canvasHost = document.getElementById('game-canvas-host')!;
@@ -101,24 +95,16 @@ class SundriftApp {
         this.audio.unlock();
       },
       onTapWorld: (clientX, clientY) => {
-        if (this.navLayerOpen) {
-          this.setNavLayerOpen(false);
-          return;
-        }
         if (this.modalOpen || this.activeSheet) return;
         this.handleWorldTap(clientX, clientY);
       },
       onShortcut: (action) => {
         if (this.modalOpen) return;
         if (action === 'escape') {
-          if (this.navLayerOpen) {
-            this.setNavLayerOpen(false);
-            return;
-          }
           if (this.activeSheet) {
             this.closeSheet();
           } else {
-            this.openCampaignMenu();
+            this.openSheet('map', 'system');
           }
           return;
         }
@@ -172,6 +158,7 @@ class SundriftApp {
         }
         if (
           action === 'map' ||
+          action === 'ship' ||
           action === 'routes' ||
           action === 'tech' ||
           action === 'quests'
@@ -187,11 +174,6 @@ class SundriftApp {
           }
           return;
         }
-        if (this.activeSheet === action) {
-          this.closeSheet();
-        } else {
-          this.openSheet(action);
-        }
       },
     });
 
@@ -204,28 +186,57 @@ class SundriftApp {
     this.rafId = requestAnimationFrame(this.loop);
   }
 
+  private toggleAudio(): boolean {
+    this.audio.unlock();
+    const muted = this.audio.toggleMute();
+    const enabled = !muted;
+    this.hud.syncAudioButton(enabled);
+    return enabled;
+  }
+
+  private saveCurrentCampaign(): void {
+    const state = this.transport.getState();
+    saveGameState(state);
+    this.hud.showToast({
+      id: `save-${Date.now()}`,
+      time: state.elapsed,
+      kind: 'info',
+      text: 'Campaign saved locally.',
+    });
+  }
+
   private bindTransportAndViews(transport: LocalTransport): void {
     this.unsubscribeTransport?.();
     this.transport = transport;
 
     this.hud = new HudView(this.transport, {
       onOpenSheet: (sheet, target) => this.openSheet(sheet, target),
-      onToggleAudio: () => {
-        this.audio.unlock();
-        const muted = this.audio.toggleMute();
-        return !muted;
-      },
-      onOpenMenu: () => this.openCampaignMenu(),
+      onToggleAudio: () => this.toggleAudio(),
+      onOpenMenu: () => this.openSheet('map', 'system'),
     });
+    this.hud.syncAudioButton(!this.audio.isMuted());
 
     this.starMapSheet = new StarMapSheet(this.transport, {
       onClose: () => this.closeSheet(),
       onDock: (locationId) => this.openSheet('dock', locationId),
       onTrackLocation: (locationId) => this.hud.setTrackedLocationId(locationId),
       getTrackedLocationId: () => this.hud.getTrackedLocationId(),
+      getUnseenShipItemCount: () => this.hud.getUnseenInventoryCount(this.transport.getState()),
+      onViewShip: () => this.hud.markShipInventoryViewed(this.transport.getState()),
+      onSaveCampaign: () => this.saveCurrentCampaign(),
+      onNewCampaign: () => this.showStartScreen(),
+      onToggleAudio: () => this.toggleAudio(),
+      isAudioEnabled: () => !this.audio.isMuted(),
+      canInstallPwa: () => this.deferredPwaPrompt !== null,
+      onInstallPwa: () => {
+        void this.triggerPwaInstall();
+      },
+      modeLabel:
+        this.transport.mode === 'local'
+          ? 'Local Sector'
+          : 'Multiplayer Sector',
     });
     this.planetDockSheet = new PlanetDockSheet(this.transport);
-    this.shipLoadoutSheet = new ShipLoadoutSheet(this.transport);
 
     this.unsubscribeTransport = this.transport.subscribe((state, events) => {
       this.handleSimEvents(events);
@@ -233,14 +244,6 @@ class SundriftApp {
         this.renderActiveSheet(state);
       }
     });
-  }
-
-  private setNavLayerOpen(open: boolean): void {
-    this.navLayerOpen = open;
-    this.navLayerDrawer.classList.toggle('hidden', !open);
-    this.btnNavLayer.classList.toggle('open', open);
-    this.btnNavLayer.setAttribute('aria-expanded', open ? 'true' : 'false');
-    this.lblNavLayer.textContent = open ? 'CLOSE' : 'MENU';
   }
 
   private bindChromeEvents(): void {
@@ -251,37 +254,13 @@ class SundriftApp {
       }
     });
 
-    this.btnNavLayer.addEventListener('click', (ev) => {
+    this.btnNavHub.addEventListener('click', (ev) => {
       ev.stopPropagation();
       this.audio.unlock();
-      this.setNavLayerOpen(!this.navLayerOpen);
-    });
-
-    this.bottomNav.querySelectorAll<HTMLButtonElement>('.nav-tab').forEach((tab) => {
-      tab.addEventListener('click', () => {
-        this.audio.unlock();
-        this.setNavLayerOpen(false);
-        const sheet = tab.dataset.sheet as SheetId | undefined;
-        if (!sheet) return;
-        if (this.activeSheet === sheet) {
-          this.closeSheet();
-        } else {
-          this.openSheet(sheet);
-        }
-      });
-    });
-
-    this.bottomNav.querySelector<HTMLButtonElement>('#tab-system')?.addEventListener('click', () => {
-      this.audio.unlock();
-      this.setNavLayerOpen(false);
-      this.openCampaignMenu();
-    });
-
-    document.addEventListener('pointerdown', (ev) => {
-      if (!this.navLayerOpen) return;
-      const target = ev.target as Node | null;
-      if (target && !this.bottomNav.contains(target)) {
-        this.setNavLayerOpen(false);
+      if (this.activeSheet === 'map') {
+        this.closeSheet();
+      } else {
+        this.openSheet('map');
       }
     });
 
@@ -322,6 +301,9 @@ class SundriftApp {
     await this.deferredPwaPrompt.prompt();
     await this.deferredPwaPrompt.userChoice;
     this.deferredPwaPrompt = null;
+    if (this.activeSheet === 'map') {
+      this.renderActiveSheet(this.transport.getState());
+    }
   }
 
   private setGameplayChromeVisible(visible: boolean): void {
@@ -384,46 +366,9 @@ class SundriftApp {
     this.hud.update(saved);
   }
 
-  private openCampaignMenu(): void {
-    this.setNavLayerOpen(false);
-    this.closeSheet();
-    this.modalOpen = true;
-    this.transport.setPaused(true);
-    this.input.reset();
-
-    this.hud.showCampaignMenu({
-      onResume: () => {
-        this.hud.hideModal();
-        this.modalOpen = false;
-        this.transport.setPaused(false);
-      },
-      onSave: () => {
-        saveGameState(this.transport.getState());
-        this.hud.showToast({
-          id: `save-${Date.now()}`,
-          time: this.transport.getState().elapsed,
-          kind: 'info',
-          text: 'Campaign saved locally.',
-        });
-      },
-      onNewCampaign: () => {
-        this.showStartScreen();
-      },
-      canInstallPwa: this.deferredPwaPrompt !== null,
-      onInstallPwa: () => {
-        void this.triggerPwaInstall();
-      },
-      modeLabel:
-        this.transport.mode === 'local'
-          ? 'Local Browser Simulation (Multiplayer Transport Ready)'
-          : 'Connected Multiplayer Sector',
-    });
-  }
-
   private openSheet(sheet: SheetId, target?: string): void {
     if (this.modalOpen) return;
 
-    this.setNavLayerOpen(false);
     this.destroyActiveSheet();
     this.activeSheet = sheet;
     if (sheet === 'dock') {
@@ -438,14 +383,14 @@ class SundriftApp {
     } else if (sheet === 'map') {
       if (
         target === 'starmap' ||
+        target === 'ship' ||
         target === 'routes' ||
         target === 'tech' ||
-        target === 'quests'
+        target === 'quests' ||
+        target === 'system'
       ) {
         this.starMapSheet.setActiveTab(target);
       }
-    } else if (sheet === 'ship') {
-      this.hud.markShipInventoryViewed(this.transport.getState());
     }
 
     this.sheetTitle.textContent = SHEET_TITLES[sheet];
@@ -476,18 +421,15 @@ class SundriftApp {
       case 'dock':
         this.planetDockSheet.destroy();
         break;
-      case 'ship':
-        this.shipLoadoutSheet.destroy();
-        break;
       default:
         break;
     }
   }
 
   private updateNavActiveTab(): void {
-    this.bottomNav.querySelectorAll<HTMLButtonElement>('.nav-tab').forEach((tab) => {
-      tab.classList.toggle('active', tab.dataset.sheet === this.activeSheet);
-    });
+    const hubOpen = this.activeSheet === 'map';
+    this.btnNavHub.classList.toggle('active', hubOpen);
+    this.btnNavHub.setAttribute('aria-expanded', hubOpen ? 'true' : 'false');
   }
 
   private renderActiveSheet(state: GameState): void {
@@ -499,10 +441,6 @@ class SundriftApp {
         if (this.dockLocationId) {
           this.planetDockSheet.render(this.sheetBody, state, this.dockLocationId);
         }
-        break;
-      case 'ship':
-        this.hud.markShipInventoryViewed(state);
-        this.shipLoadoutSheet.render(this.sheetBody, state);
         break;
       default:
         break;
