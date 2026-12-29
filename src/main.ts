@@ -71,10 +71,14 @@ class SundriftApp {
   private readonly hudTop = document.getElementById('hud-top')!;
   private readonly thumbActions = document.getElementById('thumb-actions')!;
   private readonly bottomNav = document.getElementById('bottom-nav')!;
+  private readonly navLayerDrawer = document.getElementById('nav-layer-drawer')!;
+  private readonly btnNavLayer = document.getElementById('btn-nav-layer') as HTMLButtonElement;
+  private readonly lblNavLayer = document.getElementById('lbl-nav-layer')!;
   private readonly sheetBackdrop = document.getElementById('sheet-backdrop')!;
   private readonly sheetTitle = document.getElementById('sheet-title')!;
   private readonly sheetBody = document.getElementById('sheet-body')!;
   private readonly btnSheetClose = document.getElementById('btn-sheet-close')!;
+  private navLayerOpen = false;
 
   constructor() {
     const canvasHost = document.getElementById('game-canvas-host')!;
@@ -97,12 +101,20 @@ class SundriftApp {
         this.audio.unlock();
       },
       onTapWorld: (clientX, clientY) => {
+        if (this.navLayerOpen) {
+          this.setNavLayerOpen(false);
+          return;
+        }
         if (this.modalOpen || this.activeSheet) return;
         this.handleWorldTap(clientX, clientY);
       },
       onShortcut: (action) => {
         if (this.modalOpen) return;
         if (action === 'escape') {
+          if (this.navLayerOpen) {
+            this.setNavLayerOpen(false);
+            return;
+          }
           if (this.activeSheet) {
             this.closeSheet();
           } else {
@@ -223,6 +235,14 @@ class SundriftApp {
     });
   }
 
+  private setNavLayerOpen(open: boolean): void {
+    this.navLayerOpen = open;
+    this.navLayerDrawer.classList.toggle('hidden', !open);
+    this.btnNavLayer.classList.toggle('open', open);
+    this.btnNavLayer.setAttribute('aria-expanded', open ? 'true' : 'false');
+    this.lblNavLayer.textContent = open ? 'CLOSE' : 'MENU';
+  }
+
   private bindChromeEvents(): void {
     this.btnSheetClose.addEventListener('click', () => this.closeSheet());
     this.sheetBackdrop.addEventListener('click', (ev) => {
@@ -231,9 +251,16 @@ class SundriftApp {
       }
     });
 
+    this.btnNavLayer.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      this.audio.unlock();
+      this.setNavLayerOpen(!this.navLayerOpen);
+    });
+
     this.bottomNav.querySelectorAll<HTMLButtonElement>('.nav-tab').forEach((tab) => {
       tab.addEventListener('click', () => {
         this.audio.unlock();
+        this.setNavLayerOpen(false);
         const sheet = tab.dataset.sheet as SheetId | undefined;
         if (!sheet) return;
         if (this.activeSheet === sheet) {
@@ -242,6 +269,20 @@ class SundriftApp {
           this.openSheet(sheet);
         }
       });
+    });
+
+    this.bottomNav.querySelector<HTMLButtonElement>('#tab-system')?.addEventListener('click', () => {
+      this.audio.unlock();
+      this.setNavLayerOpen(false);
+      this.openCampaignMenu();
+    });
+
+    document.addEventListener('pointerdown', (ev) => {
+      if (!this.navLayerOpen) return;
+      const target = ev.target as Node | null;
+      if (target && !this.bottomNav.contains(target)) {
+        this.setNavLayerOpen(false);
+      }
     });
 
     window.addEventListener('resize', () => this.renderer.resize());
@@ -344,6 +385,7 @@ class SundriftApp {
   }
 
   private openCampaignMenu(): void {
+    this.setNavLayerOpen(false);
     this.closeSheet();
     this.modalOpen = true;
     this.transport.setPaused(true);
@@ -381,6 +423,7 @@ class SundriftApp {
   private openSheet(sheet: SheetId, target?: string): void {
     if (this.modalOpen) return;
 
+    this.setNavLayerOpen(false);
     this.destroyActiveSheet();
     this.activeSheet = sheet;
     if (sheet === 'dock') {

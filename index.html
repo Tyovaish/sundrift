@@ -73,9 +73,6 @@
               <button id="btn-audio" class="icon-btn" type="button" title="Toggle Lo-Fi Audio" aria-label="Toggle Lo-Fi Audio">
                 ♪
               </button>
-              <button id="btn-menu" class="icon-btn" type="button" title="Campaign Menu" aria-label="Campaign Menu">
-                ≡
-              </button>
             </div>
           </div>
 
@@ -99,10 +96,10 @@
           <div id="hud-banner-stack" class="hud-banner-stack"></div>
         </header>
 
-        <!-- Active Orbit Status Pill -->
-        <div id="orbit-pill" class="orbit-pill hidden">
+        <!-- Bottom-Center Active Orbit Planet/Station Stats Bar -->
+        <div id="orbit-pill" class="orbit-pill hidden" aria-live="polite">
           <div class="orbit-pill-title">
-            <span id="orbit-name">Unknown World</span>
+            <span id="orbit-name" class="orbit-name-wrap">Unknown World</span>
             <span id="orbit-tag" class="orbit-tag">NEUTRAL</span>
           </div>
           <div id="orbit-sub" class="orbit-sub">Approach to scan or extract</div>
@@ -131,17 +128,41 @@
           </button>
         </div>
 
-        <!-- Compact Bottom-Left Navigation Dock -->
+        <!-- Bottom-Left Layered Corner Menu (Map / Ship / System) -->
         <nav id="bottom-nav" class="bottom-nav hidden" aria-label="Ship Systems">
-          <button class="nav-tab" data-sheet="map" id="tab-map" type="button">
-            <span class="nav-ico">✦</span>
-            <span class="nav-txt">MAP</span>
-            <span id="badge-map" class="nav-badge hidden"></span>
-          </button>
-          <button class="nav-tab" data-sheet="ship" id="tab-ship" type="button">
-            <span class="nav-ico">▲</span>
-            <span class="nav-txt">SHIP</span>
-            <span id="badge-ship" class="nav-badge hidden"></span>
+          <div id="nav-layer-drawer" class="nav-layer-drawer hidden" role="menu">
+            <button class="nav-layer-item nav-tab" data-sheet="map" id="tab-map" type="button" role="menuitem">
+              <span class="nav-ico">✦</span>
+              <span class="nav-txt">MAP</span>
+              <span id="badge-map" class="nav-badge inline hidden"></span>
+            </button>
+            <button class="nav-layer-item nav-tab" data-sheet="ship" id="tab-ship" type="button" role="menuitem">
+              <span class="nav-ico">▲</span>
+              <span class="nav-txt">SHIP</span>
+              <span id="badge-ship" class="nav-badge inline hidden"></span>
+            </button>
+            <button class="nav-layer-item" data-action="system" id="tab-system" type="button" role="menuitem">
+              <span class="nav-ico">⚙</span>
+              <span class="nav-txt">SYSTEM</span>
+            </button>
+          </div>
+          <button
+            id="btn-nav-layer"
+            class="nav-layer-trigger"
+            type="button"
+            aria-haspopup="true"
+            aria-expanded="false"
+            title="Map, Ship &amp; Campaign System"
+          >
+            <span id="ico-nav-layer" class="nav-trigger-ico" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                <polygon points="12 2 2 7 12 12 22 7 12 2" />
+                <polyline points="2 12 12 17 22 12" />
+                <polyline points="2 17 12 22 22 17" />
+              </svg>
+            </span>
+            <span id="lbl-nav-layer" class="nav-trigger-lbl">MENU</span>
+            <span id="badge-nav-total" class="nav-badge hidden"></span>
           </button>
         </nav>
 

@@ -505,6 +505,7 @@ export class HudView {
 
   private readonly badgeMap = document.getElementById('badge-map');
   private readonly badgeShip = document.getElementById('badge-ship');
+  private readonly badgeNavTotal = document.getElementById('badge-nav-total');
 
   private readonly waypointLayer = document.getElementById('waypoint-layer');
   private readonly lootPopupLayer = document.getElementById('loot-popup-layer');
@@ -573,6 +574,11 @@ export class HudView {
 
   private bindEvents(): void {
     this.btnPrimary?.addEventListener('click', () => {
+      if (!this.activeOrbit || !this.activeOrbit.inDockRange) return;
+      this.callbacks.onOpenSheet?.('dock', this.activeOrbit.id);
+    });
+
+    this.orbitPill?.addEventListener('click', () => {
       if (!this.activeOrbit || !this.activeOrbit.inDockRange) return;
       this.callbacks.onOpenSheet?.('dock', this.activeOrbit.id);
     });
@@ -862,6 +868,7 @@ export class HudView {
     if (!orbit) {
       if (this.lastOrbitSig !== 'none') {
         this.orbitPill?.classList.add('hidden');
+        this.orbitPill?.classList.remove('dockable');
         this.extractWrap?.classList.add('hidden');
         this.lastOrbitSig = 'none';
       }
@@ -902,7 +909,13 @@ export class HudView {
           ? `${getColonyFocusIconSvg(p.focus, 12)}<span>${esc(tagText)}</span>`
           : esc(tagText);
 
-      // Bottom-left planet status: distinct resource icons + storage & active extraction/deposit status
+      const defLvl = p.defenseLevel ?? 0;
+      const defChip =
+        defLvl > 0
+          ? `<span class="orbit-res-chip" style="color:#a7d2de;border-color:rgba(136,183,196,0.35);">DEF ${defLvl}</span>`
+          : '';
+
+      // Bottom-center orbit bar: planet stats (storage, defenses, resource chips, extraction/deposit)
       let subHtml = '';
       if (isBanditSiege) {
         subHtml = `Raider Defense HP: ${Math.round(p.defenseHp)} / ${Math.round(p.maxDefenseHp)}`;
@@ -911,21 +924,21 @@ export class HudView {
       } else if (p.owner === 'player') {
         if (stockEntries.length > 0) {
           const chips = stockEntries
-            .slice(0, 4)
+            .slice(0, 3)
             .map((e) => {
               const qMeta = e.quality ? QUALITY_META[e.quality] : null;
               const qTag = qMeta
                 ? `<span style="color:${esc(qMeta.color)};">${esc(qMeta.short)}</span>`
                 : '';
-              return `<span class="orbit-res-chip">${getResourceIconSvg(e.id, 13)}<span>${e.amount}</span>${qTag}</span>`;
+              return `<span class="orbit-res-chip">${getResourceIconSvg(e.id, 12)}<span>${e.amount}</span>${qTag}</span>`;
             })
             .join('');
           const statusPrefix = isDepositing
             ? `<span style="color:#e8a863;font-weight:600;">Depositing…</span>`
             : isExtracting
               ? `<span style="color:#7ea88e;font-weight:600;">Extracting…</span>`
-              : `<span style="color:#a9b0c2;">Storage ${stockTotal}/${storageCap}</span>`;
-          subHtml = `<div class="orbit-res-row">${statusPrefix}${chips}</div>`;
+              : `<span style="color:#a9b0c2;">${stockTotal}/${storageCap}</span>`;
+          subHtml = `<div class="orbit-res-row">${statusPrefix}${defChip}${chips}</div>`;
         } else {
           const activeList = p.harvestResources ?? [];
           const statusPrefix = isDepositing
@@ -936,30 +949,31 @@ export class HudView {
                     .map((r) => {
                       const effQ = getEffectiveHarvestQuality(p, r);
                       const qMeta = QUALITY_META[effQ];
-                      return `<span class="orbit-res-chip">${getResourceIconSvg(r, 13)}<span style="color:${esc(qMeta.color)};">${esc(qMeta.short)}</span></span>`;
+                      return `<span class="orbit-res-chip">${getResourceIconSvg(r, 12)}<span style="color:${esc(qMeta.color)};">${esc(qMeta.short)}</span></span>`;
                     })
                     .join('')
                 : `<span style="color:#e8a863;">Select harvest ore</span>`
-              : `<span>${esc(COLONY_FOCUSES[p.focus].name)} active</span>`;
-          subHtml = `<div class="orbit-res-row">${statusPrefix}<span style="color:#a9b0c2;">Storage 0/${storageCap}</span></div>`;
+              : `<span>${esc(COLONY_FOCUSES[p.focus].name)}</span>`;
+          subHtml = `<div class="orbit-res-row">${statusPrefix}${defChip}<span style="color:#a9b0c2;">0/${storageCap}</span></div>`;
         }
       } else {
         const primary = p.harvestResources?.[0] ?? 'silica';
         const bestDep = p.deposits[primary];
         const qMeta = QUALITY_META[bestDep.purity];
-        subHtml = `<div class="orbit-res-row"><span class="orbit-res-chip">${getResourceIconSvg(primary, 13)}<span>${Math.round(bestDep.probability * 100)}%</span><span style="color:${esc(qMeta.color)};">Max ${esc(qMeta.short)}</span></span><span>Probed · Dock to colonize</span></div>`;
+        subHtml = `<div class="orbit-res-row"><span class="orbit-res-chip">${getResourceIconSvg(primary, 12)}<span>${Math.round(bestDep.probability * 100)}%</span><span style="color:${esc(qMeta.color)};">Max ${esc(qMeta.short)}</span></span><span>Dock to colonize</span></div>`;
       }
 
-      const orbitSig = `p:${p.id}:${tagText}:${p.focus}:${subHtml}:${isBanditSiege ? 1 : 0}:${stockTotal}:${storageCap}:${p.owner}:${isExtracting ? 1 : 0}:${isDepositing ? 1 : 0}:${hasQuestDot ? curQuest!.status : 'none'}`;
+      const orbitSig = `p:${p.id}:${tagText}:${p.focus}:${subHtml}:${isBanditSiege ? 1 : 0}:${stockTotal}:${storageCap}:${p.owner}:${isExtracting ? 1 : 0}:${isDepositing ? 1 : 0}:${orbit.inDockRange ? 1 : 0}:${hasQuestDot ? curQuest!.status : 'none'}`;
       if (orbitSig !== this.lastOrbitSig) {
         this.orbitPill?.classList.remove('hidden');
+        this.orbitPill?.classList.toggle('dockable', orbit.inDockRange);
         if (this.orbitName) {
           const questDot = hasQuestDot
             ? `<span class="sd-quest-dot ${curQuest!.status === 'ready_to_turn_in' ? 'ready' : ''}" title="Quest Available"></span>`
             : '';
           this.orbitName.innerHTML =
             p.owner === 'player'
-              ? `<span style="display:inline-flex;align-items:center;gap:5px;">${getFactionIconSvg(state.playerFaction.iconId, state.playerFaction.color, 15)}<span>${esc(p.name)}</span>${questDot}</span>`
+              ? `<span style="display:inline-flex;align-items:center;gap:5px;">${getFactionIconSvg(state.playerFaction.iconId, state.playerFaction.color, 14)}<span>${esc(p.name)}</span>${questDot}</span>`
               : `<span style="display:inline-flex;align-items:center;gap:5px;"><span>${esc(p.name)}</span>${questDot}</span>`;
         }
         if (this.orbitTag) this.orbitTag.innerHTML = tagHtml;
@@ -1084,6 +1098,7 @@ export class HudView {
       const orbitSig = `s:${s.id}:${tag}:${subHtml}:${orbit.inDockRange ? 1 : 0}:${isSelling ? 1 : 0}:${sellableCount}`;
       if (orbitSig !== this.lastOrbitSig) {
         this.orbitPill?.classList.remove('hidden');
+        this.orbitPill?.classList.toggle('dockable', orbit.inDockRange);
         if (this.orbitName) this.orbitName.textContent = s.name;
         if (this.orbitTag) this.orbitTag.textContent = tag;
         if (this.orbitSub) this.orbitSub.innerHTML = subHtml;
@@ -1189,6 +1204,33 @@ export class HudView {
     if (this.badgeShip) {
       this.badgeShip.textContent = unseenInvCount > 0 ? String(unseenInvCount) : '';
       this.badgeShip.classList.toggle('hidden', unseenInvCount <= 0);
+    }
+
+    if (this.badgeNavTotal) {
+      if (raided > 0) {
+        this.badgeNavTotal.textContent = String(raided);
+        this.badgeNavTotal.style.background = '#d46b54';
+        this.badgeNavTotal.style.color = '#141722';
+        this.badgeNavTotal.classList.remove('hidden');
+      } else if (readyQuests > 0) {
+        this.badgeNavTotal.textContent = String(readyQuests);
+        this.badgeNavTotal.style.background = '#7ea88e';
+        this.badgeNavTotal.style.color = '#141722';
+        this.badgeNavTotal.classList.remove('hidden');
+      } else if (unseenInvCount > 0) {
+        this.badgeNavTotal.textContent = String(unseenInvCount);
+        this.badgeNavTotal.style.background = '#e8a863';
+        this.badgeNavTotal.style.color = '#141722';
+        this.badgeNavTotal.classList.remove('hidden');
+      } else if (activeQuests > 0) {
+        this.badgeNavTotal.textContent = String(activeQuests);
+        this.badgeNavTotal.style.background = '#e8a863';
+        this.badgeNavTotal.style.color = '#141722';
+        this.badgeNavTotal.classList.remove('hidden');
+      } else {
+        this.badgeNavTotal.textContent = '';
+        this.badgeNavTotal.classList.add('hidden');
+      }
     }
   }
 
