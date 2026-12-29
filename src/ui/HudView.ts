@@ -1557,17 +1557,28 @@ export class HudView {
             : `<span style="color:#a9b0c2;">○</span>`;
 
       let roleHtml = '';
-      if (planet.owner === 'player') {
+      if (showName) {
+        if (planet.owner === 'player') {
+          const focusMeta = COLONY_FOCUSES[planet.focus];
+          roleHtml = `<span class="sd-planet-approach-role" style="color:${esc(focusMeta.color)};">${getColonyFocusIconSvg(planet.focus, 10)}<span>${esc(focusMeta.short)}</span></span>`;
+        } else if (planet.owner === 'bandit') {
+          roleHtml = `<span class="sd-planet-approach-role" style="color:#f0957f;">Raider</span>`;
+        } else {
+          roleHtml = `<span class="sd-planet-approach-role" style="color:#a9b0c2;">${planet.probed ? 'Neutral' : 'Frontier'}</span>`;
+        }
+      } else if (planet.owner === 'player') {
         const focusMeta = COLONY_FOCUSES[planet.focus];
-        roleHtml = `<span class="sd-planet-approach-role" style="color:${esc(focusMeta.color)};">${getColonyFocusIconSvg(planet.focus, 10)}<span>${esc(focusMeta.short)}</span></span>`;
-      } else if (planet.owner === 'bandit') {
-        roleHtml = `<span class="sd-planet-approach-role" style="color:#f0957f;">Raider</span>`;
+        roleHtml = `<span style="display:inline-flex;align-items:center;color:${esc(focusMeta.color)};">${getColonyFocusIconSvg(planet.focus, 11)}</span>`;
+      }
+
+      if (planet.owner === 'player') {
+        el.style.borderColor = `${COLONY_FOCUSES[planet.focus].color}b8`;
       } else {
-        roleHtml = `<span class="sd-planet-approach-role" style="color:#a9b0c2;">${planet.probed ? 'Neutral' : 'Frontier'}</span>`;
+        el.style.borderColor = '';
       }
 
       const nameHtml = showName ? `<span>${esc(shortName)}</span>` : '';
-      const contentSig = `${planet.owner}:${planet.focus}:${planet.probed ? 1 : 0}:${showName ? shortName : ''}:${distLabel}`;
+      const contentSig = `${planet.owner}:${planet.focus}:${planet.probed ? 1 : 0}:${showName ? shortName : 'compact'}:${distLabel}`;
       const arrowEl = el.firstElementChild as HTMLElement | null;
       const bodyEl = el.lastElementChild as HTMLElement | null;
       if (arrowEl) {
