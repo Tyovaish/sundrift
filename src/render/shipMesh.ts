@@ -2,7 +2,6 @@ import * as THREE from 'three';
 import type {
   EnemyShip,
   PlayerShip,
-  RouteKind,
   ShipPart,
   SpaceMine,
   Station,
@@ -1003,39 +1002,36 @@ export function buildStationGroup(station: Station): THREE.Group {
 /**
  * Tiny glowing lo-fi freighter barge oriented along +X.
  */
-export function buildCourierGroup(kind: RouteKind): THREE.Group {
+export function buildCourierGroup(): THREE.Group {
   const group = new THREE.Group();
-  const cargoColor =
-    kind === 'trade' ? 0xe8a863 : kind === 'refining' ? 0x9ec4a3 : 0xd98c5f;
+  const cargoColor = 0xe8a863;
 
-  if (kind === 'trade') {
-    const haloDisc = new THREE.Mesh(
-      new THREE.CircleGeometry(13.5, 24),
-      new THREE.MeshBasicMaterial({
-        color: 0xe8a863,
-        transparent: true,
-        opacity: 0.14,
-        depthWrite: false,
-      })
-    );
-    haloDisc.position.z = -0.15;
-    group.add(haloDisc);
+  const haloDisc = new THREE.Mesh(
+    new THREE.CircleGeometry(13.5, 24),
+    new THREE.MeshBasicMaterial({
+      color: 0xe8a863,
+      transparent: true,
+      opacity: 0.14,
+      depthWrite: false,
+    }),
+  );
+  haloDisc.position.z = -0.15;
+  group.add(haloDisc);
 
-    const haloRing = new THREE.Mesh(
-      new THREE.RingGeometry(12.2, 13.5, 24),
-      new THREE.MeshBasicMaterial({
-        color: 0xe8a863,
-        transparent: true,
-        opacity: 0.48,
-        depthWrite: false,
-        side: THREE.DoubleSide,
-      })
-    );
-    haloRing.position.z = -0.1;
-    group.add(haloRing);
+  const haloRing = new THREE.Mesh(
+    new THREE.RingGeometry(12.2, 13.5, 24),
+    new THREE.MeshBasicMaterial({
+      color: 0xe8a863,
+      transparent: true,
+      opacity: 0.44,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    }),
+  );
+  haloRing.position.z = -0.1;
+  group.add(haloRing);
 
-    group.scale.setScalar(1.25);
-  }
+  group.scale.setScalar(1.2);
 
   group.add(
     makeShapeMesh(
@@ -1051,7 +1047,7 @@ export function buildCourierGroup(kind: RouteKind): THREE.Group {
     )
   );
   group.add(makeRectMesh(4.2, 4.6, cargoColor, -1.5, 0, 0.12));
-  group.add(makeRectMesh(3.0, 4.6, kind === 'trade' ? 0xf2e7d3 : 0xe8a863, -5.6, 0, 0.12));
+  group.add(makeRectMesh(3.0, 4.6, 0xf2e7d3, -5.6, 0, 0.12));
 
   const glowGeo = new THREE.CircleGeometry(2.1, 10);
   const glowMat = new THREE.MeshBasicMaterial({

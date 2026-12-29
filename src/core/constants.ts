@@ -166,7 +166,7 @@ export const RESOURCES: Record<ResourceId, ResourceMeta> = {
     raw: true,
     rated: true,
     contraband: false,
-    color: '#e5b878',
+    color: '#b88cd8',
   },
   biospice: {
     id: 'biospice',
@@ -243,7 +243,7 @@ export const COLONY_FOCUSES: Record<
     name: 'Harvesting',
     short: 'Harvest',
     desc: 'Harvest native resources at planet purity (Lv1-2: 1 resource, Lv3: 2 parallel). Stops when storage is full.',
-    color: '#c9a27e',
+    color: '#7ea88e',
   },
   refining: {
     name: 'Refining',
@@ -616,7 +616,7 @@ export const TECH_TREE: TechNodeDef[] = [
     id: 'col_logistics',
     branch: 'colony',
     name: 'Automated Logistics',
-    description: '+2 maximum active Trade, Refining & Manufacturing routes.',
+    description: '+2 maximum active trade routes.',
     costRelics: 4,
     requires: ['col_drills'],
     tier: 2,

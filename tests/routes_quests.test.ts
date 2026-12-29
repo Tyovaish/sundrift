@@ -219,11 +219,10 @@ describe('SUNDRIFT V4 Routes, Colonies, Tech, Planet Quest Chains & Victory', ()
       const station = state.stations[0];
       station.discovered = true;
 
-      // 1. Trade route (Planet -> Station)
+      // 1. Unified trade route (Planet -> Station)
       engine.dispatch({
         type: 'create_route',
         playerId: player.id,
-        kind: 'trade',
         fromPlanetId: harvestPlanet.id,
         toPlanetId: station.id,
         resourceId: 'silica',
@@ -239,12 +238,11 @@ describe('SUNDRIFT V4 Routes, Colonies, Tech, Planet Quest Chains & Victory', ()
       expect(tradeRoute.totalGenerated).toBeGreaterThan(0);
       expect(player.credits).toBeGreaterThan(creditsBeforeTrade);
 
-      // 2. Refining route (Harvesting -> Refining) preserves high quality & produces alloys
+      // 2. Unified route (Harvesting -> Refining) preserves high quality & produces alloys
       addCargo(harvestPlanet.stockpile, 'silica', 10, 'high');
       engine.dispatch({
         type: 'create_route',
         playerId: player.id,
-        kind: 'refining',
         fromPlanetId: harvestPlanet.id,
         toPlanetId: refinePlanet.id,
         resourceId: 'silica',
@@ -262,12 +260,11 @@ describe('SUNDRIFT V4 Routes, Colonies, Tech, Planet Quest Chains & Victory', ()
       expect(refinePlanet.supplyBonus).toBeGreaterThanOrEqual(1.0);
       expect(getResourceCount(refinePlanet.stockpile, 'alloys')).toBeGreaterThan(0);
 
-      // 3. Manufacturing route (Refining -> Manufacturing) deposits rated alloys into Mfg Vault
+      // 3. Unified route (Refining -> Manufacturing) deposits rated alloys into Mfg Vault
       addCargo(refinePlanet.stockpile, 'alloys', 8, 'high');
       engine.dispatch({
         type: 'create_route',
         playerId: player.id,
-        kind: 'manufacturing',
         fromPlanetId: refinePlanet.id,
         toPlanetId: mfgPlanet.id,
         resourceId: 'alloys',
@@ -280,6 +277,75 @@ describe('SUNDRIFT V4 Routes, Colonies, Tech, Planet Quest Chains & Victory', ()
       }
       expect(mfgPlanet.supplyBonus).toBeGreaterThanOrEqual(1.25);
       expect(getResourceCount(mfgPlanet.stockpile, 'alloys', 'high')).toBeGreaterThan(0);
+    });
+
+    it('distributes stockpiled resources round-robin across multiple destination planets from one source', () => {
+      const state = createInitialGameState(makeFaction(), 2019);
+      const engine = new GameEngine(state);
+      const player = state.players[state.localPlayerId];
+      state.enemies = [];
+      state.raidCooldown = 9999;
+
+      const source = state.planets[0];
+      source.focus = 'harvesting';
+      source.harvestResources = ['silica'];
+      source.stockpile = emptyCargo();
+      source.productionTimer = -9999; // pause extra production so stockpile is exact
+
+      const destPlanets = state.planets.filter((p) => p.id !== source.id).slice(0, 2);
+      const [destA, destB] = destPlanets;
+      for (const p of [destA, destB]) {
+        p.probed = true;
+        p.discovered = true;
+        p.owner = 'player';
+        p.focus = 'manufacturing';
+        p.stockpile = emptyCargo();
+      }
+      // Put destA much closer than destB so naive shortest-trip polling would starve destB
+      destA.x = source.x + 220;
+      destA.y = source.y;
+      destB.x = source.x + 650;
+      destB.y = source.y;
+
+      engine.dispatch({
+        type: 'create_route',
+        playerId: player.id,
+        fromPlanetId: source.id,
+        toPlanetId: destA.id,
+        resourceId: 'silica',
+      });
+      engine.dispatch({
+        type: 'create_route',
+        playerId: player.id,
+        fromPlanetId: source.id,
+        toPlanetId: destB.id,
+        resourceId: 'silica',
+      });
+      expect(state.routes).toHaveLength(2);
+
+      // Feed batch 1 (2 units = Lv1 haulLimit): goes to routeA first, advancing cursor to routeB.
+      // Then feed batch 2 (2 units): even though destA is 3x closer and arrives sooner,
+      // strict round-robin reserves batch 2 for routeB so destB is never starved!
+      addCargo(source.stockpile, 'silica', 2, 'high');
+      const [routeA, routeB] = state.routes;
+      for (let i = 0; i < 200; i++) {
+        engine.step(0.05);
+        if (routeA.totalGenerated > 0) break;
+      }
+      expect(getResourceCount(destA.stockpile, 'silica', 'high')).toBe(2);
+      expect(getResourceCount(destB.stockpile, 'silica', 'high')).toBe(0);
+
+      addCargo(source.stockpile, 'silica', 2, 'high');
+      for (let i = 0; i < 400; i++) {
+        engine.step(0.05);
+        if (routeB.totalGenerated > 0) break;
+      }
+
+      // First batch went to routeA, second batch went to routeB (strict round-robin!)
+      expect(getResourceCount(destA.stockpile, 'silica', 'high')).toBe(2);
+      expect(getResourceCount(destB.stockpile, 'silica', 'high')).toBe(2);
+      expect(routeA.totalGenerated).toBe(2);
+      expect(routeB.totalGenerated).toBe(2);
     });
 
     it('spawns a hostile cargo freighter on attack_route and clears route raids via escort or combat', () => {
@@ -301,7 +367,6 @@ describe('SUNDRIFT V4 Routes, Colonies, Tech, Planet Quest Chains & Victory', ()
       engine.dispatch({
         type: 'create_route',
         playerId: player.id,
-        kind: 'refining',
         fromPlanetId: homeworld.id,
         toPlanetId: secondPlanet.id,
         resourceId: 'silica',
@@ -337,11 +402,17 @@ describe('SUNDRIFT V4 Routes, Colonies, Tech, Planet Quest Chains & Victory', ()
       expect(route.disrupted).toBe(false);
       expect(state.enemies.filter((e) => e.routeRaidId === route.id)).toHaveLength(0);
 
-      // Periodic route raid cleared via player combat
-      state.raidCooldown = 0.01;
-      engine.step(0.05);
+      // Periodic route raid (reduced probability roll) emits no toast (handled by top banner) and is cleared via combat
+      let raidEvents: ReturnType<typeof engine.step> = [];
+      for (let attempt = 0; attempt < 30; attempt++) {
+        state.raidCooldown = 0.01;
+        raidEvents = engine.step(0.05);
+        if (state.routes.some((r) => r.disrupted)) break;
+      }
       const secondDisrupted = state.routes.find((r) => r.disrupted)!;
       expect(secondDisrupted).toBeDefined();
+      expect(raidEvents.every((ev) => !ev.text || ev.suppressToast)).toBe(true);
+
       const raidEnemies = state.enemies.filter((e) => e.routeRaidId === secondDisrupted.id);
       for (const re of raidEnemies) {
         re.shield = 0;
@@ -405,7 +476,8 @@ describe('SUNDRIFT V4 Routes, Colonies, Tech, Planet Quest Chains & Victory', ()
       expect(sciColony.scienceBranch).toBe('relay');
       expect(player.credits).toBeLessThan(crBeforeSwitch);
 
-      // Unlock rel_sensors -> rel_network using Quantum Relics
+      // Unlock rel_sensors -> rel_network using Quantum Relics and verify Research Completed banner payload
+      let completedBannerTechIds: string[] = [];
       for (const techId of ['rel_sensors', 'rel_network']) {
         engine.dispatch({
           type: 'set_science_target',
@@ -413,12 +485,20 @@ describe('SUNDRIFT V4 Routes, Colonies, Tech, Planet Quest Chains & Victory', ()
           planetId: sciColony.id,
           techId,
         });
-        engine.dispatch({
+        const events = engine.dispatch({
           type: 'fund_science_research',
           playerId: player.id,
           planetId: sciColony.id,
         });
+        const bannerEv = events.find((ev) => ev.researchCompleted?.techId === techId);
+        expect(bannerEv).toBeDefined();
+        expect(bannerEv?.suppressToast).toBe(true);
+        expect(bannerEv?.researchCompleted?.branch).toBe('relay');
+        if (bannerEv?.researchCompleted) {
+          completedBannerTechIds.push(bannerEv.researchCompleted.techId);
+        }
       }
+      expect(completedBannerTechIds).toEqual(['rel_sensors', 'rel_network']);
       expect(state.unlockedTechs).toContain('rel_network');
 
       const remotePlanet = state.planets.find((p) => p.ring >= 3)!;

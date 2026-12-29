@@ -7,7 +7,6 @@ import {
   listCargoEntries,
   MINE_DEFAULTS,
   PLANET_DEFENSE_LEVELS,
-  QUALITY_META,
   RESOURCES,
   WEAPON_ARCHETYPES,
 } from '../core/constants';
@@ -374,7 +373,7 @@ function tickMercenaryHeat(
   emit: (ev: Omit<GameEvent, 'id' | 'time'>) => void,
 ): void {
   const shouldRoll =
-    Math.floor(state.elapsed / 8.0) > Math.floor((state.elapsed - dt) / 8.0);
+    Math.floor(state.elapsed / 12.0) > Math.floor((state.elapsed - dt) / 12.0);
   const stealthMult = state.unlockedTechs.includes('rel_stealth') ? 0.5 : 1.0;
   let activeMercCount = state.enemies.filter((e) => e.kind === 'mercenary').length;
 
@@ -382,10 +381,10 @@ function tickMercenaryHeat(
     if (!player.alive) continue;
 
     if (player.mercenaryHeat > 0) {
-      player.mercenaryHeat = Math.max(0, player.mercenaryHeat - 0.04 * dt);
+      player.mercenaryHeat = Math.max(0, player.mercenaryHeat - 0.045 * dt);
     }
 
-    if (!shouldRoll || player.mercenaryHeat <= 0.14) continue;
+    if (!shouldRoll || player.mercenaryHeat <= 0.18) continue;
     const playerRing = Math.max(
       1,
       Math.min(4, Math.ceil(Math.hypot(player.x, player.y) / 950)),
@@ -408,8 +407,8 @@ function tickMercenaryHeat(
         ? Math.min(1, cargoUsed / stats.cargoCapacity)
         : 0;
     const chance = Math.min(
-      0.28,
-      (player.mercenaryHeat * 0.22 + fillRatio * 0.12) * stealthMult,
+      0.14,
+      (player.mercenaryHeat * 0.11 + fillRatio * 0.06) * stealthMult,
     );
 
     if (rng.next() < chance) {
@@ -460,7 +459,7 @@ function tickMercenaryHeat(
       player.mercenaryHeat = Math.max(0, player.mercenaryHeat - 0.42);
       emit({
         kind: 'alert',
-        text: 'Mercenaries detected your colony cargo pickup!',
+        text: 'Mercenary ambush!',
         sfx: 'alert',
         worldX: player.x,
         worldY: player.y,
@@ -480,7 +479,7 @@ function maintainAmbientEnemies(
   state.patrolSpawnCooldown -= dt;
   if (state.patrolSpawnCooldown > 0) return;
 
-  state.patrolSpawnCooldown = nonDefenseCount < 9 ? 12 : 18;
+  state.patrolSpawnCooldown = nonDefenseCount < 9 ? 18 : 28;
 
   // Occasionally reinforce an unguarded Raider Holdout planet
   const holdoutPlanets = state.planets.filter((p) => {
@@ -1686,21 +1685,9 @@ export function tickCombat(
             enemy.provoked = false;
             enemy.loseInterestTimer = 0;
             enemy.disengageCooldown = 4.0;
-            const wasContrabandAggro = Boolean(enemy.contrabandAggro);
             if (enemy.contrabandAggro) {
               enemy.disposition = 'friendly';
               enemy.contrabandAggro = false;
-            }
-            const isSquadFollower = Boolean(
-              enemy.squadId && enemy.name === 'Pack Wingman',
-            );
-            if (!isSquadFollower || wasContrabandAggro) {
-              emit({
-                kind: 'info',
-                text: `${enemy.name} lost sight of you and broke off pursuit.`,
-                worldX: enemy.x,
-                worldY: enemy.y,
-              });
             }
           } else if (nearest) {
             const dx = nearest.player.x - enemy.x;
@@ -2108,10 +2095,15 @@ export function tickCombat(
         pl.stats.creditsEarned += drop.credits;
         emit({
           kind: 'loot',
-          text: `Collected +${drop.credits} CR.`,
+          text: '',
+          suppressToast: true,
+          lootPopup: {
+            kind: 'credits',
+            amount: drop.credits,
+          },
           sfx: 'loot',
-          worldX: drop.x,
-          worldY: drop.y,
+          worldX: pl.x,
+          worldY: pl.y,
         });
       } else if (drop.part) {
         const stats = computeShipStats(pl, state.unlockedTechs);
@@ -2122,10 +2114,16 @@ export function tickCombat(
         pl.inventory.push(drop.part);
         emit({
           kind: 'loot',
-          text: `Salvaged ${drop.part.name}!`,
+          text: '',
+          suppressToast: true,
+          lootPopup: {
+            kind: 'part',
+            partName: drop.part.name,
+            rarity: drop.part.rarity,
+          },
           sfx: 'loot',
-          worldX: drop.x,
-          worldY: drop.y,
+          worldX: pl.x,
+          worldY: pl.y,
         });
       } else if (drop.resource) {
         const stats = computeShipStats(pl, state.unlockedTechs);
@@ -2137,15 +2135,19 @@ export function tickCombat(
         const take = Math.min(drop.resource.amount, space);
         const q = drop.resource.quality ?? 'normal';
         addCargo(pl.cargo, drop.resource.id, take, q);
-        const qTag = RESOURCES[drop.resource.id].rated
-          ? ` [${QUALITY_META[q].short}]`
-          : '';
         emit({
           kind: 'loot',
-          text: `Collected +${take} ${RESOURCES[drop.resource.id].short}${qTag}.`,
+          text: '',
+          suppressToast: true,
+          lootPopup: {
+            kind: 'resource',
+            resourceId: drop.resource.id,
+            amount: take,
+            quality: RESOURCES[drop.resource.id].rated ? q : undefined,
+          },
           sfx: 'loot',
-          worldX: drop.x,
-          worldY: drop.y,
+          worldX: pl.x,
+          worldY: pl.y,
         });
       }
       continue;

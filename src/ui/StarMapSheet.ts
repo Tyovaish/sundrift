@@ -19,7 +19,7 @@ import type { IGameTransport } from '../net/transport';
 import { getColonyFocusIconSvg } from '../render/colonyIcons';
 import { drawFactionIconCanvas, getFactionIconSvg } from '../render/factionIcons';
 import { getResourceIconSvg } from '../render/resourceIcons';
-import { getColonyStorageCap } from '../sim/colonies';
+import { getColonyProductionSummary, getColonyStorageCap } from '../sim/colonies';
 import { getLocationById } from '../sim/economy';
 import { getCurrentPlanetQuest } from '../sim/quests';
 import { getRouteCourierPos } from '../sim/routes';
@@ -483,12 +483,7 @@ export class StarMapSheet {
         ctx.strokeStyle = `rgba(212, 107, 84, ${(0.45 + 0.45 * pulse).toFixed(2)})`;
         ctx.lineWidth = 2.2;
       } else {
-        ctx.strokeStyle =
-          route.kind === 'manufacturing'
-            ? 'rgba(212, 107, 84, 0.6)'
-            : route.kind === 'refining'
-              ? 'rgba(232, 168, 99, 0.6)'
-              : 'rgba(126, 168, 142, 0.55)';
+        ctx.strokeStyle = 'rgba(232, 168, 99, 0.58)';
         ctx.lineWidth = 1.5;
         ctx.setLineDash([4, 4]);
       }
@@ -796,7 +791,7 @@ export class StarMapSheet {
     const curQuest = isPlanet ? getCurrentPlanetQuest(state, loc.id) : null;
 
     const sig = isPlanet
-      ? `p:${loc.id}:${loc.probed}:${loc.owner}:${loc.focus}:${loc.colonyTier}:${JSON.stringify(loc.stockpile)}:${loc.hasRelay}:${inOrbit}:${Math.floor(player.fuel)}:${relayTech}:${isPinned}:${curQuest?.status ?? 'done'}`
+      ? `p:${loc.id}:${loc.probed}:${loc.owner}:${loc.focus}:${loc.colonyTier}:${(loc.harvestResources ?? []).join(',')}:${loc.scienceBranch ?? ''}:${JSON.stringify(loc.stockpile)}:${loc.hasRelay}:${inOrbit}:${Math.floor(player.fuel)}:${relayTech}:${isPinned}:${curQuest?.status ?? 'done'}`
       : `s:${loc.id}:${loc.hasRelay}:${inOrbit}:${Math.floor(player.fuel)}:${relayTech}:${isPinned}`;
 
     if (sig === this.lastInspectorSig) return;
@@ -810,6 +805,34 @@ export class StarMapSheet {
       const stockUsed = getCargoUsed(loc.stockpile);
       const stockCap = getColonyStorageCap(state, loc);
       const stockEntries = listCargoEntries(loc.stockpile);
+      const prodSummary =
+        loc.owner === 'player' ? getColonyProductionSummary(state, loc) : null;
+
+      const producingHtml =
+        prodSummary
+          ? `<div style="margin-top:8px;padding-top:7px;border-top:1px solid rgba(242,231,211,0.08);">
+              <div class="sd-between" style="font-size:11px;color:#a9b0c2;">
+                <span>Currently Producing</span>
+                <span class="sd-mono" style="color:${prodSummary.active ? '#9bc4aa' : '#e8a863'};">${esc(prodSummary.statusLabel)}</span>
+              </div>
+              ${
+                prodSummary.items.length > 0
+                  ? `<div class="sd-row" style="margin-top:5px;gap:5px;">
+                      ${prodSummary.items
+                        .map((item) => {
+                          const meta = RESOURCES[item.resourceId];
+                          const qMeta = item.quality ? QUALITY_META[item.quality] : null;
+                          const qTag = qMeta
+                            ? `<span class="sd-badge ${esc(qMeta.badgeClass)}" style="padding:1px 4px;font-size:9px;">${esc(qMeta.short)}</span>`
+                            : '';
+                          return `<span class="sd-badge" style="gap:4px;color:${esc(meta.color)};">${getResourceIconSvg(item.resourceId, 12)}<span>${esc(meta.name)}</span>${qTag}${item.detail ? `<span style="color:#a9b0c2;font-size:9px;">${esc(item.detail)}</span>` : ''}</span>`;
+                        })
+                        .join('')}
+                    </div>`
+                  : ''
+              }
+            </div>`
+          : '';
 
       const depositHtml = loc.probed
         ? `<div class="sd-grid-2" style="margin-top:8px;">
@@ -885,6 +908,7 @@ export class StarMapSheet {
           <span class="sd-badge ${loc.hasRelay ? 'ice' : ''}">${loc.hasRelay ? 'Relay Active' : 'No Relay'}</span>
           <span class="sd-badge">Dist ${Math.round(dist)}</span>
         </div>
+        ${producingHtml}
         ${depositHtml}
         ${storageHtml}
       `;

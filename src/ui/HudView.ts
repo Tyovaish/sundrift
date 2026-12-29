@@ -9,6 +9,7 @@ import {
   QUALITY_META,
   RARITY_META,
   RESOURCES,
+  TECH_BRANCH_META,
 } from '../core/constants';
 import type {
   CargoManifest,
@@ -16,10 +17,12 @@ import type {
   FactionIconId,
   GameEvent,
   GameState,
+  LootPopupEvent,
   OwnerFactionId,
   Planet,
   PlayerFaction,
   PlayerShip,
+  ResearchBannerEvent,
   ShipPart,
   Station,
 } from '../core/types';
@@ -32,7 +35,11 @@ import {
   getDepositableCargoCount,
   getProbeCost,
 } from '../sim/colonies';
-import { getSellableCargoCount, getStationCargoPreview } from '../sim/economy';
+import {
+  getLocationById,
+  getSellableCargoCount,
+  getStationCargoPreview,
+} from '../sim/economy';
 import { computeShipStats } from '../sim/lootGen';
 import { getCurrentPlanetQuest } from '../sim/quests';
 
@@ -65,6 +72,11 @@ export function computeTrackedOffscreenEnemies(
 
   for (const enemy of enemies) {
     if (enemy.hp <= 0 || enemy.kind === 'defense_ship') continue;
+    // Once an enemy breaks off pursuit and loses interest, drop its off-screen tracker
+    if (enemy.aiState === 'returning') {
+      trackedEnemyIds.delete(enemy.id);
+      continue;
+    }
     const isScannerThreat =
       enemy.disposition === 'friendly' &&
       Boolean(enemy.contrabandScanner) &&
@@ -418,6 +430,8 @@ export class HudView {
   private readonly badgeShip = document.getElementById('badge-ship');
 
   private readonly waypointLayer = document.getElementById('waypoint-layer');
+  private readonly lootPopupLayer = document.getElementById('loot-popup-layer');
+  private readonly researchBannerLayer = document.getElementById('research-banner-layer');
   private readonly toastLayer = document.getElementById('toast-layer');
   private readonly modalOverlay = document.getElementById('modal-overlay');
   private readonly modalCard = document.getElementById('modal-card');
@@ -451,6 +465,9 @@ export class HudView {
   private selectedStartIcon: FactionIconId = 'sunburst';
   private waypointPool = new Map<string, HTMLDivElement>();
   private trackedEnemyIds = new Set<string>();
+  private dismissedRaidRoutes = new Set<string>();
+  private lootPopupStackCount = 0;
+  private lastLootPopupTime = 0;
 
   constructor(
     private readonly transport: IGameTransport,
@@ -505,6 +522,24 @@ export class HudView {
     });
 
     this.bannerStack?.addEventListener('click', (ev) => {
+      const dismissBtn = (ev.target as HTMLElement | null)?.closest<HTMLElement>(
+        '[data-dismiss-raid]',
+      );
+      if (dismissBtn) {
+        ev.stopPropagation();
+        const routeId = dismissBtn.dataset.dismissRaid;
+        if (routeId) {
+          this.dismissedRaidRoutes.add(routeId);
+          this.lastBannerSig = '';
+          const state = this.latestState;
+          const player = state?.players[state.localPlayerId];
+          if (state && player) {
+            this.updateBanners(state, player);
+          }
+        }
+        return;
+      }
+
       const target = (ev.target as HTMLElement | null)?.closest<HTMLElement>(
         '[data-banner-sheet]',
       );
@@ -659,20 +694,39 @@ export class HudView {
       (r) => r.ownerId === player.id && r.disrupted,
     );
 
-    const sig = disruptedRoutes.map((r) => r.id).join(',');
+    // Clear dismissed IDs once those routes recover so future raids show again
+    const disruptedSet = new Set(disruptedRoutes.map((r) => r.id));
+    for (const id of this.dismissedRaidRoutes) {
+      if (!disruptedSet.has(id)) {
+        this.dismissedRaidRoutes.delete(id);
+      }
+    }
+
+    const visibleRaids = disruptedRoutes.filter(
+      (r) => !this.dismissedRaidRoutes.has(r.id),
+    );
+
+    const sig = visibleRaids.map((r) => r.id).join(',');
     if (sig === this.lastBannerSig) return;
     this.lastBannerSig = sig;
 
-    const chips: string[] = [];
-    if (disruptedRoutes.length > 0) {
-      const count = disruptedRoutes.length;
-      chips.push(
-        `<button type="button" class="hud-banner-chip raid" data-banner-sheet="map" data-banner-target="routes">` +
-          `<span>⚠ ${count} ROUTE${count > 1 ? 'S' : ''} DISRUPTED BY RAIDERS</span>` +
-          `<span>ROUTES ▸</span>` +
-          `</button>`,
+    const chips = visibleRaids.map((route) => {
+      const fromName = getLocationById(state, route.fromPlanetId)?.name ?? 'Colony';
+      const toName = getLocationById(state, route.toPlanetId)?.name ?? 'Target';
+      const resIcon = getResourceIconSvg(route.resourceId, 12);
+      return (
+        `<div class="hud-banner-chip raid" role="button" tabindex="0" data-banner-sheet="map" data-banner-target="routes">` +
+          `<div style="display:flex;align-items:center;gap:6px;min-width:0;flex:1;overflow:hidden;">` +
+            `<span style="flex-shrink:0;">⚠ RAIDER</span>` +
+            `<span class="sd-raid-route-tag">${resIcon}<span>${esc(fromName)} → ${esc(toName)}</span></span>` +
+          `</div>` +
+          `<div style="display:inline-flex;align-items:center;gap:6px;flex-shrink:0;">` +
+            `<span style="font-size:10px;opacity:0.9;">ROUTES ▸</span>` +
+            `<button type="button" class="sd-banner-dismiss" data-dismiss-raid="${esc(route.id)}" aria-label="Dismiss raider alert" title="Dismiss">✕</button>` +
+          `</div>` +
+        `</div>`
       );
-    }
+    });
     this.bannerStack.innerHTML = chips.join('');
   }
 
@@ -1292,9 +1346,9 @@ export class HudView {
   }
 
   showToast(ev: GameEvent): void {
-    if (!this.toastLayer) return;
+    if (!this.toastLayer || !ev.text) return;
 
-    while (this.toastLayer.children.length >= 3) {
+    while (this.toastLayer.children.length >= 1) {
       this.toastLayer.firstElementChild?.remove();
     }
 
@@ -1307,8 +1361,118 @@ export class HudView {
       toast.classList.add('fade-out');
       window.setTimeout(() => {
         toast.remove();
-      }, 360);
-    }, 3000);
+      }, 320);
+    }, 2200);
+  }
+
+  showLootPopup(popup: LootPopupEvent, screenX: number, screenY: number): void {
+    if (!this.lootPopupLayer) return;
+
+    const now = performance.now();
+    if (now - this.lastLootPopupTime < 450) {
+      this.lootPopupStackCount = (this.lootPopupStackCount + 1) % 4;
+    } else {
+      this.lootPopupStackCount = 0;
+    }
+    this.lastLootPopupTime = now;
+
+    const w = this.lootPopupLayer.clientWidth || 390;
+    const h = this.lootPopupLayer.clientHeight || 760;
+    const xOffset = (this.lootPopupStackCount % 2 === 0 ? 1 : -1) * (this.lootPopupStackCount * 8);
+    const yOffset = 30 + this.lootPopupStackCount * 24;
+    const px = clamp(screenX + xOffset, 58, w - 58);
+    const py = clamp(screenY - yOffset, 108, h - 108);
+
+    const el = document.createElement('div');
+    el.className = 'sd-loot-popup';
+    el.style.left = `${Math.round(px)}px`;
+    el.style.top = `${Math.round(py)}px`;
+
+    if (popup.kind === 'credits') {
+      el.style.borderColor = 'rgba(232, 168, 99, 0.72)';
+      el.innerHTML =
+        `<span style="color:#e8a863;">◈</span>` +
+        `<span style="color:#fce3c2;">+${Math.round(popup.amount ?? 0)} CR</span>`;
+    } else if (popup.kind === 'resource' && popup.resourceId) {
+      const meta = RESOURCES[popup.resourceId];
+      const qMeta = popup.quality ? QUALITY_META[popup.quality] : null;
+      el.style.borderColor = `${qMeta ? qMeta.color : meta.color}aa`;
+      const qBadge = qMeta
+        ? `<span class="sd-loot-popup-q" style="color:${esc(qMeta.color)};">${esc(qMeta.short)}</span>`
+        : '';
+      el.innerHTML =
+        `${getResourceIconSvg(popup.resourceId, 14)}` +
+        `<span style="color:${esc(meta.color)};">+${popup.amount ?? 1}</span>` +
+        qBadge;
+    } else {
+      const rarity = popup.rarity ? RARITY_META[popup.rarity] : RARITY_META.common;
+      el.style.borderColor = `${rarity.color}bb`;
+      const shortName =
+        popup.partName && popup.partName.length > 16
+          ? `${popup.partName.slice(0, 15)}…`
+          : (popup.partName ?? 'Equipment');
+      el.innerHTML =
+        `<span style="color:${esc(rarity.color)};">★</span>` +
+        `<span style="color:${esc(rarity.color)};">+${popup.amount ?? 1} ${esc(shortName)}</span>` +
+        `<span class="sd-loot-popup-q" style="color:${esc(rarity.color)};">${esc(rarity.name)}</span>`;
+    }
+
+    this.lootPopupLayer.appendChild(el);
+    window.setTimeout(() => {
+      el.remove();
+    }, 1400);
+  }
+
+  showResearchBanner(info: ResearchBannerEvent): void {
+    if (!this.researchBannerLayer) return;
+
+    // Keep at most 2 banners visible so the screen never fills up
+    while (this.researchBannerLayer.children.length >= 2) {
+      this.researchBannerLayer.firstElementChild?.remove();
+    }
+
+    const branchMeta = TECH_BRANCH_META[info.branch];
+    const banner = document.createElement('div');
+    banner.className = 'sd-research-banner';
+    banner.style.borderColor = `${branchMeta.color}cc`;
+    banner.setAttribute('role', 'status');
+    banner.innerHTML = `
+      <div style="display:flex;align-items:center;gap:9px;min-width:0;flex:1;">
+        <div style="flex-shrink:0;display:flex;align-items:center;justify-content:center;width:30px;height:30px;border-radius:10px;background:rgba(136,183,196,0.16);border:1px solid ${esc(branchMeta.color)}88;">
+          ${getColonyFocusIconSvg('science', 18)}
+        </div>
+        <div style="min-width:0;">
+          <div class="sd-research-banner-kicker" style="color:${esc(branchMeta.color)};">★ Research Complete · ${esc(branchMeta.short)}</div>
+          <div class="sd-research-banner-title">${esc(info.name)}</div>
+          <div class="sd-research-banner-sub">${esc(info.description)}</div>
+        </div>
+      </div>
+      <button type="button" class="sd-banner-dismiss" aria-label="Dismiss research banner" title="Dismiss">✕</button>
+    `;
+
+    let dismissed = false;
+    const dismiss = () => {
+      if (dismissed) return;
+      dismissed = true;
+      banner.classList.add('fade-out');
+      window.setTimeout(() => {
+        banner.remove();
+      }, 310);
+    };
+
+    const dismissBtn = banner.querySelector<HTMLButtonElement>('.sd-banner-dismiss');
+    dismissBtn?.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      dismiss();
+    });
+
+    banner.addEventListener('click', () => {
+      dismiss();
+      this.callbacks.onOpenSheet?.('map', 'tech');
+    });
+
+    this.researchBannerLayer.appendChild(banner);
+    window.setTimeout(dismiss, 7000);
   }
 
   showStartScreen(hasSave: boolean, callbacks: StartScreenCallbacks): void {

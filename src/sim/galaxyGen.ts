@@ -24,6 +24,7 @@ import type {
   ShipPart,
   Station,
 } from '../core/types';
+import { deriveStationMarketMods } from './economy';
 import {
   createDreadnoughtShip,
   createEnemyShip,
@@ -508,6 +509,7 @@ export function createInitialGameState(
       isBlackMarket: def.isBlackMarket,
       hasRelay: def.hasRelay,
       shopParts: generateShopParts(rng, nextId, def.ring, def.isBlackMarket ? 0.25 : 0.12),
+      marketMods: deriveStationMarketMods(resolvedSeed, def.name),
     };
   });
 
@@ -816,6 +818,7 @@ export function createInitialGameState(
     lootDrops: [],
     probes: [],
     routes: [],
+    routeRoundRobin: {},
     quests: [],
     unlockedTechs: [],
     techProgress: {},
@@ -823,7 +826,7 @@ export function createInitialGameState(
     victoryAchieved: false,
     victoryDismissed: false,
     nextEntitySeq: entitySeq,
-    raidCooldown: 60,
+    raidCooldown: 120,
     patrolSpawnCooldown: 28,
   };
 

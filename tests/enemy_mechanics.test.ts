@@ -402,7 +402,6 @@ describe('SUNDRIFT Enemy & Planetary Defense Mechanics', () => {
       engine.dispatch({
         type: 'create_route',
         playerId: player.id,
-        kind: 'trade',
         fromPlanetId: targetPlanet.id,
         toPlanetId: station.id,
         resourceId: 'silica',
@@ -813,9 +812,88 @@ describe('SUNDRIFT Enemy & Planetary Defense Mechanics', () => {
       expect(tracked.has(raider.id)).toBe(true);
       raider.x = 620;
       expect(computeTrackedOffscreenEnemies([raider], player, 428, 760, tracked)).toHaveLength(1);
+      // Once enemy loses interest (returning), off-screen tracker disappears immediately
+      raider.aiState = 'returning';
+      expect(computeTrackedOffscreenEnemies([raider], player, 428, 760, tracked)).toHaveLength(0);
+      expect(tracked.has(raider.id)).toBe(false);
+      // Re-acquire and verify max distance drop still works
+      raider.aiState = 'chasing';
+      raider.x = 200;
+      computeTrackedOffscreenEnemies([raider], player, 428, 760, tracked);
       raider.x = 760;
       expect(computeTrackedOffscreenEnemies([raider], player, 428, 760, tracked)).toHaveLength(0);
       expect(tracked.has(raider.id)).toBe(false);
+    });
+
+    it('emits no lost-interest toast on disengage and emits near-ship lootPopup with quantity & quality on loot pickup', () => {
+      const state = createInitialGameState(makeFaction(), 2028);
+      const engine = new GameEngine(state);
+      const player = state.players[state.localPlayerId];
+      state.patrolSpawnCooldown = 9999;
+      player.weaponCooldowns = [999];
+
+      const chaser = createEnemyShip({
+        id: 'silent_disengage_enemy',
+        name: 'Dusk Skiff',
+        kind: 'bandit',
+        faction: 'bandit',
+        disposition: 'hostile',
+        provoked: true,
+        aiState: 'chasing',
+        visionRadius: 300,
+        x: 2000,
+        y: 0,
+        angle: 0,
+        hp: 100,
+        maxShield: 0,
+        speed: 0,
+        damage: 0,
+        range: 200,
+        fireRate: 1,
+        fireCooldown: 99,
+        tier: 1,
+        homeX: 2000,
+        homeY: 0,
+      });
+      state.enemies = [chaser];
+      player.x = chaser.x + 520;
+      player.y = chaser.y;
+
+      let sawLostInterestToast = false;
+      for (let i = 0; i < 60; i++) {
+        const events = engine.step(0.05);
+        if (events.some((ev) => ev.text.toLowerCase().includes('lost sight'))) {
+          sawLostInterestToast = true;
+        }
+      }
+      expect(chaser.aiState).toBe('returning');
+      expect(sawLostInterestToast).toBe(false);
+
+      // Spawn a high-quality aether loot drop directly on the player and collect it
+      state.lootDrops.push({
+        id: 'loot_popup_test_1',
+        x: player.x,
+        y: player.y,
+        vx: 0,
+        vy: 0,
+        resource: {
+          id: 'aether',
+          quality: 'high',
+          amount: 3,
+        },
+        ttl: 30,
+      });
+      const pickupEvents = engine.step(0.05);
+      const lootEv = pickupEvents.find((ev) => ev.lootPopup !== undefined);
+      expect(lootEv).toBeDefined();
+      expect(lootEv?.suppressToast).toBe(true);
+      expect(lootEv?.text).toBe('');
+      expect(lootEv?.lootPopup).toEqual({
+        kind: 'resource',
+        resourceId: 'aether',
+        quality: 'high',
+        amount: 3,
+      });
     });
   });
 

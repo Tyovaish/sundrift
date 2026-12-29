@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
+  COLONY_FOCUSES,
   COLONY_STORAGE_CAP,
   FACTION_ICON_PRESETS,
   PLANET_COUNT,
   RAW_RESOURCES,
+  RESOURCES,
   addCargo,
   cloneCargo,
   createPlayerFaction,
@@ -14,6 +16,7 @@ import {
 import { SeededRng } from '../src/core/rng';
 import type { ColonyFocus, FactionIconId, PartSlotType, ShipPart } from '../src/core/types';
 import {
+  getColonyProductionSummary,
   getColonyStorageCap,
   getFocusSwitchCost,
   getManufacturingMaxQuality,
@@ -28,6 +31,7 @@ import {
   getHarvestConversionQuote,
   getResourcePrice,
   getStationCargoPreview,
+  getStationMarketSignal,
 } from '../src/sim/economy';
 import { createEnemyShip } from '../src/sim/enemyFactory';
 import { GameEngine } from '../src/sim/engine';
@@ -272,9 +276,21 @@ describe('SUNDRIFT V4 Core Simulation', () => {
       expect(player.credits).toBe(creditsBeforeAlloyBlock);
       expect(getResourceCount(player.cargo, 'alloys')).toBe(0);
 
-      // Science colony still allows buying Quantum Relics
+      // Science colony BLOCKS buying Quantum Relics with credits
       homeworld.focus = 'science';
-      expect(canBuyResourceAtPlanet(homeworld, 'relics')).toBe(true);
+      expect(canBuyResourceAtPlanet(homeworld, 'relics')).toBe(false);
+      const creditsBeforeRelicBlock = player.credits;
+      const relicsBeforeBlock = player.cargo.relics ?? 0;
+      engine.dispatch({
+        type: 'trade_resource',
+        playerId: player.id,
+        locationId: homeworld.id,
+        resourceId: 'relics',
+        amount: 1,
+        action: 'buy',
+      });
+      expect(player.credits).toBe(creditsBeforeRelicBlock);
+      expect(player.cargo.relics).toBe(relicsBeforeBlock);
 
       // Selling ship equipment is REJECTED at planets
       const testPart: ShipPart = {
@@ -1487,6 +1503,68 @@ describe('SUNDRIFT V4 Core Simulation', () => {
       expect(Math.abs(p1.y - p1Start.y)).toBeLessThan(0.001);
       expect(p2.y).toBeLessThan(p2Start.y - 20);
       expect(Math.abs(p2.x - p2Start.x)).toBeLessThan(0.001);
+    });
+  });
+
+  describe('Station Market Signals, Colony Production Summaries & Palette Distinctness', () => {
+    it('computes exploit-free high/low station market signals, accurate colony production previews, and distinct Aether/Harvesting/Refining colors', () => {
+      const state = createInitialGameState(
+        createPlayerFaction('Solar Vanguard', 'sunburst'),
+        2029,
+      );
+      const player = state.players[state.localPlayerId];
+
+      // 1. Palette distinctness
+      expect(RESOURCES.aether.color).toBe('#b88cd8');
+      expect(COLONY_FOCUSES.harvesting.color).not.toBe(COLONY_FOCUSES.refining.color);
+      expect(COLONY_FOCUSES.harvesting.color).toBe('#7ea88e');
+      expect(COLONY_FOCUSES.refining.color).toBe('#e8a863');
+
+      // 2. Station market signals: spread is always exploit-free (stationSellsPrice > stationBuysPrice)
+      //    and across stations+resources we get genuine high and low signals.
+      const buySignals = new Set<string>();
+      const sellSignals = new Set<string>();
+      for (const station of state.stations) {
+        for (const resId of [...RAW_RESOURCES, 'alloys'] as const) {
+          const sig = getStationMarketSignal(state, station, resId, player, 'normal');
+          expect(sig.stationSellPrice).toBeGreaterThan(sig.stationBuyPrice);
+          buySignals.add(sig.stationBuys);
+          sellSignals.add(sig.stationSells);
+        }
+      }
+      expect(buySignals.has('high')).toBe(true);
+      expect(buySignals.has('low')).toBe(true);
+      expect(sellSignals.has('high')).toBe(true);
+      expect(sellSignals.has('low')).toBe(true);
+
+      // 3. Colony production summary reflects active resource + quality for each focus
+      const colony = state.planets[0];
+      colony.focus = 'harvesting';
+      colony.deposits.aether = { probability: 0.72, purity: 'high' };
+      colony.harvestResources = ['aether'];
+      const harvestSummary = getColonyProductionSummary(state, colony);
+      expect(harvestSummary.active).toBe(true);
+      expect(harvestSummary.items).toHaveLength(1);
+      expect(harvestSummary.items[0].resourceId).toBe('aether');
+      expect(harvestSummary.items[0].quality).toBe('high');
+
+      colony.focus = 'refining';
+      colony.colonyTier = 2;
+      colony.stockpile = emptyCargo();
+      addCargo(colony.stockpile, 'aether', 6, 'normal');
+      const refineSummary = getColonyProductionSummary(state, colony);
+      expect(refineSummary.active).toBe(true);
+      expect(refineSummary.items[0].resourceId).toBe('alloys');
+      expect(refineSummary.items[0].quality).toBe('normal');
+
+      colony.focus = 'science';
+      colony.colonyTier = 2;
+      colony.stockpile = emptyCargo();
+      addCargo(colony.stockpile, 'aether', 10, 'high');
+      addCargo(colony.stockpile, 'alloys', 4, 'high');
+      const sciSummary = getColonyProductionSummary(state, colony);
+      expect(sciSummary.active).toBe(true);
+      expect(sciSummary.items[0].resourceId).toBe('relics');
     });
   });
 });

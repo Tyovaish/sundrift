@@ -17,7 +17,6 @@ import type {
   PlayerFaction,
   PlayerId,
   ProbeEntity,
-  RouteKind,
   ShipDisposition,
   SpaceMine,
   Station,
@@ -108,7 +107,6 @@ interface LootVisual {
 
 interface CourierVisual {
   group: THREE.Group;
-  kind: RouteKind;
 }
 
 interface Particle {
@@ -543,6 +541,20 @@ export class SceneRenderer {
       ((ndcY + 1) * 0.5) * (this.camera.top - this.camera.bottom);
 
     return { x: worldX, y: worldY };
+  }
+
+  worldToScreen(worldX: number, worldY: number): { x: number; y: number } {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    const w = Math.max(1, rect.width);
+    const h = Math.max(1, rect.height);
+    const spanX = Math.max(1, this.camera.right - this.camera.left);
+    const spanY = Math.max(1, this.camera.top - this.camera.bottom);
+    const u = (worldX - (this.camera.position.x + this.camera.left)) / spanX;
+    const v = (worldY - (this.camera.position.y + this.camera.bottom)) / spanY;
+    return {
+      x: u * w,
+      y: (1 - v) * h,
+    };
   }
 
   triggerHitShake(intensity = 10): void {
@@ -1132,19 +1144,13 @@ export class SceneRenderer {
     for (const p of state.planets) locById.set(p.id, p);
     for (const s of state.stations) locById.set(s.id, s);
 
-    // Trade, refining & manufacturing routes at z = -20
+    // Active trade routes at z = -20
     for (const route of state.routes) {
       const fromP = locById.get(route.fromPlanetId);
       const toP = locById.get(route.toPlanetId);
       if (!fromP || !toP) continue;
 
-      const color = route.disrupted
-        ? 0xd46b54
-        : route.kind === 'trade'
-        ? 0xe8a863
-        : route.kind === 'refining'
-        ? 0x9ec4a3
-        : 0xd98c5f;
+      const color = route.disrupted ? 0xd46b54 : 0xe8a863;
       const opacity = route.disrupted
         ? 0.45 + 0.35 * Math.abs(Math.sin(this.animTime * 5.2))
         : route.active
@@ -1386,14 +1392,10 @@ export class SceneRenderer {
 
       activeCouriers.add(route.id);
       let cVis = this.courierVisuals.get(route.id);
-      if (!cVis || cVis.kind !== route.kind) {
-        if (cVis) {
-          this.scene.remove(cVis.group);
-          disposeObjectTree(cVis.group);
-        }
-        const group = buildCourierGroup(route.kind);
+      if (!cVis) {
+        const group = buildCourierGroup();
         this.scene.add(group);
-        cVis = { group, kind: route.kind };
+        cVis = { group };
         this.courierVisuals.set(route.id, cVis);
       }
 

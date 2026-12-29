@@ -10,7 +10,7 @@ import {
   removeCargo,
   RESOURCES,
 } from '../core/constants';
-import type { SeededRng } from '../core/rng';
+import { SeededRng } from '../core/rng';
 import type {
   GameEvent,
   GameState,
@@ -21,8 +21,145 @@ import type {
   ResourceId,
   ResourceQuality,
   Station,
+  StationMarketMod,
 } from '../core/types';
 import { computeShipStats } from './lootGen';
+
+const MARKET_RESOURCES: ResourceId[] = [
+  'silica',
+  'helium',
+  'aether',
+  'biospice',
+  'alloys',
+  'relics',
+];
+
+function hashString(str: string): number {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return h;
+}
+
+export function deriveStationMarketMods(
+  seed: number,
+  stationKey: string,
+): Partial<Record<ResourceId, StationMarketMod>> {
+  const rng = new SeededRng((seed ^ hashString(stationKey)) >>> 0);
+  // 4 distinct exploit-free archetypes (station sellPrice < station buyPrice always)
+  const profiles: StationMarketMod[] = [
+    { sellMult: 1.18, buyMult: 1.16 }, // High demand: Buying High, Selling High
+    { sellMult: 1.16, buyMult: 1.14 }, // High demand: Buying High, Selling High
+    { sellMult: 0.84, buyMult: 0.84 }, // Local surplus: Buying Low, Selling Low
+    { sellMult: 0.86, buyMult: 0.86 }, // Local surplus: Buying Low, Selling Low
+    { sellMult: 0.86, buyMult: 1.14 }, // Wide spread: Buying Low, Selling High
+    { sellMult: 1.0, buyMult: 1.0 },   // Balanced market
+  ];
+  // Shuffle deterministically
+  for (let i = profiles.length - 1; i > 0; i--) {
+    const j = rng.int(0, i);
+    const tmp = profiles[i];
+    profiles[i] = profiles[j];
+    profiles[j] = tmp;
+  }
+  const mods: Partial<Record<ResourceId, StationMarketMod>> = {};
+  for (let i = 0; i < MARKET_RESOURCES.length; i++) {
+    mods[MARKET_RESOURCES[i]] = profiles[i % profiles.length];
+  }
+  return mods;
+}
+
+export function getStationMarketMod(
+  state: GameState,
+  station: Station,
+  resourceId: ResourceId,
+): StationMarketMod {
+  if (resourceId === 'contraband') {
+    return { buyMult: 1.0, sellMult: 1.0 };
+  }
+  const stored = station.marketMods?.[resourceId];
+  if (stored) return stored;
+  const derived = deriveStationMarketMods(state.seed, station.name || station.id);
+  return derived[resourceId] ?? { buyMult: 1.0, sellMult: 1.0 };
+}
+
+export type MarketPriceLevel = 'high' | 'low' | 'normal';
+
+export interface StationMarketSignal {
+  stationBuys: MarketPriceLevel; // What the station pays when you sell/deliver to it
+  stationSells: MarketPriceLevel; // What the station charges when you buy from it
+  stationBuyPrice: number; // CR paid to player per unit (action: 'sell')
+  stationSellPrice: number; // CR charged to player per unit (action: 'buy')
+  buyPctDelta: number; // % difference vs standard station buy-from-player price
+  sellPctDelta: number; // % difference vs standard station sell-to-player price
+}
+
+export function getStationMarketSignal(
+  state: GameState,
+  station: Station,
+  resourceId: ResourceId,
+  player: PlayerShip,
+  quality: ResourceQuality = 'normal',
+): StationMarketSignal {
+  const stationBuyPrice = getResourcePrice(
+    state,
+    station.id,
+    resourceId,
+    'sell',
+    player,
+    quality,
+  );
+  const stationSellPrice = getResourcePrice(
+    state,
+    station.id,
+    resourceId,
+    'buy',
+    player,
+    quality,
+  );
+
+  if (resourceId === 'contraband') {
+    const buys: MarketPriceLevel = station.isBlackMarket ? 'low' : 'high';
+    const sells: MarketPriceLevel = station.isBlackMarket ? 'low' : 'high';
+    return {
+      stationBuys: buys,
+      stationSells: sells,
+      stationBuyPrice,
+      stationSellPrice,
+      buyPctDelta: station.isBlackMarket ? -28 : 45,
+      sellPctDelta: station.isBlackMarket ? -25 : 25,
+    };
+  }
+
+  const mod = getStationMarketMod(state, station, resourceId);
+  const ringAdj = station.isBlackMarket ? -0.06 : (station.ring - 1) * 0.05;
+  const effectiveStationBuyRatio = mod.sellMult + ringAdj;
+  const effectiveStationSellRatio = mod.buyMult;
+
+  const stationBuys: MarketPriceLevel =
+    effectiveStationBuyRatio >= 1.08
+      ? 'high'
+      : effectiveStationBuyRatio <= 0.93
+        ? 'low'
+        : 'normal';
+  const stationSells: MarketPriceLevel =
+    effectiveStationSellRatio >= 1.08
+      ? 'high'
+      : effectiveStationSellRatio <= 0.93
+        ? 'low'
+        : 'normal';
+
+  return {
+    stationBuys,
+    stationSells,
+    stationBuyPrice,
+    stationSellPrice,
+    buyPctDelta: Math.round((effectiveStationBuyRatio - 1) * 100),
+    sellPctDelta: Math.round((effectiveStationSellRatio - 1) * 100),
+  };
+}
 
 export function getLocationById(
   state: GameState,
@@ -63,7 +200,8 @@ export function canBuyResourceAtPlanet(
       return false;
     }
     case 'science': {
-      return resourceId === 'relics';
+      // Quantum Relics cannot be bought or sped up with credits at Science planets
+      return false;
     }
     case 'manufacturing': {
       return false;
@@ -88,16 +226,17 @@ export function getResourcePrice(
   let mult = 1.0;
 
   if (!isPlanetLocation(loc)) {
+    const marketMod = getStationMarketMod(state, loc, resourceId);
     // Space Station pricing (ONLY place to sell cargo & ship equipment, and convert Quantum Relics -> Credits)
     if (loc.isBlackMarket) {
       if (resourceId === 'contraband') {
         mult = action === 'buy' ? 0.75 : 0.72;
       } else if (resourceId === 'relics') {
-        mult = action === 'buy' ? 1.2 : 1.05;
+        mult = action === 'buy' ? 1.2 * marketMod.buyMult : 1.05 * marketMod.sellMult;
       } else if (resourceId === 'alloys') {
-        mult = action === 'buy' ? 1.15 : 1.0;
+        mult = action === 'buy' ? 1.15 * marketMod.buyMult : 1.0 * marketMod.sellMult;
       } else {
-        mult = action === 'buy' ? 1.1 : 0.94;
+        mult = action === 'buy' ? 1.1 * marketMod.buyMult : 0.94 * marketMod.sellMult;
       }
     } else {
       const ringBonus = (loc.ring - 1) * 0.05;
@@ -108,11 +247,20 @@ export function getResourcePrice(
             ? base * (1 + stats.contrabandBonus)
             : base * 1.25;
       } else if (resourceId === 'alloys') {
-        mult = action === 'buy' ? 1.18 : 1.08 + ringBonus;
+        mult =
+          action === 'buy'
+            ? (1.22 + ringBonus) * marketMod.buyMult
+            : (1.06 + ringBonus) * marketMod.sellMult;
       } else if (resourceId === 'relics') {
-        mult = action === 'buy' ? 1.25 : 1.1 + ringBonus;
+        mult =
+          action === 'buy'
+            ? (1.28 + ringBonus) * marketMod.buyMult
+            : (1.1 + ringBonus) * marketMod.sellMult;
       } else {
-        mult = action === 'buy' ? 1.12 : 1.0 + ringBonus;
+        mult =
+          action === 'buy'
+            ? (1.16 + ringBonus) * marketMod.buyMult
+            : (1.0 + ringBonus) * marketMod.sellMult;
       }
     }
   } else {
@@ -314,12 +462,9 @@ export function executeTrade(
     );
     player.credits += totalEarned;
     player.stats.creditsEarned += totalEarned;
-    const qTag = isRatedResource(resourceId)
-      ? ` [${QUALITY_META[resolvedQuality].short}]`
-      : '';
     emit({
       kind: 'info',
-      text: `Sold ${qty} ${RESOURCES[resourceId].short}${qTag} at ${loc.name} for +${totalEarned} CR.`,
+      text: '',
       sfx: 'trade',
       worldX: loc.x,
       worldY: loc.y,
@@ -356,12 +501,9 @@ export function executeTrade(
 
   player.credits -= totalCost;
   addCargo(player.cargo, resourceId, qty, resolvedQuality);
-  const qTag = isRatedResource(resourceId)
-    ? ` [${QUALITY_META[resolvedQuality].short}]`
-    : '';
   emit({
     kind: 'info',
-    text: `Bought ${qty} ${RESOURCES[resourceId].short}${qTag} at ${loc.name} for ${totalCost} CR.`,
+    text: '',
     sfx: 'trade',
     worldX: loc.x,
     worldY: loc.y,
@@ -391,7 +533,7 @@ export function sellShipPartAtStation(
 
   emit({
     kind: 'info',
-    text: `Sold ${part.name} at ${loc.name} for +${sellPrice} CR.`,
+    text: '',
     sfx: 'trade',
     worldX: loc.x,
     worldY: loc.y,
@@ -410,7 +552,6 @@ export function sellAllCargo(
   if (!loc || isPlanetLocation(loc) || !canDockAt(player, loc)) return 0;
 
   let totalEarned = 0;
-  let totalUnits = 0;
 
   for (const resId of RATED_RESOURCES) {
     for (const q of ['low', 'normal', 'high'] as ResourceQuality[]) {
@@ -418,7 +559,6 @@ export function sellAllCargo(
       if (qty <= 0) continue;
       const unitPrice = getResourcePrice(state, locationId, resId, 'sell', player, q);
       totalEarned += unitPrice * qty;
-      totalUnits += qty;
       removeCargo(player.cargo, resId, qty, q);
     }
   }
@@ -427,7 +567,6 @@ export function sellAllCargo(
   if (contrabandQty > 0) {
     const unitPrice = getResourcePrice(state, locationId, 'contraband', 'sell', player);
     totalEarned += unitPrice * contrabandQty;
-    totalUnits += contrabandQty;
     player.cargo.contraband = 0;
   }
 
@@ -436,7 +575,7 @@ export function sellAllCargo(
     player.stats.creditsEarned += totalEarned;
     emit({
       kind: 'info',
-      text: `Sold ${totalUnits} cargo units at ${loc.name} for +${totalEarned} CR.`,
+      text: `+${totalEarned} CR at ${loc.name}`,
       sfx: 'trade',
       worldX: loc.x,
       worldY: loc.y,
@@ -493,12 +632,6 @@ export function toggleStationSell(
   if (player.sellingStationId === station.id) {
     player.sellingStationId = null;
     player.sellAccumulator = 0;
-    emit({
-      kind: 'info',
-      text: `Paused cargo sale at ${station.name}.`,
-      worldX: station.x,
-      worldY: station.y,
-    });
     return true;
   }
 
@@ -516,7 +649,7 @@ export function toggleStationSell(
 
   emit({
     kind: 'info',
-    text: `Trade beam locked on ${station.name} — selling cargo over time...`,
+    text: '',
     sfx: 'trade',
     worldX: station.x,
     worldY: station.y,
@@ -578,7 +711,7 @@ export function tickStationSell(
       player.sellAccumulator = 0;
       emit({
         kind: 'info',
-        text: `All trade cargo sold at ${station.name}.`,
+        text: '',
         sfx: 'trade',
         worldX: station.x,
         worldY: station.y,

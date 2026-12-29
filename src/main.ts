@@ -550,6 +550,8 @@ class SundriftApp {
   }
 
   private handleSimEvents(events: GameEvent[]): void {
+    const state = this.transport.getState();
+    const player = state.players[this.transport.localPlayerId];
     for (const ev of events) {
       if (ev.sfx) {
         this.audio.playSfx(ev.sfx);
@@ -571,7 +573,16 @@ class SundriftApp {
           this.renderer.spawnBurst(ev.worldX, ev.worldY, 0xf2e7d3, 10);
         }
       }
-      if (ev.text && ev.kind !== 'combat') {
+      if (ev.lootPopup) {
+        const wx = ev.worldX ?? player?.x ?? 0;
+        const wy = ev.worldY ?? player?.y ?? 0;
+        const screen = this.renderer.worldToScreen(wx, wy);
+        this.hud.showLootPopup(ev.lootPopup, screen.x, screen.y);
+      }
+      if (ev.researchCompleted) {
+        this.hud.showResearchBanner(ev.researchCompleted);
+      }
+      if (ev.text && !ev.suppressToast && ev.kind !== 'combat') {
         this.hud.showToast(ev);
       }
     }

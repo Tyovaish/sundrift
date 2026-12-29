@@ -2,7 +2,6 @@ import {
   RELAY_BUILD_COST,
   RELAY_WARP_FUEL_COST,
   SCIENCE_BRANCH_SWITCH_BASE_COST,
-  TECH_BRANCH_META,
   TECH_TREE,
 } from '../core/constants';
 import type {
@@ -123,8 +122,15 @@ function completeTechUnlock(
 
   emit({
     kind: 'colony',
-    text: `Research complete: ${node.name}!`,
-    sfx: 'probe',
+    text: '',
+    suppressToast: true,
+    researchCompleted: {
+      techId: node.id,
+      name: node.name,
+      description: node.description,
+      branch: node.branch,
+    },
+    sfx: 'victory',
     worldX: sourcePlanet?.x,
     worldY: sourcePlanet?.y,
   });
@@ -186,7 +192,7 @@ export function setScienceBranch(
   if (player.credits < switchCost) {
     emit({
       kind: 'alert',
-      text: `Need ${switchCost} CR to switch ${planet.name} research tree.`,
+      text: `Need ${switchCost} CR to switch tree`,
       worldX: planet.x,
       worldY: planet.y,
     });
@@ -199,13 +205,9 @@ export function setScienceBranch(
   planet.scienceBranch = branch;
   planet.scienceTargetTechId = null;
 
-  const label = TECH_BRANCH_META[branch].name;
   emit({
     kind: 'colony',
-    text:
-      switchCost > 0
-        ? `${planet.name} research focus switched to ${label} (-${switchCost} CR).`
-        : `${planet.name} research focus set to ${label}.`,
+    text: '',
     sfx: 'trade',
     worldX: planet.x,
     worldY: planet.y,
@@ -236,13 +238,6 @@ export function setScienceTarget(
   if (!isTechResearchable(state, techId)) return false;
 
   planet.scienceTargetTechId = techId;
-  emit({
-    kind: 'colony',
-    text: `${planet.name} now researching ${node.name} (${getTechProgress(state, techId)}/${node.costRelics} QRL).`,
-    worldX: planet.x,
-    worldY: planet.y,
-  });
-
   advanceScienceColonyResearch(state, planet, emit);
   return true;
 }
@@ -298,7 +293,7 @@ export function fundScienceResearch(
   } else {
     emit({
       kind: 'colony',
-      text: `Contributed ${spend} QRL to ${node.name} (${nextProgress}/${node.costRelics} QRL).`,
+      text: '',
       sfx: 'trade',
       worldX: planet.x,
       worldY: planet.y,

@@ -1,9 +1,4 @@
-import {
-  addCargo,
-  getPlayerCargoUsed,
-  QUALITY_META,
-  RESOURCES,
-} from '../core/constants';
+import { addCargo, getPlayerCargoUsed } from '../core/constants';
 import { SeededRng } from '../core/rng';
 import type {
   GameCommand,
@@ -351,7 +346,7 @@ export class GameEngine {
           player.shield = stats.maxShield;
           emit({
             kind: 'info',
-            text: `Hull repaired to 100% at ${loc.name} (-${cost} CR).`,
+            text: '',
             sfx: 'trade',
             worldX: loc.x,
             worldY: loc.y,
@@ -359,11 +354,10 @@ export class GameEngine {
         } else if (player.credits > 0) {
           const affordableHp = player.credits / 0.6;
           player.hp = Math.min(stats.maxHp, player.hp + affordableHp);
-          const spent = player.credits;
           player.credits = 0;
           emit({
             kind: 'info',
-            text: `Partial hull repair at ${loc.name} (-${spent} CR).`,
+            text: '',
             sfx: 'trade',
             worldX: loc.x,
             worldY: loc.y,
@@ -386,7 +380,7 @@ export class GameEngine {
         if (!energyCheck.ok) {
           emit({
             kind: 'alert',
-            text: `Exceeds ship energy (${energyCheck.resultingEnergy}/${energyCheck.maxEnergy}⚡). Unequip a module or upgrade Ship Tech.`,
+            text: `Energy limit (${energyCheck.resultingEnergy}/${energyCheck.maxEnergy}⚡)`,
             sfx: 'alert',
           });
           break;
@@ -431,7 +425,7 @@ export class GameEngine {
 
         emit({
           kind: 'loot',
-          text: `Equipped ${part.name}.`,
+          text: '',
           sfx: 'loot',
         });
         break;
@@ -450,7 +444,7 @@ export class GameEngine {
         if (getPlayerCargoUsed(player) + 1 > projectedCap) {
           emit({
             kind: 'alert',
-            text: `Not enough cargo space to unequip ${prev.name} (items count as cargo).`,
+            text: `Cargo full — cannot unequip ${prev.name}`,
             sfx: 'alert',
           });
           break;
@@ -463,11 +457,6 @@ export class GameEngine {
         player.hp = Math.min(updatedStats.maxHp, player.hp);
         player.shield = Math.min(updatedStats.maxShield, player.shield);
         player.fuel = Math.min(updatedStats.fuelMax, player.fuel);
-
-        emit({
-          kind: 'info',
-          text: `Unequipped ${prev.name} into cargo hold.`,
-        });
         break;
       }
 
@@ -491,17 +480,9 @@ export class GameEngine {
           addCargo(player.cargo, yieldSpec.baseRes, baseAdd, yieldSpec.quality);
         }
 
-        const qTag = `[${QUALITY_META[yieldSpec.quality].short}]`;
-        const partsText = [
-          baseAdd > 0 ? `+${baseAdd} ${RESOURCES[yieldSpec.baseRes].short}${qTag}` : '',
-          alloyAdd > 0 ? `+${alloyAdd} ALY${qTag}` : '',
-        ]
-          .filter(Boolean)
-          .join(', ');
-
         emit({
           kind: 'info',
-          text: `Salvaged ${part.name} → ${partsText || 'hold full'}.`,
+          text: '',
           sfx: 'trade',
         });
         break;
@@ -528,7 +509,7 @@ export class GameEngine {
         if (getPlayerCargoUsed(player) >= stats.cargoCapacity) {
           emit({
             kind: 'alert',
-            text: `Cargo hold full (${getPlayerCargoUsed(player)}/${stats.cargoCapacity}) — free 1 slot to buy ${part.name}.`,
+            text: `Cargo full (${getPlayerCargoUsed(player)}/${stats.cargoCapacity})`,
             sfx: 'alert',
           });
           break;
@@ -540,7 +521,7 @@ export class GameEngine {
         player.inventory.push(part);
         emit({
           kind: 'loot',
-          text: `Purchased ${part.name} at ${loc.name} (-${part.value} CR).`,
+          text: '',
           sfx: 'trade',
           worldX: loc.x,
           worldY: loc.y,
@@ -552,7 +533,6 @@ export class GameEngine {
         createRoute(
           this.state,
           player,
-          cmd.kind,
           cmd.fromPlanetId,
           cmd.toPlanetId,
           cmd.resourceId,

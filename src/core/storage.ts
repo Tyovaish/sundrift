@@ -27,7 +27,20 @@ function migrateGameState(raw: GameState): GameState | null {
       raw.techProgress && typeof raw.techProgress === 'object'
         ? { ...raw.techProgress }
         : {},
+    routeRoundRobin:
+      raw.routeRoundRobin && typeof raw.routeRoundRobin === 'object'
+        ? { ...raw.routeRoundRobin }
+        : {},
   };
+
+  if (Array.isArray(state.routes)) {
+    for (const r of state.routes) {
+      const legacy = r as unknown as { kind?: unknown };
+      if ('kind' in legacy) {
+        delete legacy.kind;
+      }
+    }
+  }
 
   for (const player of Object.values(state.players)) {
     if (!Array.isArray(player.lastDeathLostEquipment)) {

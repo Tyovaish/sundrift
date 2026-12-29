@@ -206,6 +206,11 @@ export interface Planet {
   ruinsClaimed: boolean;
 }
 
+export interface StationMarketMod {
+  buyMult: number; // multiplier on price when player buys from station (station selling)
+  sellMult: number; // multiplier on price when player sells to station (station buying)
+}
+
 export interface Station {
   id: string;
   name: string;
@@ -218,6 +223,7 @@ export interface Station {
   isBlackMarket: boolean;
   hasRelay: boolean;
   shopParts: ShipPart[];
+  marketMods?: Partial<Record<ResourceId, StationMarketMod>>;
 }
 
 export type EnemyKind =
@@ -349,12 +355,9 @@ export interface ProbeEntity {
   progress: number; // 0..1
 }
 
-export type RouteKind = 'trade' | 'refining' | 'manufacturing';
-
 export interface TradeRoute {
   id: string;
   ownerId: PlayerId;
-  kind: RouteKind;
   fromPlanetId: string;
   toPlanetId: string;
   resourceId: ResourceId;
@@ -406,11 +409,30 @@ export interface TechNodeDef {
   tier: number;
 }
 
+export interface LootPopupEvent {
+  kind: 'credits' | 'resource' | 'part';
+  amount?: number;
+  resourceId?: ResourceId;
+  quality?: ResourceQuality;
+  partName?: string;
+  rarity?: Rarity;
+}
+
+export interface ResearchBannerEvent {
+  techId: string;
+  name: string;
+  description: string;
+  branch: TechBranch;
+}
+
 export interface GameEvent {
   id: string;
   time: number;
   kind: 'info' | 'loot' | 'alert' | 'quest' | 'combat' | 'colony' | 'warp';
   text: string;
+  suppressToast?: boolean;
+  lootPopup?: LootPopupEvent;
+  researchCompleted?: ResearchBannerEvent;
   sfx?:
     | 'laser'
     | 'hit'
@@ -450,6 +472,7 @@ export interface GameState {
   lootDrops: LootDrop[];
   probes: ProbeEntity[];
   routes: TradeRoute[];
+  routeRoundRobin: Record<string, number>;
   quests: Quest[];
   unlockedTechs: string[];
   techProgress: Record<string, number>;
@@ -533,7 +556,6 @@ export type GameCommand =
   | {
       type: 'create_route';
       playerId: PlayerId;
-      kind: RouteKind;
       fromPlanetId: string;
       toPlanetId: string;
       resourceId: ResourceId;

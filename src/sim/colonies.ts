@@ -22,7 +22,6 @@ import {
   REFINING_ALLOY_RECIPES,
   REFINING_MAX_QUALITY,
   removeCargo,
-  RESOURCES,
   SCIENCE_RELIC_SYNTHESIS_RECIPES,
 } from '../core/constants';
 import { SeededRng } from '../core/rng';
@@ -322,6 +321,125 @@ export function getScienceReadiness(
   };
 }
 
+export interface ColonyProductionItem {
+  resourceId: ResourceId;
+  quality?: ResourceQuality;
+  detail?: string;
+}
+
+export interface ColonyProductionSummary {
+  focus: ColonyFocus;
+  active: boolean;
+  items: ColonyProductionItem[];
+  maxQuality?: ResourceQuality;
+  statusLabel: string;
+}
+
+export function getColonyProductionSummary(
+  state: GameState,
+  planet: Planet,
+): ColonyProductionSummary {
+  if (planet.focus === 'harvesting') {
+    const activeList = (planet.harvestResources ?? []).slice(0, getMaxHarvestSlots(planet));
+    if (activeList.length === 0) {
+      return {
+        focus: 'harvesting',
+        active: false,
+        items: [],
+        statusLabel: 'Idle — no harvest ore selected',
+      };
+    }
+    const items: ColonyProductionItem[] = activeList.map((resId) => {
+      const dep = planet.deposits[resId] ?? {
+        probability: 0.5,
+        purity: 'low' as ResourceQuality,
+      };
+      return {
+        resourceId: resId,
+        quality: dep.purity,
+        detail: `${Math.round(dep.probability * 100)}% yield`,
+      };
+    });
+    return {
+      focus: 'harvesting',
+      active: true,
+      items,
+      statusLabel: 'Harvesting',
+    };
+  }
+
+  if (planet.focus === 'refining') {
+    const readiness = getRefiningReadiness(planet);
+    const maxQ = getRefiningMaxQuality(planet);
+    if (readiness.readyQuality) {
+      return {
+        focus: 'refining',
+        active: true,
+        items: [
+          {
+            resourceId: 'alloys',
+            quality: readiness.readyQuality,
+            detail: `Lv${planet.colonyTier} Smelter`,
+          },
+        ],
+        maxQuality: maxQ,
+        statusLabel: 'Refining',
+      };
+    }
+    return {
+      focus: 'refining',
+      active: false,
+      items: [
+        {
+          resourceId: 'alloys',
+          quality: maxQ,
+          detail: 'Needs base ores',
+        },
+      ],
+      maxQuality: maxQ,
+      statusLabel: 'Idle — needs base ores',
+    };
+  }
+
+  if (planet.focus === 'science') {
+    const readiness = getScienceReadiness(state, planet);
+    if (readiness.readyQuality) {
+      return {
+        focus: 'science',
+        active: true,
+        items: [
+          {
+            resourceId: 'relics',
+            quality: readiness.readyQuality,
+            detail: `${Math.round(readiness.activeChance * 100)}% synthesis`,
+          },
+        ],
+        statusLabel: 'Synthesizing',
+      };
+    }
+    return {
+      focus: 'science',
+      active: false,
+      items: [
+        {
+          resourceId: 'relics',
+          detail: 'Needs ores + alloys',
+        },
+      ],
+      statusLabel: 'Idle — needs ores + alloys',
+    };
+  }
+
+  const maxMfgQ = getManufacturingMaxQuality(planet);
+  return {
+    focus: 'manufacturing',
+    active: true,
+    items: [],
+    maxQuality: maxMfgQ,
+    statusLabel: `Crafts up to ${QUALITY_META[maxMfgQ].label} crates`,
+  };
+}
+
 export function launchProbe(
   state: GameState,
   player: PlayerShip,
@@ -562,7 +680,7 @@ export function toggleHarvestResource(
   player: PlayerShip,
   planetId: string,
   resourceId: RawResourceId,
-  emit: (ev: Omit<GameEvent, 'id' | 'time'>) => void,
+  _emit: (ev: Omit<GameEvent, 'id' | 'time'>) => void,
 ): boolean {
   const planet = state.planets.find((p) => p.id === planetId);
   if (!planet || planet.owner !== 'player' || player.faction !== 'player') return false;
@@ -577,12 +695,6 @@ export function toggleHarvestResource(
   if (idx >= 0) {
     current.splice(idx, 1);
     planet.harvestResources = current;
-    emit({
-      kind: 'colony',
-      text: `${planet.name} stopped harvesting ${RESOURCES[resourceId].name}.`,
-      worldX: planet.x,
-      worldY: planet.y,
-    });
     return true;
   }
 
@@ -595,13 +707,6 @@ export function toggleHarvestResource(
     planet.harvestResources = [...current.slice(1), resourceId];
   }
 
-  const dep = planet.deposits[resourceId];
-  emit({
-    kind: 'colony',
-    text: `${planet.name} harvesting ${planet.harvestResources.map((r) => RESOURCES[r].short).join(' + ')} (${QUALITY_META[dep.purity].label} purity).`,
-    worldX: planet.x,
-    worldY: planet.y,
-  });
   return true;
 }
 
@@ -629,18 +734,9 @@ export function upgradeColony(
   planet.maxDefenseHp = computePlanetMaxDefenseHp(state, planet);
   planet.defenseHp = planet.maxDefenseHp;
 
-  const extraNote =
-    planet.focus === 'harvesting' && planet.colonyTier === 3
-      ? ' · Dual-Resource Harvesting unlocked!'
-      : planet.focus === 'refining'
-        ? ` · Max Quality: ${QUALITY_META[getRefiningMaxQuality(planet)].label}`
-        : planet.focus === 'manufacturing'
-          ? ` · Crates unlocked up to ${QUALITY_META[getManufacturingMaxQuality(planet)].label}`
-          : '';
-
   emit({
     kind: 'colony',
-    text: `${planet.name} upgraded to Colony Level ${planet.colonyTier}! (Cap: ${getColonyStorageCap(state, planet)})${extraNote}`,
+    text: `${planet.name} upgraded to Lv ${planet.colonyTier}`,
     sfx: 'trade',
     worldX: planet.x,
     worldY: planet.y,
@@ -709,7 +805,7 @@ export function upgradePlanetDefense(
 
   emit({
     kind: 'colony',
-    text: `${planet.name} defenses upgraded: ${spec?.label ?? cost.label} (Lv ${planet.defenseLevel}/4)!`,
+    text: `${planet.name} defenses Lv ${planet.defenseLevel}/4`,
     sfx: 'trade',
     worldX: planet.x,
     worldY: planet.y,
@@ -729,12 +825,6 @@ export function toggleColonyExtraction(
   if (player.extractingPlanetId === planet.id) {
     player.extractingPlanetId = null;
     player.extractAccumulator = 0;
-    emit({
-      kind: 'info',
-      text: `Paused cargo beam from ${planet.name}.`,
-      worldX: planet.x,
-      worldY: planet.y,
-    });
     return true;
   }
 
@@ -748,7 +838,7 @@ export function toggleColonyExtraction(
   if (getPlayerCargoUsed(player) >= stats.cargoCapacity) {
     emit({
       kind: 'alert',
-      text: `Ship cargo hold full (${getPlayerCargoUsed(player)}/${stats.cargoCapacity}).`,
+      text: `Cargo full (${getPlayerCargoUsed(player)}/${stats.cargoCapacity})`,
       worldX: player.x,
       worldY: player.y,
     });
@@ -763,7 +853,7 @@ export function toggleColonyExtraction(
   player.extractAccumulator = 0;
   emit({
     kind: 'info',
-    text: `Extraction beam locked on ${planet.name} — streaming cargo over time...`,
+    text: '',
     sfx: 'extract',
     worldX: planet.x,
     worldY: planet.y,
@@ -832,12 +922,6 @@ export function toggleColonyDeposit(
   if (player.depositingPlanetId === planet.id) {
     player.depositingPlanetId = null;
     player.depositAccumulator = 0;
-    emit({
-      kind: 'info',
-      text: `Paused cargo deposit into ${planet.name}.`,
-      worldX: planet.x,
-      worldY: planet.y,
-    });
     return true;
   }
 
@@ -850,7 +934,7 @@ export function toggleColonyDeposit(
   if (getCargoUsed(planet.stockpile) >= cap) {
     emit({
       kind: 'alert',
-      text: `${planet.name} vault is full (${getCargoUsed(planet.stockpile)}/${cap}).`,
+      text: `${planet.name} vault full (${getCargoUsed(planet.stockpile)}/${cap})`,
       worldX: planet.x,
       worldY: planet.y,
     });
@@ -866,7 +950,7 @@ export function toggleColonyDeposit(
 
   emit({
     kind: 'info',
-    text: `Deposit beam locked on ${planet.name} — transferring cargo over time...`,
+    text: '',
     sfx: 'trade',
     worldX: planet.x,
     worldY: planet.y,
@@ -942,10 +1026,7 @@ export function tickColonyDeposit(
       player.depositAccumulator = 0;
       emit({
         kind: 'info',
-        text:
-          getCargoUsed(planet.stockpile) >= cap
-            ? `${planet.name} vault full — cargo deposit complete.`
-            : `All cargo deposited into ${planet.name} vault.`,
+        text: '',
         sfx: 'trade',
         worldX: planet.x,
         worldY: planet.y,
@@ -1046,10 +1127,7 @@ export function tickColonyExtraction(
         player.extractAccumulator = 0;
         emit({
           kind: 'info',
-          text:
-            getPlayerCargoUsed(player) >= stats.cargoCapacity
-              ? `Cargo hold full — extraction from ${planet.name} complete.`
-              : `All stored cargo extracted from ${planet.name}.`,
+          text: '',
           sfx: 'extract',
           worldX: planet.x,
           worldY: planet.y,
@@ -1086,10 +1164,9 @@ export function depositColonyCargo(
   removeCargo(player.cargo, resourceId, qty, resolvedQ);
   addCargo(planet.stockpile, resourceId, qty, resolvedQ ?? 'normal');
 
-  const qTag = resolvedQ ? ` [${QUALITY_META[resolvedQ].short}]` : '';
   emit({
     kind: 'info',
-    text: `Deposited ${qty} ${RESOURCES[resourceId].short}${qTag} into ${planet.name} vault.`,
+    text: '',
     sfx: 'trade',
     worldX: planet.x,
     worldY: planet.y,
@@ -1148,7 +1225,7 @@ export function upgradeResourceQualityAtColony(
 
   emit({
     kind: 'colony',
-    text: `Purified ${needed} ${RESOURCES[resourceId].short} [${QUALITY_META[fromQuality].short}] → ${count} [${QUALITY_META[spec.toQuality].short}] (0 CR).`,
+    text: '',
     sfx: 'trade',
     worldX: planet.x,
     worldY: planet.y,
@@ -1184,7 +1261,7 @@ export function craftEquipmentBox(
   if (getPlayerCargoUsed(player) >= stats.cargoCapacity) {
     emit({
       kind: 'alert',
-      text: `Cargo hold full (${getPlayerCargoUsed(player)}/${stats.cargoCapacity}) — free 1 slot to receive crate gear.`,
+      text: `Cargo full (${getPlayerCargoUsed(player)}/${stats.cargoCapacity})`,
       worldX: planet.x,
       worldY: planet.y,
     });
@@ -1227,10 +1304,9 @@ export function craftEquipmentBox(
   );
   player.inventory.push(part);
 
-  const slotLabel = MANUFACTURING_CRATE_SLOTS[slot].label;
   emit({
     kind: 'loot',
-    text: `Fabricated ${QUALITY_META[quality].label} ${slotLabel}: received ${part.name} (${RARITY_META[part.rarity].name})!`,
+    text: `Crafted ${part.name} (${RARITY_META[part.rarity].name})`,
     sfx: 'loot',
     worldX: planet.x,
     worldY: planet.y,
@@ -1293,12 +1369,6 @@ export function tickColonies(
               hasDefenseTech,
             ),
           );
-          emit({
-            kind: 'colony',
-            text: `${planet.name} launched a replacement Defense Ship.`,
-            worldX: planet.x,
-            worldY: planet.y,
-          });
         }
       } else {
         planet.defenseShipRespawnTimer = 0;

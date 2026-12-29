@@ -65,11 +65,11 @@ import {
   getLocationById,
   getResourcePrice,
   getStationCargoPreview,
+  getStationMarketSignal,
 } from '../sim/economy';
 import { computeShipStats, formatPartSummary } from '../sim/lootGen';
 import { getCurrentPlanetQuest, getPlanetQuestChain } from '../sim/quests';
 import {
-  getAvailableBranchTechs,
   getScienceBranchSwitchCost,
   getTechProgress,
   hasTech,
@@ -196,10 +196,21 @@ export class PlanetDockSheet {
         ? `<span class="sd-quest-dot ${curQuest.status === 'ready_to_turn_in' ? 'ready' : ''}"></span>`
         : '';
 
+    const focusTabLabel =
+      isPlanet && loc.owner === 'player'
+        ? loc.focus === 'harvesting'
+          ? 'Harvest'
+          : loc.focus === 'refining'
+            ? 'Refine'
+            : loc.focus === 'manufacturing'
+              ? 'Manufacture'
+              : 'Research'
+        : 'Trade';
+
     const tabsHtml = isPlanet
       ? `
         <div class="sd-tabs">
-          <button type="button" class="sd-tab ${this.activeTab === 'trade' ? 'active' : ''}" data-dock-tab="trade">Trade</button>
+          <button type="button" class="sd-tab ${this.activeTab === 'trade' ? 'active' : ''}" data-dock-tab="trade">${esc(focusTabLabel)}</button>
           <button type="button" class="sd-tab ${this.activeTab === 'colony' ? 'active' : ''}" data-dock-tab="colony">Colony</button>
           <button type="button" class="sd-tab ${this.activeTab === 'quest' ? 'active' : ''}" data-dock-tab="quest"><span>Quest</span>${questDotHtml}</button>
         </div>
@@ -295,16 +306,16 @@ export class PlanetDockSheet {
     return `${this.activeTab}:${this.selectedStationQuality}:${Math.floor(player.credits)}:${Math.round(player.hp)}:${cargoSig}:${invSig}:${techSig}:${loc.shopParts.map((sp) => sp.id).join(',')}`;
   }
 
-  private renderScienceResearchCard(
-    state: GameState,
+  /**
+   * Colony-tab-only control: pick or switch the Science colony's research tree specialization.
+   * Selecting next research / funding tiers happens exclusively in the Research tab.
+   */
+  private renderScienceBranchSelector(
     player: PlayerShip,
     planet: Planet,
   ): string {
     const switchCost = getScienceBranchSwitchCost(planet);
     const activeBranch = planet.scienceBranch;
-    const vaultRelics = planet.stockpile.relics ?? 0;
-    const cargoRelics = player.cargo.relics ?? 0;
-    const totalRelicsAvail = vaultRelics + cargoRelics;
 
     const branchBtns = TECH_BRANCH_ORDER.map((branch) => {
       const meta = TECH_BRANCH_META[branch];
@@ -339,33 +350,124 @@ export class PlanetDockSheet {
       `;
     }).join('');
 
-    let techSection = '';
+    return `
+      <div class="sd-card" style="padding:10px 11px;border-color:rgba(136,183,196,0.55);">
+        <div class="sd-between">
+          <div class="sd-row" style="gap:6px;">
+            ${getColonyFocusIconSvg('science', 15)}
+            <span class="sd-title" style="color:#88b7c4;">Research Specialization</span>
+          </div>
+          <span class="sd-badge ${activeBranch ? 'ice' : 'amber'}">
+            ${activeBranch ? esc(TECH_BRANCH_META[activeBranch].short) : 'Not Selected'}
+          </span>
+        </div>
+        <div class="sd-sub" style="font-size:11px;margin:4px 0 8px;">
+          ${
+            activeBranch
+              ? `Switching specialization later costs ${switchCost} CR. Select active research technologies in the <strong>Research</strong> tab.`
+              : `Choose a tech tree for this Science colony (first choice is free; switching later costs ${120 + planet.ring * 50} CR).`
+          }
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;">
+          ${branchBtns}
+        </div>
+      </div>
+    `;
+  }
+
+  /**
+   * Research-tab view: shows ALL tiers (Tier 1, 2, 3) of the colony's focused research tree,
+   * including locked tiers with explicit prerequisite upgrade + Quantum Relic requirements.
+   */
+  private renderScienceResearchTiers(
+    state: GameState,
+    player: PlayerShip,
+    planet: Planet,
+  ): string {
+    const activeBranch = planet.scienceBranch;
+    const vaultRelics = planet.stockpile.relics ?? 0;
+    const cargoRelics = player.cargo.relics ?? 0;
+    const totalRelicsAvail = vaultRelics + cargoRelics;
+
     if (!activeBranch) {
-      techSection = `
-        <div class="sd-sub" style="font-size:11px;margin-top:8px;color:#e8a863;">
-          Select a research tree above (first choice is free; switching later costs ${120 + planet.ring * 50} CR).
+      return `
+        <div class="sd-card amber" style="padding:12px;">
+          <div class="sd-row" style="gap:6px;">
+            ${getColonyFocusIconSvg('science', 16)}
+            <span class="sd-title">Choose a Research Specialization</span>
+          </div>
+          <p class="sd-sub" style="margin:6px 0 10px;">
+            Assign this Science colony to a research tree (<strong>Extraction</strong>, <strong>Ship</strong>, or <strong>Relay</strong>) in the <strong>Colony</strong> tab before starting research.
+          </p>
+          <button type="button" class="sd-btn primary block" data-dock-tab="colony">
+            Open Colony Tab to Choose Tree
+          </button>
         </div>
       `;
-    } else {
-      const availableTechs = getAvailableBranchTechs(state, activeBranch);
-      const totalInBranch = TECH_TREE.filter((t) => t.branch === activeBranch).length;
-      const unlockedInBranch = TECH_TREE.filter(
-        (t) => t.branch === activeBranch && hasTech(state, t.id),
-      ).length;
+    }
 
-      if (availableTechs.length === 0) {
-        techSection = `
-          <div class="sd-badge sage" style="margin-top:8px;justify-content:center;padding:6px;">
-            All ${esc(TECH_BRANCH_META[activeBranch].name)} techs unlocked (${unlockedInBranch}/${totalInBranch}) ✓
-          </div>
-        `;
-      } else {
-        const techCards = availableTechs
+    const branchMeta = TECH_BRANCH_META[activeBranch];
+    const branchNodes = TECH_TREE.filter((t) => t.branch === activeBranch);
+    const unlockedCount = branchNodes.filter((t) => hasTech(state, t.id)).length;
+
+    const tiersHtml = ([1, 2, 3] as const)
+      .map((tier) => {
+        const tierNodes = branchNodes.filter((t) => t.tier === tier);
+        if (tierNodes.length === 0) return '';
+
+        const cardsHtml = tierNodes
           .map((node) => {
-            const isTarget = planet.scienceTargetTechId === node.id;
+            const unlocked = hasTech(state, node.id);
+            const prereqsMet = node.requires.every((reqId) => hasTech(state, reqId));
+            const isTarget = !unlocked && planet.scienceTargetTechId === node.id;
             const progress = getTechProgress(state, node.id);
             const remaining = Math.max(0, node.costRelics - progress);
-            const pct = Math.min(100, Math.round((progress / Math.max(1, node.costRelics)) * 100));
+            const pct = unlocked
+              ? 100
+              : Math.min(100, Math.round((progress / Math.max(1, node.costRelics)) * 100));
+
+            if (unlocked) {
+              return `
+                <div class="sd-card sage" style="padding:8px 10px;background:rgba(28,44,38,0.68);">
+                  <div class="sd-between">
+                    <span class="sd-title" style="font-size:12px;color:#b9dcc6;">${esc(node.name)}</span>
+                    <span class="sd-badge sage">Unlocked ✓</span>
+                  </div>
+                  <div class="sd-sub" style="font-size:11px;margin-top:3px;">${esc(node.description)}</div>
+                </div>
+              `;
+            }
+
+            if (!prereqsMet) {
+              const reqItems = node.requires
+                .map((reqId) => {
+                  const reqNode = TECH_TREE.find((t) => t.id === reqId);
+                  const met = hasTech(state, reqId);
+                  const name = reqNode?.name ?? reqId;
+                  return `<span class="sd-badge ${met ? 'sage' : 'terra'}" style="font-size:10px;gap:4px;">${met ? '✓' : '🔒'} ${esc(name)}</span>`;
+                })
+                .join('');
+
+              return `
+                <div class="sd-card" style="padding:8px 10px;background:rgba(14,17,26,0.62);opacity:0.78;border-color:rgba(242,231,211,0.12);">
+                  <div class="sd-between">
+                    <span class="sd-title" style="font-size:12px;color:#b8bfd0;">🔒 ${esc(node.name)}</span>
+                    <span class="sd-badge" style="color:#a9b0c2;">Locked</span>
+                  </div>
+                  <div class="sd-sub" style="font-size:11px;margin-top:3px;">${esc(node.description)}</div>
+                  <div style="margin-top:6px;padding-top:5px;border-top:1px solid rgba(242,231,211,0.08);">
+                    <div class="sd-sub" style="font-size:10px;color:#a9b0c2;margin-bottom:4px;">Requirements to unlock:</div>
+                    <div class="sd-row" style="gap:5px;flex-wrap:wrap;">
+                      ${reqItems}
+                      <span class="sd-badge ice" style="font-size:10px;gap:4px;">
+                        ${getResourceIconSvg('relics', 11)}
+                        <span>${progress}/${node.costRelics} Quantum Relics</span>
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              `;
+            }
 
             const fundControls = isTarget
               ? `<div class="sd-between" style="margin-top:7px;">
@@ -386,18 +488,21 @@ export class PlanetDockSheet {
                   </div>
                 </div>`
               : `<div class="sd-between" style="margin-top:6px;">
-                  <span class="sd-mono" style="font-size:11px;color:#88b7c4;">${progress}/${node.costRelics} QRL</span>
+                  <span class="sd-row sd-mono" style="gap:4px;font-size:11px;color:#88b7c4;">
+                    ${getResourceIconSvg('relics', 12)}
+                    <span>${progress}/${node.costRelics} Quantum Relics</span>
+                  </span>
                   <button type="button" class="sd-btn sm amber" data-set-sci-target="${esc(node.id)}">
                     Research Next
                   </button>
                 </div>`;
 
             return `
-              <div class="sd-card ${isTarget ? 'amber' : ''}" style="padding:8px 10px;background:${isTarget ? 'rgba(38,44,62,0.95)' : 'rgba(16,19,29,0.72)'};">
+              <div class="sd-card ${isTarget ? 'amber' : ''}" style="padding:8px 10px;background:${isTarget ? 'rgba(38,44,62,0.95)' : 'rgba(18,22,34,0.8)'};">
                 <div class="sd-between">
                   <span class="sd-title" style="font-size:12px;">${esc(node.name)}</span>
-                  <span class="sd-badge ${isTarget ? 'ice' : ''}">
-                    ${isTarget ? `ACTIVE · ${progress}/${node.costRelics} QRL` : `Tier ${node.tier} · ${node.costRelics} QRL`}
+                  <span class="sd-badge ${isTarget ? 'ice' : 'amber'}">
+                    ${isTarget ? `ACTIVE · ${progress}/${node.costRelics} QRL` : `Available · ${node.costRelics} QRL`}
                   </span>
                 </div>
                 <div class="sd-sub" style="font-size:11px;margin-top:3px;">${esc(node.description)}</div>
@@ -414,33 +519,26 @@ export class PlanetDockSheet {
           })
           .join('');
 
-        techSection = `
-          <div class="sd-section-hdr" style="margin-top:9px;">
-            Next Research (${esc(TECH_BRANCH_META[activeBranch].short)} · ${unlockedInBranch}/${totalInBranch} Unlocked)
-          </div>
-          <div class="sd-stack" style="gap:6px;">${techCards}</div>
+        return `
+          <div class="sd-section-hdr" style="margin-top:8px;">Tier ${tier}</div>
+          <div class="sd-stack" style="gap:6px;">${cardsHtml}</div>
         `;
-      }
-    }
+      })
+      .join('');
 
     return `
-      <div class="sd-card" style="padding:10px 11px;border-color:rgba(136,183,196,0.55);">
+      <div class="sd-card" style="padding:10px 11px;border-color:${esc(branchMeta.color)}88;">
         <div class="sd-between">
           <div class="sd-row" style="gap:6px;">
             ${getColonyFocusIconSvg('science', 15)}
-            <span class="sd-title" style="color:#88b7c4;">Colony Tech Research</span>
+            <span class="sd-title" style="color:${esc(branchMeta.color)};">${esc(branchMeta.name)} Tree</span>
           </div>
-          <span class="sd-badge ${activeBranch ? 'ice' : 'amber'}">
-            ${activeBranch ? esc(TECH_BRANCH_META[activeBranch].short) : 'No Tree Selected'}
-          </span>
+          <span class="sd-badge ice">${unlockedCount}/${branchNodes.length} Unlocked</span>
         </div>
-        <div class="sd-sub" style="font-size:11px;margin:4px 0 8px;">
-          Focus this Science colony on one tech tree. Synthesized or deposited <strong>Quantum Relics</strong> automatically fund the active technology.
+        <div class="sd-sub" style="font-size:11px;margin-top:4px;">
+          Synthesized or deposited <strong>Quantum Relics</strong> fund the active technology automatically. Change specialization in the <strong>Colony</strong> tab.
         </div>
-        <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;">
-          ${branchBtns}
-        </div>
-        ${techSection}
+        ${tiersHtml}
       </div>
     `;
   }
@@ -488,15 +586,11 @@ export class PlanetDockSheet {
       `;
     }
 
-    // Case C: Science Colony -> Per-Colony Tech Research + Quantum Relic Synthesis + Direct Buy
+    // Case C: Science Colony -> Full Research Tree (All Tiers) + Quantum Synthesis Lab (NO Credit Buy/Speedup)
     if (planet.owner === 'player' && planet.focus === 'science') {
-      const buyPrice = getResourcePrice(state, planet.id, 'relics', 'buy', player);
-      const held = player.cargo.relics ?? 0;
-      const stored = planet.stockpile.relics ?? 0;
       const vaultUsed = getCargoUsed(planet.stockpile);
       const vaultCap = getColonyStorageCap(state, planet);
       const readiness = getScienceReadiness(state, planet);
-      const canBuy1 = freeSpace >= 1 && player.credits >= buyPrice;
       const vaultEntries = listCargoEntries(planet.stockpile);
       const depositCandidates = listCargoEntries(player.cargo).filter(
         (e) => e.id !== 'contraband',
@@ -527,7 +621,7 @@ export class PlanetDockSheet {
 
       return `
         ${repairBtn}
-        ${this.renderScienceResearchCard(state, player, planet)}
+        ${this.renderScienceResearchTiers(state, player, planet)}
         <div class="sd-card" style="padding:10px 11px;border-color:rgba(136,183,196,0.4);">
           <div class="sd-between">
             <span class="sd-title" style="color:#88b7c4;">Quantum Synthesis Lab · Lv ${planet.colonyTier}/3</span>
@@ -566,22 +660,6 @@ export class PlanetDockSheet {
                 </div>`
               : ''
           }
-        </div>
-        <div class="sd-card" style="padding:10px 11px;">
-          <div class="sd-between">
-            <div class="sd-row" style="gap:7px;">
-              ${getResourceIconSvg('relics', 18)}
-              <div>
-                <div class="sd-title" style="color:#f2e7d3;">Direct Relic Acquisition</div>
-                <div class="sd-sub" style="font-size:11px;">Fund Science tech research, upgrade colonies, boost crate odds, or sell for Credits at Trade Stations.</div>
-              </div>
-            </div>
-            <span class="sd-mono" style="font-size:12px;">Hold: <strong>${held}</strong></span>
-          </div>
-          <div class="sd-between" style="margin-top:8px;">
-            <span class="sd-mono" style="font-size:11px;color:#88b7c4;">Stored: ${stored} QRL · Buy ${buyPrice} CR</span>
-            <button type="button" class="sd-btn sm primary" data-trade-buy="relics" data-amt="1" ${canBuy1 ? '' : 'disabled'}>Buy +1</button>
-          </div>
         </div>
       `;
     }
@@ -1112,7 +1190,7 @@ export class PlanetDockSheet {
 
       const sciencePicker =
         planet.focus === 'science'
-          ? `<div style="margin-top:10px;">${this.renderScienceResearchCard(state, player, planet)}</div>`
+          ? `<div style="margin-top:10px;">${this.renderScienceBranchSelector(player, planet)}</div>`
           : '';
 
       const depositCandidates = listCargoEntries(player.cargo).filter(
@@ -1467,17 +1545,32 @@ export class PlanetDockSheet {
       const meta = RESOURCES[resId];
       const buyPrice = getResourcePrice(state, station.id, resId, 'buy', player, q);
       const sellPrice = getResourcePrice(state, station.id, resId, 'sell', player, q);
+      const signal = getStationMarketSignal(state, station, resId, player, q);
       const heldAtQ = getResourceCount(player.cargo, resId, q);
       const totalHeld = getResourceCount(player.cargo, resId);
       const canBuy1 = freeSpace >= 1 && player.credits >= buyPrice;
       const canBuy5 = freeSpace >= 5 && player.credits >= buyPrice * 5;
+      const buySigBadge =
+        signal.stationBuys === 'high'
+          ? `<span class="sd-badge sage" style="font-size:9px;padding:1px 5px;">Buying High</span>`
+          : signal.stationBuys === 'low'
+            ? `<span class="sd-badge terra" style="font-size:9px;padding:1px 5px;">Buying Low</span>`
+            : '';
+      const sellSigBadge =
+        signal.stationSells === 'low'
+          ? `<span class="sd-badge ice" style="font-size:9px;padding:1px 5px;">Selling Low</span>`
+          : signal.stationSells === 'high'
+            ? `<span class="sd-badge amber" style="font-size:9px;padding:1px 5px;">Selling High</span>`
+            : '';
       return `
         <div class="sd-card" style="padding:10px 11px;">
           <div class="sd-between">
-            <div class="sd-row" style="gap:6px;">
+            <div class="sd-row" style="gap:5px;">
               ${getResourceIconSvg(resId, 16)}
               <span class="sd-title" style="color:${esc(meta.color)};">${esc(meta.name)}</span>
               <span class="sd-badge ${esc(qMeta.badgeClass)}">${esc(qMeta.short)}</span>
+              ${buySigBadge}
+              ${sellSigBadge}
             </div>
             <span class="sd-mono" style="font-size:11px;">Hold: <strong>${heldAtQ}</strong>${totalHeld > heldAtQ ? ` (${totalHeld} all)` : ''}</span>
           </div>
