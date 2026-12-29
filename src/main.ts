@@ -12,11 +12,8 @@ import { createInitialGameState } from './sim/galaxyGen';
 import { getRouteCourierPos } from './sim/routes';
 import { HudView, type SheetId } from './ui/HudView';
 import { PlanetDockSheet } from './ui/PlanetDockSheet';
-import { QuestsSheet } from './ui/QuestsSheet';
-import { RoutesSheet } from './ui/RoutesSheet';
 import { ShipLoadoutSheet } from './ui/ShipLoadoutSheet';
-import { StarMapSheet } from './ui/StarMapSheet';
-import { TechTreeSheet } from './ui/TechTreeSheet';
+import { StarMapSheet, type MapTab } from './ui/StarMapSheet';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt(): Promise<void>;
@@ -24,11 +21,8 @@ interface BeforeInstallPromptEvent extends Event {
 }
 
 const SHEET_TITLES: Record<SheetId, string> = {
-  map: 'Star Map & Relays',
-  ship: 'Ship Loadout & Loot',
-  routes: 'Trade & Supply Routes',
-  tech: 'Technology Trees',
-  quests: 'Active Quest Log',
+  map: 'Star Map & Frontier Hub',
+  ship: 'Ship Info & Loadout',
   dock: 'Port & Colony Control',
 };
 
@@ -60,9 +54,6 @@ class SundriftApp {
   private starMapSheet!: StarMapSheet;
   private planetDockSheet!: PlanetDockSheet;
   private shipLoadoutSheet!: ShipLoadoutSheet;
-  private routesSheet!: RoutesSheet;
-  private techTreeSheet!: TechTreeSheet;
-  private questsSheet!: QuestsSheet;
 
   private activeSheet: SheetId | null = null;
   private dockLocationId: string | null = null;
@@ -141,10 +132,46 @@ class SundriftApp {
           }
           return;
         }
+        if (action === 'deposit') {
+          const orbit = this.hud.getNearestOrbitLocation(this.transport.getState());
+          if (orbit && orbit.inDockRange) {
+            if (orbit.kind === 'planet' && orbit.planet?.owner === 'player') {
+              this.transport.sendCommand({
+                type: 'toggle_deposit',
+                playerId: this.transport.localPlayerId,
+                planetId: orbit.id,
+              });
+            } else if (orbit.kind === 'station') {
+              this.transport.sendCommand({
+                type: 'toggle_station_sell',
+                playerId: this.transport.localPlayerId,
+                stationId: orbit.id,
+              });
+            }
+          }
+          return;
+        }
         if (action === 'dock') {
           const orbit = this.hud.getNearestOrbitLocation(this.transport.getState());
           if (orbit) {
             this.openSheet('dock', orbit.id);
+          }
+          return;
+        }
+        if (
+          action === 'map' ||
+          action === 'routes' ||
+          action === 'tech' ||
+          action === 'quests'
+        ) {
+          const targetTab: MapTab = action === 'map' ? 'starmap' : action;
+          if (
+            this.activeSheet === 'map' &&
+            this.starMapSheet.getActiveTab() === targetTab
+          ) {
+            this.closeSheet();
+          } else {
+            this.openSheet('map', targetTab);
           }
           return;
         }
@@ -170,7 +197,7 @@ class SundriftApp {
     this.transport = transport;
 
     this.hud = new HudView(this.transport, {
-      onOpenSheet: (sheet, locationId) => this.openSheet(sheet, locationId),
+      onOpenSheet: (sheet, target) => this.openSheet(sheet, target),
       onToggleAudio: () => {
         this.audio.unlock();
         const muted = this.audio.toggleMute();
@@ -187,9 +214,6 @@ class SundriftApp {
     });
     this.planetDockSheet = new PlanetDockSheet(this.transport);
     this.shipLoadoutSheet = new ShipLoadoutSheet(this.transport);
-    this.routesSheet = new RoutesSheet(this.transport);
-    this.techTreeSheet = new TechTreeSheet(this.transport);
-    this.questsSheet = new QuestsSheet(this.transport);
 
     this.unsubscribeTransport = this.transport.subscribe((state, events) => {
       this.handleSimEvents(events);
@@ -354,19 +378,28 @@ class SundriftApp {
     });
   }
 
-  private openSheet(sheet: SheetId, locationId?: string): void {
+  private openSheet(sheet: SheetId, target?: string): void {
     if (this.modalOpen) return;
 
     this.destroyActiveSheet();
     this.activeSheet = sheet;
     if (sheet === 'dock') {
       this.dockLocationId =
-        locationId ??
+        target ??
         this.hud.getNearestOrbitLocation(this.transport.getState())?.id ??
         null;
       if (!this.dockLocationId) {
         this.activeSheet = null;
         return;
+      }
+    } else if (sheet === 'map') {
+      if (
+        target === 'starmap' ||
+        target === 'routes' ||
+        target === 'tech' ||
+        target === 'quests'
+      ) {
+        this.starMapSheet.setActiveTab(target);
       }
     }
 
@@ -401,15 +434,6 @@ class SundriftApp {
       case 'ship':
         this.shipLoadoutSheet.destroy();
         break;
-      case 'routes':
-        this.routesSheet.destroy();
-        break;
-      case 'tech':
-        this.techTreeSheet.destroy();
-        break;
-      case 'quests':
-        this.questsSheet.destroy();
-        break;
       default:
         break;
     }
@@ -433,15 +457,6 @@ class SundriftApp {
         break;
       case 'ship':
         this.shipLoadoutSheet.render(this.sheetBody, state);
-        break;
-      case 'routes':
-        this.routesSheet.render(this.sheetBody, state);
-        break;
-      case 'tech':
-        this.techTreeSheet.render(this.sheetBody, state);
-        break;
-      case 'quests':
-        this.questsSheet.render(this.sheetBody, state);
         break;
       default:
         break;

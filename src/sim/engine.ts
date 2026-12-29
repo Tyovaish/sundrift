@@ -21,8 +21,10 @@ import {
   launchProbe,
   setColonyFocus,
   tickColonies,
+  tickColonyDeposit,
   tickColonyExtraction,
   tickProbes,
+  toggleColonyDeposit,
   toggleColonyExtraction,
   toggleHarvestResource,
   upgradeColony,
@@ -31,12 +33,13 @@ import {
 } from './colonies';
 import { tickCombat } from './combat';
 import {
-  exchangeRelicsForRp,
   executeHarvestConversion,
   executeTrade,
   getLocationById,
   sellAllCargo,
   sellShipPartAtStation,
+  tickStationSell,
+  toggleStationSell,
 } from './economy';
 import { createPlayerShip, revealFogAt } from './galaxyGen';
 import {
@@ -57,7 +60,13 @@ import {
   escortClearRaid,
   tickRoutes,
 } from './routes';
-import { buildRelayBeacon, relayWarp, unlockTech } from './techTree';
+import {
+  buildRelayBeacon,
+  fundScienceResearch,
+  relayWarp,
+  setScienceBranch,
+  setScienceTarget,
+} from './techTree';
 
 export class GameEngine {
   private state: GameState;
@@ -237,6 +246,16 @@ export class GameEngine {
         break;
       }
 
+      case 'toggle_deposit': {
+        toggleColonyDeposit(this.state, player, cmd.planetId, emit);
+        break;
+      }
+
+      case 'toggle_station_sell': {
+        toggleStationSell(this.state, player, cmd.stationId, emit);
+        break;
+      }
+
       case 'deposit_colony_cargo': {
         depositColonyCargo(
           this.state,
@@ -308,11 +327,6 @@ export class GameEngine {
 
       case 'sell_all_cargo': {
         sellAllCargo(this.state, player, cmd.locationId, emit);
-        break;
-      }
-
-      case 'exchange_relics_for_rp': {
-        exchangeRelicsForRp(this.state, player, cmd.locationId, cmd.amount, emit);
         break;
       }
 
@@ -559,8 +573,18 @@ export class GameEngine {
         break;
       }
 
-      case 'unlock_tech': {
-        unlockTech(this.state, player, cmd.techId, emit);
+      case 'set_science_branch': {
+        setScienceBranch(this.state, player, cmd.planetId, cmd.branch, emit);
+        break;
+      }
+
+      case 'set_science_target': {
+        setScienceTarget(this.state, player, cmd.planetId, cmd.techId, emit);
+        break;
+      }
+
+      case 'fund_science_research': {
+        fundScienceResearch(this.state, player, cmd.planetId, cmd.amount, emit);
         break;
       }
 
@@ -628,6 +652,8 @@ export class GameEngine {
     tickProbes(this.state, dt, this.nextId, this.rng, emit);
     tickColonies(this.state, dt, this.rng, this.nextId, emit);
     tickColonyExtraction(this.state, dt, emit);
+    tickColonyDeposit(this.state, dt, emit);
+    tickStationSell(this.state, dt, emit);
     tickRoutes(this.state, dt, this.nextId, this.rng, emit);
     tickQuests(this.state, this.rng, this.nextId, emit);
     checkVictory(this.state, emit);

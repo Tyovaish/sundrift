@@ -8,6 +8,7 @@ import {
 } from '../core/constants';
 import { SeededRng } from '../core/rng';
 import type {
+  ColonyFocus,
   EnemyShip,
   GameState,
   LootDrop,
@@ -22,6 +23,7 @@ import type {
   Station,
 } from '../core/types';
 import { getCurrentPlanetQuest } from '../sim/quests';
+import { createColonyFocusTexture } from './colonyIcons';
 import { createFactionEmblemTexture } from './factionIcons';
 import { createFogOverlayMaterial, createLoFiPlanetMaterial } from './shaders';
 import {
@@ -52,9 +54,11 @@ interface PlanetVisual {
   relaySatellite: THREE.Group;
   extractRing: THREE.Mesh;
   factionBadge: THREE.Sprite;
+  focusBadge: THREE.Sprite;
   questDot: THREE.Sprite;
   spinSpeed: number;
   lastOwner: OwnerFactionId;
+  lastFocus: ColonyFocus;
   lastAccentHex: number;
 }
 
@@ -291,6 +295,7 @@ export class SceneRenderer {
   private cargoBadgeTex: THREE.CanvasTexture;
   private factionEmblemTex: THREE.CanvasTexture | null = null;
   private factionEmblemKey = '';
+  private colonyFocusTextures = new Map<ColonyFocus, THREE.CanvasTexture>();
   private particleGeo: THREE.CircleGeometry;
   private sonarGeo: THREE.RingGeometry;
   private projBodyGeo: THREE.PlaneGeometry;
@@ -697,6 +702,15 @@ export class SceneRenderer {
     return this.factionEmblemTex;
   }
 
+  private ensureColonyFocusTex(focus: ColonyFocus): THREE.CanvasTexture {
+    let tex = this.colonyFocusTextures.get(focus);
+    if (!tex) {
+      tex = createColonyFocusTexture(focus);
+      this.colonyFocusTextures.set(focus, tex);
+    }
+    return tex;
+  }
+
   private createPlanetVisual(
     planet: Planet,
     seed: number,
@@ -800,7 +814,7 @@ export class SceneRenderer {
     relaySatellite.visible = false;
     group.add(relaySatellite);
 
-    // Pulsing extraction ring (shown while player streams cargo over time)
+    // Pulsing extraction/deposit ring (shown while player streams cargo over time)
     const extractRing = new THREE.Mesh(
       new THREE.RingGeometry(planet.radius + 5, planet.radius + 8, 48),
       new THREE.MeshBasicMaterial({
@@ -831,6 +845,22 @@ export class SceneRenderer {
     factionBadge.visible = planet.discovered && planet.owner === 'player';
     group.add(factionBadge);
 
+    // Colony specialization icon sprite (Harvesting / Refining / Science / Manufacturing) on lower-right rim
+    const focusTex = this.ensureColonyFocusTex(planet.focus);
+    const focusBadge = new THREE.Sprite(
+      new THREE.SpriteMaterial({
+        map: focusTex,
+        transparent: true,
+        depthWrite: false,
+        opacity: 0.96,
+      }),
+    );
+    const focusSize = Math.max(24, planet.radius * 0.56);
+    focusBadge.scale.set(focusSize, focusSize, 1);
+    focusBadge.position.set(planet.radius * 0.72, -planet.radius * 0.72, 0.8);
+    focusBadge.visible = planet.discovered && planet.owner === 'player';
+    group.add(focusBadge);
+
     // Quest-available / turn-in dot indicator near planet rim
     const questDot = new THREE.Sprite(
       new THREE.SpriteMaterial({
@@ -859,9 +889,11 @@ export class SceneRenderer {
       relaySatellite,
       extractRing,
       factionBadge,
+      focusBadge,
       questDot,
       spinSpeed: 0.045 + (planetSeed % 17) * 0.004,
       lastOwner: planet.owner,
+      lastFocus: planet.focus,
       lastAccentHex: playerFaction.accentHex,
     };
   }
@@ -872,9 +904,14 @@ export class SceneRenderer {
     this.ensureFactionEmblemTex(playerFaction);
 
     const extractingIds = new Set<string>();
+    const depositingIds = new Set<string>();
     for (const pl of Object.values(state.players)) {
-      if (pl.alive && pl.extractingPlanetId) {
+      if (!pl.alive) continue;
+      if (pl.extractingPlanetId) {
         extractingIds.add(pl.extractingPlanetId);
+      }
+      if (pl.depositingPlanetId) {
+        depositingIds.add(pl.depositingPlanetId);
       }
     }
 
@@ -910,8 +947,16 @@ export class SceneRenderer {
           ? 0.36
           : 0.65;
 
-      // Show custom player faction icon near/on colonized planets
-      vis.factionBadge.visible = planet.discovered && planet.owner === 'player';
+      // Show custom player faction icon & colony role icon on colonized planets
+      const showColonyBadges = planet.discovered && planet.owner === 'player';
+      vis.factionBadge.visible = showColonyBadges;
+      vis.focusBadge.visible = showColonyBadges;
+      if (vis.lastFocus !== planet.focus) {
+        vis.lastFocus = planet.focus;
+        const fMat = vis.focusBadge.material as THREE.SpriteMaterial;
+        fMat.map = this.ensureColonyFocusTex(planet.focus);
+        fMat.needsUpdate = true;
+      }
 
       // Quest available / turn-in dot indicator
       const curQuest = planet.discovered ? getCurrentPlanetQuest(state, planet.id) : null;
@@ -969,10 +1014,13 @@ export class SceneRenderer {
         vis.relaySatellite.rotation.z += dt * 1.1;
       }
 
-      // Pulsing extraction ring when a player is streaming cargo over time from this planet
+      // Pulsing extraction/deposit ring when a player is streaming cargo over time
       const isExtracting = extractingIds.has(planet.id);
-      vis.extractRing.visible = isExtracting;
-      if (isExtracting) {
+      const isDepositing = depositingIds.has(planet.id);
+      vis.extractRing.visible = isExtracting || isDepositing;
+      if (vis.extractRing.visible) {
+        const ringMat = vis.extractRing.material as THREE.MeshBasicMaterial;
+        ringMat.color.setHex(isDepositing ? 0xe8a863 : 0x7ea88e);
         const pulse = 1 + 0.06 * Math.sin(this.animTime * 6.5);
         vis.extractRing.scale.set(pulse, pulse, 1);
       }
@@ -1186,44 +1234,125 @@ export class SceneRenderer {
       locById.set(s.id, s);
     }
 
-    // 1. Over-time extraction cargo beam from colony to player ship
+    // 1. Over-time extraction, deposit, and station-sell cargo beams
     for (const player of Object.values(state.players)) {
-      if (!player.alive || !player.extractingPlanetId) continue;
-      const planet = planetById.get(player.extractingPlanetId);
-      if (!planet) continue;
+      if (!player.alive) continue;
 
-      const beamPts = [
-        new THREE.Vector3(planet.x, planet.y, 1.5),
-        new THREE.Vector3(player.x, player.y, 1.5),
-      ];
-      const beamLine = new THREE.Line(
-        new THREE.BufferGeometry().setFromPoints(beamPts),
-        new THREE.LineBasicMaterial({
-          color: 0x7ea88e,
-          transparent: true,
-          opacity: 0.72,
-          depthWrite: false,
-        }),
-      );
-      this.tetherGroup.add(beamLine);
+      if (player.extractingPlanetId) {
+        const planet = planetById.get(player.extractingPlanetId);
+        if (planet) {
+          const beamPts = [
+            new THREE.Vector3(planet.x, planet.y, 1.5),
+            new THREE.Vector3(player.x, player.y, 1.5),
+          ];
+          const beamLine = new THREE.Line(
+            new THREE.BufferGeometry().setFromPoints(beamPts),
+            new THREE.LineBasicMaterial({
+              color: 0x7ea88e,
+              transparent: true,
+              opacity: 0.72,
+              depthWrite: false,
+            }),
+          );
+          this.tetherGroup.add(beamLine);
 
-      // 3 glowing cargo packets flowing from planet -> ship along the beam
-      for (let i = 0; i < 3; i++) {
-        const t = (this.animTime * 0.95 + i / 3) % 1;
-        const px = planet.x + (player.x - planet.x) * t;
-        const py = planet.y + (player.y - planet.y) * t;
-        const packet = new THREE.Sprite(
-          new THREE.SpriteMaterial({
-            map: this.glowAmberTex,
-            color: 0xf6d89c,
-            transparent: true,
-            opacity: 0.92,
-            depthWrite: false,
-          }),
-        );
-        packet.scale.set(14, 14, 1);
-        packet.position.set(px, py, 2.1);
-        this.tetherGroup.add(packet);
+          // 3 glowing cargo packets flowing from planet -> ship along the beam
+          for (let i = 0; i < 3; i++) {
+            const t = (this.animTime * 0.95 + i / 3) % 1;
+            const px = planet.x + (player.x - planet.x) * t;
+            const py = planet.y + (player.y - planet.y) * t;
+            const packet = new THREE.Sprite(
+              new THREE.SpriteMaterial({
+                map: this.glowAmberTex,
+                color: 0xf6d89c,
+                transparent: true,
+                opacity: 0.92,
+                depthWrite: false,
+              }),
+            );
+            packet.scale.set(14, 14, 1);
+            packet.position.set(px, py, 2.1);
+            this.tetherGroup.add(packet);
+          }
+        }
+      }
+
+      if (player.depositingPlanetId) {
+        const planet = planetById.get(player.depositingPlanetId);
+        if (planet) {
+          const beamPts = [
+            new THREE.Vector3(player.x, player.y, 1.5),
+            new THREE.Vector3(planet.x, planet.y, 1.5),
+          ];
+          const beamLine = new THREE.Line(
+            new THREE.BufferGeometry().setFromPoints(beamPts),
+            new THREE.LineBasicMaterial({
+              color: 0xe8a863,
+              transparent: true,
+              opacity: 0.74,
+              depthWrite: false,
+            }),
+          );
+          this.tetherGroup.add(beamLine);
+
+          // 3 glowing cargo packets flowing from ship -> planet along the beam
+          for (let i = 0; i < 3; i++) {
+            const t = (this.animTime * 1.05 + i / 3) % 1;
+            const px = player.x + (planet.x - player.x) * t;
+            const py = player.y + (planet.y - player.y) * t;
+            const packet = new THREE.Sprite(
+              new THREE.SpriteMaterial({
+                map: this.glowAmberTex,
+                color: 0xe8a863,
+                transparent: true,
+                opacity: 0.95,
+                depthWrite: false,
+              }),
+            );
+            packet.scale.set(14, 14, 1);
+            packet.position.set(px, py, 2.1);
+            this.tetherGroup.add(packet);
+          }
+        }
+      }
+
+      if (player.sellingStationId) {
+        const station = locById.get(player.sellingStationId);
+        if (station) {
+          const beamPts = [
+            new THREE.Vector3(player.x, player.y, 1.5),
+            new THREE.Vector3(station.x, station.y, 1.5),
+          ];
+          const beamLine = new THREE.Line(
+            new THREE.BufferGeometry().setFromPoints(beamPts),
+            new THREE.LineBasicMaterial({
+              color: 0xf0c987,
+              transparent: true,
+              opacity: 0.78,
+              depthWrite: false,
+            }),
+          );
+          this.tetherGroup.add(beamLine);
+
+          // 3 warm gold cargo packets flowing from ship -> station along the beam
+          for (let i = 0; i < 3; i++) {
+            const t = (this.animTime * 1.1 + i / 3) % 1;
+            const px = player.x + (station.x - player.x) * t;
+            const py = player.y + (station.y - player.y) * t;
+            const packet = new THREE.Sprite(
+              new THREE.SpriteMaterial({
+                map: this.glowCreamTex,
+                color: 0xf6d89c,
+                transparent: true,
+                opacity: 0.95,
+                depthWrite: false,
+              }),
+            );
+            packet.scale.set(14, 14, 1);
+            packet.position.set(px, py, 2.1);
+            this.tetherGroup.add(packet);
+          }
+        }
       }
     }
 
@@ -2222,6 +2351,10 @@ export class SceneRenderer {
     this.questDotTex.dispose();
     this.cargoBadgeTex.dispose();
     this.factionEmblemTex?.dispose();
+    for (const tex of this.colonyFocusTextures.values()) {
+      tex.dispose();
+    }
+    this.colonyFocusTextures.clear();
     this.particleGeo.dispose();
     this.sonarGeo.dispose();
     this.projBodyGeo.dispose();

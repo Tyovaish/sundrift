@@ -818,4 +818,80 @@ describe('SUNDRIFT Enemy & Planetary Defense Mechanics', () => {
       expect(tracked.has(raider.id)).toBe(false);
     });
   });
+
+  describe('Early-Game Balance & Predictive Lead Aim vs Circling Enemies', () => {
+    it('keeps starting enemy density gentle, protects Ring 1, and reduces typical enemy cargo drops', () => {
+      const state = createInitialGameState(makeFaction(), 2026);
+      const ring1Radius = state.worldRadius * 0.25;
+      const hostiles = state.enemies.filter((e) => e.disposition === 'hostile');
+      const ring1Hostiles = hostiles.filter((e) => Math.hypot(e.x, e.y) <= ring1Radius + 120);
+
+      expect(hostiles.length).toBeLessThanOrEqual(12);
+      expect(ring1Hostiles.length).toBeLessThanOrEqual(2);
+
+      // Verify scout and pack cargo stays small
+      const rng = new SeededRng(444);
+      let seq = 1;
+      for (let i = 0; i < 15; i++) {
+        const scout = createScoutShip(rng, (p) => `${p}_${seq++}`, 2, 1200, 0);
+        const totalUnits = scout.stolenCargo.reduce((s, c) => s + c.amount, 0);
+        expect(totalUnits).toBeLessThanOrEqual(1);
+      }
+      const pack = createPackSquad(rng, (p) => `${p}_${seq++}`, 2, 1400, 0, { x: 1800, y: 0 }, 2);
+      const packCargo = pack.reduce(
+        (sum, ship) => sum + ship.stolenCargo.reduce((s, c) => s + c.amount, 0),
+        0,
+      );
+      expect(packCargo).toBeLessThanOrEqual(1);
+    });
+
+    it('reliably hits and destroys a continuously circling fast enemy using predictive lead aiming and swept collision', () => {
+      const state = createInitialGameState(makeFaction(), 2027);
+      const engine = new GameEngine(state);
+      const player = state.players[state.localPlayerId];
+      state.patrolSpawnCooldown = 9999;
+
+      player.x = 2000;
+      player.y = 0;
+      player.vx = 0;
+      player.vy = 0;
+      player.hp = 500;
+      player.shield = 100;
+
+      // Fast scout that orbits continuously around the player at ~220u
+      const circler = createEnemyShip({
+        id: 'circling_scout',
+        name: 'Circling Dart',
+        kind: 'bandit',
+        enemyClass: 'scout',
+        faction: 'bandit',
+        disposition: 'hostile',
+        provoked: true,
+        aiState: 'chasing',
+        x: player.x + 220,
+        y: player.y,
+        angle: Math.PI / 2,
+        hp: 65,
+        maxShield: 10,
+        speed: 205,
+        damage: 0,
+        range: 260,
+        fireRate: 0.5,
+        fireCooldown: 999,
+        tier: 2,
+        homeX: player.x,
+        homeY: player.y,
+      });
+      state.enemies = [circler];
+
+      for (let i = 0; i < 160; i++) {
+        circler.fireCooldown = 999;
+        engine.step(0.05);
+        if (!state.enemies.some((e) => e.id === 'circling_scout')) break;
+      }
+
+      // With predictive lead aiming + swept collision, the circling scout must be hit and destroyed
+      expect(state.enemies.find((e) => e.id === 'circling_scout')).toBeUndefined();
+    });
+  });
 });

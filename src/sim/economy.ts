@@ -6,7 +6,6 @@ import {
   isRatedResource,
   listCargoEntries,
   QUALITY_META,
-  QUANTUM_RELIC_RP_VALUE,
   RATED_RESOURCES,
   removeCargo,
   RESOURCES,
@@ -48,27 +47,19 @@ export function canBuyResourceAtPlanet(
   const meta = RESOURCES[resourceId];
   if (meta.contraband) return false;
 
-  if (planet.owner === 'neutral') {
-    // Neutral worlds allow buying native base resources at their designated deposit purity
-    if (!meta.raw) return false;
-    const deposit = planet.deposits[resourceId as RawResourceId];
-    return deposit ? deposit.purity === quality : false;
-  }
-
+  // Ore cannot be bought on neutral planets; a colony must make a harvesting selection first
   if (planet.owner !== 'player') return false;
 
   switch (planet.focus) {
     case 'harvesting': {
-      // Only currently harvested base resource(s) can be purchased/converted on Harvesting colonies
       if (!meta.raw) return false;
       const rawId = resourceId as RawResourceId;
+      if (!planet.harvestResources || planet.harvestResources.length === 0) return false;
       if (!planet.harvestResources.includes(rawId)) return false;
       const deposit = planet.deposits[rawId];
       return deposit ? deposit.purity === quality : false;
     }
     case 'refining': {
-      // Alloys CANNOT be bought with credits on planets — buy Alloys at Trade Space Stations,
-      // or supply base ores here to refine Alloys & purify resource quality.
       return false;
     }
     case 'science': {
@@ -97,7 +88,7 @@ export function getResourcePrice(
   let mult = 1.0;
 
   if (!isPlanetLocation(loc)) {
-    // Space Station pricing (ONLY place to sell cargo & ship equipment, and always buy/sell base + alloys!)
+    // Space Station pricing (ONLY place to sell cargo & ship equipment, and convert Quantum Relics -> Credits)
     if (loc.isBlackMarket) {
       if (resourceId === 'contraband') {
         mult = action === 'buy' ? 0.75 : 0.72;
@@ -119,7 +110,7 @@ export function getResourcePrice(
       } else if (resourceId === 'alloys') {
         mult = action === 'buy' ? 1.18 : 1.08 + ringBonus;
       } else if (resourceId === 'relics') {
-        mult = action === 'buy' ? 1.25 : 1.05 + ringBonus;
+        mult = action === 'buy' ? 1.25 : 1.1 + ringBonus;
       } else {
         mult = action === 'buy' ? 1.12 : 1.0 + ringBonus;
       }
@@ -127,7 +118,7 @@ export function getResourcePrice(
   } else {
     // Planet Trade pricing (buy-only)
     const ownedDiscount = loc.owner === 'player' ? 0.92 : 1.0;
-    if (loc.focus === 'harvesting' || loc.owner === 'neutral') {
+    if (loc.focus === 'harvesting') {
       const isActivelyHarvested =
         meta.raw &&
         loc.owner === 'player' &&
@@ -214,11 +205,13 @@ export function executeHarvestConversion(
   const planet = state.planets.find((p) => p.id === planetId);
   if (!planet || !canDockAt(player, planet)) return zero;
 
-  // Must be a neutral world OR an owned harvesting colony actively harvesting this resource
-  if (planet.owner === 'player') {
-    if (planet.focus !== 'harvesting') return zero;
-    if (!planet.harvestResources.includes(resourceId)) return zero;
-  } else if (planet.owner !== 'neutral') {
+  // Must be an owned harvesting colony with an explicit active selection for this resource
+  if (
+    planet.owner !== 'player' ||
+    planet.focus !== 'harvesting' ||
+    !planet.harvestResources ||
+    !planet.harvestResources.includes(resourceId)
+  ) {
     return zero;
   }
 
@@ -294,7 +287,7 @@ export function executeTrade(
     : 'normal';
 
   if (action === 'sell') {
-    // Rule: Resources can ONLY be sold at Trade Space Stations, never at planets
+    // Rule: Resources (including Quantum Relics) can ONLY be sold at Trade Space Stations, never at planets
     if (isPlanetLocation(loc)) return false;
 
     const held = getResourceCount(
@@ -453,39 +446,152 @@ export function sellAllCargo(
   return totalEarned;
 }
 
-export function exchangeRelicsForRp(
+export function getSellableCargoCount(player: PlayerShip): number {
+  let total = 0;
+  for (const resId of RATED_RESOURCES) {
+    total += getResourceCount(player.cargo, resId);
+  }
+  total += player.cargo.contraband ?? 0;
+  return total;
+}
+
+function sellSingleUnitAtStation(
+  state: GameState,
+  station: Station,
+  player: PlayerShip,
+): number {
+  for (const resId of RATED_RESOURCES) {
+    for (const q of ['high', 'normal', 'low'] as ResourceQuality[]) {
+      if (getResourceCount(player.cargo, resId, q) > 0) {
+        removeCargo(player.cargo, resId, 1, q);
+        const unitPrice = getResourcePrice(state, station.id, resId, 'sell', player, q);
+        player.credits += unitPrice;
+        player.stats.creditsEarned += unitPrice;
+        return unitPrice;
+      }
+    }
+  }
+  if ((player.cargo.contraband ?? 0) > 0) {
+    removeCargo(player.cargo, 'contraband', 1);
+    const unitPrice = getResourcePrice(state, station.id, 'contraband', 'sell', player);
+    player.credits += unitPrice;
+    player.stats.creditsEarned += unitPrice;
+    return unitPrice;
+  }
+  return 0;
+}
+
+export function toggleStationSell(
   state: GameState,
   player: PlayerShip,
-  locationId: string,
-  amount: number,
+  stationId: string,
   emit: (ev: Omit<GameEvent, 'id' | 'time'>) => void,
-): number {
-  if (!player.alive || amount <= 0) return 0;
-  const loc = getLocationById(state, locationId);
-  if (!loc || isPlanetLocation(loc) || !canDockAt(player, loc)) return 0;
+): boolean {
+  const station = state.stations.find((s) => s.id === stationId);
+  if (!station || !player.alive) return false;
 
-  const held = player.cargo.relics ?? 0;
-  const qty = Math.min(held, Math.floor(amount));
-  if (qty <= 0) return 0;
+  if (player.sellingStationId === station.id) {
+    player.sellingStationId = null;
+    player.sellAccumulator = 0;
+    emit({
+      kind: 'info',
+      text: `Paused cargo sale at ${station.name}.`,
+      worldX: station.x,
+      worldY: station.y,
+    });
+    return true;
+  }
 
-  player.cargo.relics = held - qty;
-  const rpGained = qty * QUANTUM_RELIC_RP_VALUE;
-  player.researchPoints += rpGained;
+  const dist = Math.hypot(player.x - station.x, player.y - station.y);
+  if (dist > station.orbitRadius + 55) return false;
+
+  if (getSellableCargoCount(player) <= 0) return false;
+
+  player.extractingPlanetId = null;
+  player.extractAccumulator = 0;
+  player.depositingPlanetId = null;
+  player.depositAccumulator = 0;
+  player.sellingStationId = station.id;
+  player.sellAccumulator = 0;
 
   emit({
-    kind: 'colony',
-    text: `Traded ${qty} Quantum Relic${qty > 1 ? 's' : ''} at ${loc.name} for +${rpGained} RP.`,
-    sfx: 'probe',
-    worldX: loc.x,
-    worldY: loc.y,
+    kind: 'info',
+    text: `Trade beam locked on ${station.name} — selling cargo over time...`,
+    sfx: 'trade',
+    worldX: station.x,
+    worldY: station.y,
   });
-  return rpGained;
+  return true;
+}
+
+export function tickStationSell(
+  state: GameState,
+  dt: number,
+  emit: (ev: Omit<GameEvent, 'id' | 'time'>) => void,
+): void {
+  for (const player of Object.values(state.players)) {
+    if (!player.alive || !player.sellingStationId) continue;
+
+    const station = state.stations.find((s) => s.id === player.sellingStationId);
+    if (!station) {
+      player.sellingStationId = null;
+      player.sellAccumulator = 0;
+      continue;
+    }
+
+    const dist = Math.hypot(player.x - station.x, player.y - station.y);
+    if (dist > station.orbitRadius + 65) {
+      player.sellingStationId = null;
+      player.sellAccumulator = 0;
+      continue;
+    }
+
+    if (getSellableCargoCount(player) <= 0) {
+      player.sellingStationId = null;
+      player.sellAccumulator = 0;
+      continue;
+    }
+
+    const stats = computeShipStats(player, state.unlockedTechs);
+    const unitsPerSec = Math.max(1.8, stats.miningRate * 1.4);
+    player.sellAccumulator += dt * unitsPerSec;
+
+    let soldAny = false;
+    while (player.sellAccumulator >= 1) {
+      if (getSellableCargoCount(player) <= 0) {
+        player.sellingStationId = null;
+        player.sellAccumulator = 0;
+        break;
+      }
+      const earned = sellSingleUnitAtStation(state, station, player);
+      if (earned <= 0) {
+        player.sellingStationId = null;
+        player.sellAccumulator = 0;
+        break;
+      }
+      player.sellAccumulator -= 1;
+      soldAny = true;
+    }
+
+    if (soldAny && getSellableCargoCount(player) <= 0) {
+      player.sellingStationId = null;
+      player.sellAccumulator = 0;
+      emit({
+        kind: 'info',
+        text: `All trade cargo sold at ${station.name}.`,
+        sfx: 'trade',
+        worldX: station.x,
+        worldY: station.y,
+      });
+    }
+  }
 }
 
 export interface StationCargoPreview {
   totalSellValue: number;
   relicsHeld: number;
-  relicRpValue: number;
+  relicUnitPrice: number;
+  relicCreditValue: number;
   items: Array<{
     id: ResourceId;
     short: string;
@@ -525,10 +631,12 @@ export function getStationCargoPreview(
   }
 
   const relicsHeld = player.cargo.relics ?? 0;
+  const relicUnitPrice = getResourcePrice(state, station.id, 'relics', 'sell', player);
   return {
     totalSellValue,
     relicsHeld,
-    relicRpValue: relicsHeld * QUANTUM_RELIC_RP_VALUE,
+    relicUnitPrice,
+    relicCreditValue: relicsHeld * relicUnitPrice,
     items,
   };
 }

@@ -86,8 +86,8 @@ export function generatePlanetQuestChains(
           description: `Launch a survey probe on ${neighbor.name}, then return to ${planet.name} for your payout.`,
           targetPlanetId: neighbor.id,
           objectiveDone: false,
-          rewardCredits: 150 + ring * 65,
-          rewardRp: 14 + ring * 5,
+          rewardCredits: 175 + ring * 65,
+          rewardRelics: ring >= 2 ? 1 : undefined,
           status: 'available',
           tracked: false,
         }
@@ -105,8 +105,8 @@ export function generatePlanetQuestChains(
           requiredQuality: step1Quality,
           amountRequired: step1Qty,
           objectiveDone: false,
-          rewardCredits: Math.round(step1Qty * RESOURCES[step1Res].basePrice * 1.65 + ring * 65),
-          rewardRp: 12 + ring * 5,
+          rewardCredits: Math.round(step1Qty * RESOURCES[step1Res].basePrice * 1.65 + ring * 65 + 25),
+          rewardRelics: ring >= 2 ? 1 : undefined,
           status: 'available',
           tracked: false,
         };
@@ -132,8 +132,7 @@ export function generatePlanetQuestChains(
           bountyTargetName: step2Boss,
           bountySpawned: false,
           objectiveDone: false,
-          rewardCredits: 280 + ring * 115,
-          rewardRp: 22 + ring * 8,
+          rewardCredits: 310 + ring * 115,
           rewardRelics: 1,
           rewardPartRarity: ring >= 3 ? 'rare' : 'uncommon',
           status: 'available',
@@ -153,8 +152,7 @@ export function generatePlanetQuestChains(
           requiredQuality: step2AlloyQ,
           amountRequired: step2AlloyQty,
           objectiveDone: false,
-          rewardCredits: 260 + ring * 110,
-          rewardRp: 20 + ring * 8,
+          rewardCredits: 290 + ring * 110,
           rewardRelics: 1,
           rewardPartRarity: 'uncommon',
           status: 'available',
@@ -185,8 +183,7 @@ export function generatePlanetQuestChains(
           description: `Neutralize and colonize Raider Holdout ${finaleHoldout.name}, then return to ${planet.name} for the Grand Reward.`,
           targetPlanetId: finaleHoldout.id,
           objectiveDone: false,
-          rewardCredits: 480 + ring * 210,
-          rewardRp: 38 + ring * 14,
+          rewardCredits: 520 + ring * 210,
           rewardRelics: 2 + ring,
           rewardPartRarity: finaleRarity,
           status: 'available',
@@ -205,8 +202,7 @@ export function generatePlanetQuestChains(
           bountyTargetName: finaleBoss,
           bountySpawned: false,
           objectiveDone: false,
-          rewardCredits: 500 + ring * 225,
-          rewardRp: 40 + ring * 15,
+          rewardCredits: 540 + ring * 225,
           rewardRelics: 2 + ring,
           rewardPartRarity: finaleRarity,
           status: 'available',
@@ -332,7 +328,6 @@ export function claimPlanetQuest(
 
   player.credits += quest.rewardCredits;
   player.stats.creditsEarned += quest.rewardCredits;
-  player.researchPoints += quest.rewardRp;
   if (quest.kind === 'bounty') {
     player.stats.bountiesClaimed += 1;
   }
@@ -360,7 +355,7 @@ export function claimPlanetQuest(
   const finaleTag = quest.isFinale ? '★ CHAIN FINALE COMPLETE: ' : 'Quest complete: ';
   emit({
     kind: 'quest',
-    text: `${finaleTag}${quest.title} (+${quest.rewardCredits} CR, +${quest.rewardRp} RP${extraMsg})`,
+    text: `${finaleTag}${quest.title} (+${quest.rewardCredits} CR${extraMsg})`,
     sfx: quest.isFinale ? 'victory' : 'loot',
     worldX: planet.x,
     worldY: planet.y,
@@ -488,7 +483,7 @@ function spawnBountyBossNear(
     homeY: planet.y,
     bountyQuestId: quest.id,
     stolenCargo: [
-      { id: 'alloys', quality: qualityForRing(tier), amount: rng.int(2, 4) },
+      { id: 'alloys', quality: qualityForRing(tier), amount: rng.int(1, 2) },
     ],
   });
 

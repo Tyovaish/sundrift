@@ -163,7 +163,6 @@ export class QuestsSheet {
         <div class="sd-between" style="margin-top:9px;">
           <div class="sd-row" style="gap:5px;">
             <span class="sd-badge amber">+${q.rewardCredits} CR</span>
-            <span class="sd-badge sage">+${q.rewardRp} RP</span>
             ${relicBadge}
             ${partBadge}
           </div>

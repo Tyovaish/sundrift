@@ -30,7 +30,6 @@ describe('SUNDRIFT V4 Routes, Colonies, Tech, Planet Quest Chains & Victory', ()
       const target = state.planets.find((p) => p.owner === 'neutral' && !p.probed)!;
       expect(target).toBeDefined();
 
-      const rpBefore = player.researchPoints;
       const creditsBefore = player.credits;
       const probeCost = getProbeCost();
       expect(probeCost).toBeGreaterThan(0);
@@ -51,10 +50,10 @@ describe('SUNDRIFT V4 Routes, Colonies, Tech, Planet Quest Chains & Victory', ()
       expect(state.probes).toHaveLength(0);
       expect(target.probed).toBe(true);
       expect(target.discovered).toBe(true);
-      expect(player.researchPoints).toBeGreaterThan(rpBefore);
+      expect(player.credits).toBeGreaterThan(creditsBefore - probeCost);
       expect(RAW_RESOURCES.some((r) => (target.deposits[r]?.probability ?? 0) > 0)).toBe(true);
 
-      // Colonize neutral probed world
+      // Colonize neutral probed world -> starts with NO harvest resource selected until player chooses
       player.credits = 5000;
       addCargo(player.cargo, 'alloys', 20, 'normal');
       addCargo(player.cargo, 'relics', 10);
@@ -68,10 +67,19 @@ describe('SUNDRIFT V4 Routes, Colonies, Tech, Planet Quest Chains & Victory', ()
       expect(target.owner).toBe('player');
       expect(target.focus).toBe('harvesting');
       expect(target.colonyTier).toBe(1);
-      expect(target.harvestResources.length).toBe(1);
+      expect(target.harvestResources).toEqual([]);
 
-      // Switch selected harvest resource to another resource present on this planet
+      // Pick an initial harvest resource, then switch to another resource present on this planet
       const availableRaw = RAW_RESOURCES.filter((r) => (target.deposits[r]?.probability ?? 0) > 0);
+      const firstChoice = availableRaw[0];
+      engine.dispatch({
+        type: 'toggle_harvest_resource',
+        playerId: player.id,
+        planetId: target.id,
+        resourceId: firstChoice,
+      });
+      expect(target.harvestResources).toEqual([firstChoice]);
+
       if (availableRaw.length > 1) {
         const alt = availableRaw.find((r) => !target.harvestResources.includes(r))!;
         engine.dispatch({
@@ -349,29 +357,67 @@ describe('SUNDRIFT V4 Routes, Colonies, Tech, Planet Quest Chains & Victory', ()
     });
   });
 
-  describe('Tech Tree & Subspace Relay Warp', () => {
-    it('enforces prerequisites and supports building a Relay Beacon and warping', () => {
+  describe('Per-Colony Science Tech Tree & Subspace Relay Warp', () => {
+    it('enforces tree focus switch fees, prerequisites, Quantum Relic funding, and supports building a Relay Beacon and warping', () => {
       const state = createInitialGameState(makeFaction(), 2004);
       const engine = new GameEngine(state);
       const player = state.players[state.localPlayerId];
       state.enemies = [];
 
-      player.researchPoints = 1000;
+      const sciColony = state.planets[0];
+      sciColony.focus = 'science';
+      sciColony.scienceBranch = null;
+      sciColony.scienceTargetTechId = null;
+      player.x = sciColony.x;
+      player.y = sciColony.y;
       player.credits = 10000;
+      addCargo(player.cargo, 'relics', 25);
 
-      engine.dispatch({ type: 'unlock_tech', playerId: player.id, techId: 'col_refining' });
+      // Initial branch selection is free
+      const crBeforeFirstPick = player.credits;
+      engine.dispatch({
+        type: 'set_science_branch',
+        playerId: player.id,
+        planetId: sciColony.id,
+        branch: 'colony',
+      });
+      expect(sciColony.scienceBranch).toBe('colony');
+      expect(player.credits).toBe(crBeforeFirstPick);
+
+      // Cannot target a tech whose prerequisite is not unlocked
+      engine.dispatch({
+        type: 'set_science_target',
+        playerId: player.id,
+        planetId: sciColony.id,
+        techId: 'col_refining',
+      });
+      expect(sciColony.scienceTargetTechId).toBeNull();
       expect(state.unlockedTechs).not.toContain('col_refining');
 
-      for (const techId of [
-        'col_drills',
-        'col_logistics',
-        'col_refining',
-        'col_defense',
-        'col_manufacturing',
-        'rel_sensors',
-        'rel_network',
-      ]) {
-        engine.dispatch({ type: 'unlock_tech', playerId: player.id, techId });
+      // Switch to Relay branch -> charges credit switch fee
+      const crBeforeSwitch = player.credits;
+      engine.dispatch({
+        type: 'set_science_branch',
+        playerId: player.id,
+        planetId: sciColony.id,
+        branch: 'relay',
+      });
+      expect(sciColony.scienceBranch).toBe('relay');
+      expect(player.credits).toBeLessThan(crBeforeSwitch);
+
+      // Unlock rel_sensors -> rel_network using Quantum Relics
+      for (const techId of ['rel_sensors', 'rel_network']) {
+        engine.dispatch({
+          type: 'set_science_target',
+          playerId: player.id,
+          planetId: sciColony.id,
+          techId,
+        });
+        engine.dispatch({
+          type: 'fund_science_research',
+          playerId: player.id,
+          planetId: sciColony.id,
+        });
       }
       expect(state.unlockedTechs).toContain('rel_network');
 

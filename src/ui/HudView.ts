@@ -7,7 +7,6 @@ import {
   getPlayerCargoUsed,
   listCargoEntries,
   QUALITY_META,
-  QUANTUM_RELIC_RP_VALUE,
   RARITY_META,
   RESOURCES,
 } from '../core/constants';
@@ -25,13 +24,15 @@ import type {
   Station,
 } from '../core/types';
 import type { IGameTransport } from '../net/transport';
+import { getColonyFocusIconSvg } from '../render/colonyIcons';
 import { getFactionIconSvg } from '../render/factionIcons';
 import { getResourceIconSvg } from '../render/resourceIcons';
 import {
   getColonyStorageCap,
+  getDepositableCargoCount,
   getProbeCost,
 } from '../sim/colonies';
-import { getStationCargoPreview } from '../sim/economy';
+import { getSellableCargoCount, getStationCargoPreview } from '../sim/economy';
 import { computeShipStats } from '../sim/lootGen';
 import { getCurrentPlanetQuest } from '../sim/quests';
 
@@ -101,10 +102,10 @@ export function computeTrackedOffscreenEnemies(
   return offscreenTracked.sort((a, b) => a.dist - b.dist).slice(0, maxIndicators);
 }
 
-export type SheetId = 'map' | 'ship' | 'routes' | 'tech' | 'quests' | 'dock';
+export type SheetId = 'map' | 'ship' | 'dock';
 
 export interface HudCallbacks {
-  onOpenSheet?: (sheet: SheetId, locationId?: string) => void;
+  onOpenSheet?: (sheet: SheetId, target?: string) => void;
   onToggleAudio?: () => boolean;
   onOpenMenu?: () => void;
 }
@@ -385,13 +386,14 @@ function injectUiStyles(): void {
 }
 
 export class HudView {
-  private readonly barHull = document.getElementById('bar-hull');
   private readonly barShield = document.getElementById('bar-shield');
+  private readonly valShield = document.getElementById('val-shield');
+  private readonly barHull = document.getElementById('bar-hull');
   private readonly valHull = document.getElementById('val-hull');
   private readonly barFuel = document.getElementById('bar-fuel');
   private readonly valFuel = document.getElementById('val-fuel');
   private readonly valCredits = document.getElementById('val-credits');
-  private readonly valRp = document.getElementById('val-rp');
+  private readonly valRelics = document.getElementById('val-relics');
   private readonly valCargo = document.getElementById('val-cargo');
   private readonly valConquest = document.getElementById('val-conquest');
 
@@ -408,10 +410,12 @@ export class HudView {
   private readonly btnSecondary = document.getElementById('btn-context-secondary') as HTMLButtonElement | null;
   private readonly lblSecondary = document.getElementById('lbl-context-secondary');
   private readonly icoSecondary = this.btnSecondary?.querySelector('.thumb-btn-icon') ?? null;
+  private readonly btnDeposit = document.getElementById('btn-context-deposit') as HTMLButtonElement | null;
+  private readonly lblDeposit = document.getElementById('lbl-context-deposit');
+  private readonly icoDeposit = this.btnDeposit?.querySelector('.thumb-btn-icon') ?? null;
 
+  private readonly badgeMap = document.getElementById('badge-map');
   private readonly badgeShip = document.getElementById('badge-ship');
-  private readonly badgeRoutes = document.getElementById('badge-routes');
-  private readonly badgeQuests = document.getElementById('badge-quests');
 
   private readonly waypointLayer = document.getElementById('waypoint-layer');
   private readonly toastLayer = document.getElementById('toast-layer');
@@ -423,11 +427,12 @@ export class HudView {
 
   private lastHullPct = -1;
   private lastShieldPct = -1;
+  private lastShieldText = '';
   private lastHullText = '';
   private lastFuelPct = -1;
   private lastFuelText = '';
   private lastCredits = '';
-  private lastRp = '';
+  private lastRelics = '';
   private lastCargo = '';
   private lastConquest = '';
   private lastBannerSig = '';
@@ -439,6 +444,7 @@ export class HudView {
 
   private activeOrbit: OrbitTarget | null = null;
   private secondaryActionMode: 'none' | 'probe' | 'extract' = 'none';
+  private depositActionMode: 'none' | 'deposit' | 'sell_all' = 'none';
   private latestState: GameState | null = null;
   private trackedLocationId: string | null = null;
   private customFactionName = 'Solar Vanguard';
@@ -479,14 +485,34 @@ export class HudView {
       }
     });
 
+    this.btnDeposit?.addEventListener('click', () => {
+      const state = this.latestState;
+      const orbit = this.activeOrbit;
+      if (!state || !orbit || !orbit.inDockRange) return;
+      if (this.depositActionMode === 'deposit' && orbit.kind === 'planet') {
+        this.transport.sendCommand({
+          type: 'toggle_deposit',
+          playerId: state.localPlayerId,
+          planetId: orbit.id,
+        });
+      } else if (this.depositActionMode === 'sell_all' && orbit.kind === 'station') {
+        this.transport.sendCommand({
+          type: 'toggle_station_sell',
+          playerId: state.localPlayerId,
+          stationId: orbit.id,
+        });
+      }
+    });
+
     this.bannerStack?.addEventListener('click', (ev) => {
       const target = (ev.target as HTMLElement | null)?.closest<HTMLElement>(
         '[data-banner-sheet]',
       );
       if (!target) return;
       const sheet = target.dataset.bannerSheet as SheetId | undefined;
+      const subTarget = target.dataset.bannerTarget;
       if (sheet) {
-        this.callbacks.onOpenSheet?.(sheet);
+        this.callbacks.onOpenSheet?.(sheet, subTarget);
       }
     });
 
@@ -559,20 +585,26 @@ export class HudView {
     const stats = computeShipStats(player, state.unlockedTechs);
     const cargoUsed = getPlayerCargoUsed(player);
 
-    const hullPct = clamp(Math.round((player.hp / Math.max(1, stats.maxHp)) * 100), 0, 100);
     const shieldPct = clamp(
       Math.round((player.shield / Math.max(1, stats.maxShield)) * 100),
       0,
       100,
     );
-    const hullText = `${Math.max(0, Math.round(player.hp))}`;
-    if (this.barHull && hullPct !== this.lastHullPct) {
-      this.barHull.style.width = `${hullPct}%`;
-      this.lastHullPct = hullPct;
-    }
+    const shieldText = `${Math.max(0, Math.round(player.shield))}/${Math.round(stats.maxShield)}`;
     if (this.barShield && shieldPct !== this.lastShieldPct) {
       this.barShield.style.width = `${shieldPct}%`;
       this.lastShieldPct = shieldPct;
+    }
+    if (this.valShield && shieldText !== this.lastShieldText) {
+      this.valShield.textContent = shieldText;
+      this.lastShieldText = shieldText;
+    }
+
+    const hullPct = clamp(Math.round((player.hp / Math.max(1, stats.maxHp)) * 100), 0, 100);
+    const hullText = `${Math.max(0, Math.round(player.hp))}/${Math.round(stats.maxHp)}`;
+    if (this.barHull && hullPct !== this.lastHullPct) {
+      this.barHull.style.width = `${hullPct}%`;
+      this.lastHullPct = hullPct;
     }
     if (this.valHull && hullText !== this.lastHullText) {
       this.valHull.textContent = hullText;
@@ -580,7 +612,7 @@ export class HudView {
     }
 
     const fuelPct = clamp(Math.round((player.fuel / Math.max(1, stats.fuelMax)) * 100), 0, 100);
-    const fuelText = `${Math.max(0, Math.round(player.fuel))}`;
+    const fuelText = `${Math.max(0, Math.round(player.fuel))}/${Math.round(stats.fuelMax)}`;
     if (this.barFuel && fuelPct !== this.lastFuelPct) {
       this.barFuel.style.width = `${fuelPct}%`;
       this.lastFuelPct = fuelPct;
@@ -595,10 +627,10 @@ export class HudView {
       this.valCredits.textContent = crText;
       this.lastCredits = crText;
     }
-    const rpText = `${Math.floor(player.researchPoints)}`;
-    if (this.valRp && rpText !== this.lastRp) {
-      this.valRp.textContent = rpText;
-      this.lastRp = rpText;
+    const relicsText = `${Math.floor(player.cargo.relics ?? 0)}`;
+    if (this.valRelics && relicsText !== this.lastRelics) {
+      this.valRelics.textContent = relicsText;
+      this.lastRelics = relicsText;
     }
     const cargoText = `${cargoUsed}/${stats.cargoCapacity}`;
     if (this.valCargo && cargoText !== this.lastCargo) {
@@ -615,7 +647,7 @@ export class HudView {
     this.updateBanners(state, player);
 
     this.activeOrbit = this.getNearestOrbitLocation(state);
-    this.updateOrbitAndContext(state, player, this.activeOrbit);
+    this.updateOrbitAndContext(state, player, this.activeOrbit, stats.cargoCapacity);
 
     this.updateNavBadges(state, player);
     this.updateWaypoints(state, player, cargoUsed, stats.cargoCapacity);
@@ -635,7 +667,7 @@ export class HudView {
     if (disruptedRoutes.length > 0) {
       const count = disruptedRoutes.length;
       chips.push(
-        `<button type="button" class="hud-banner-chip raid" data-banner-sheet="routes">` +
+        `<button type="button" class="hud-banner-chip raid" data-banner-sheet="map" data-banner-target="routes">` +
           `<span>⚠ ${count} ROUTE${count > 1 ? 'S' : ''} DISRUPTED BY RAIDERS</span>` +
           `<span>ROUTES ▸</span>` +
           `</button>`,
@@ -648,6 +680,7 @@ export class HudView {
     state: GameState,
     player: PlayerShip,
     orbit: OrbitTarget | null,
+    cargoCapacity: number,
   ): void {
     if (!orbit) {
       if (this.lastOrbitSig !== 'none') {
@@ -658,7 +691,9 @@ export class HudView {
       if (this.lastContextSig !== 'none') {
         this.btnPrimary?.classList.add('hidden');
         this.btnSecondary?.classList.add('hidden');
+        this.btnDeposit?.classList.add('hidden');
         this.secondaryActionMode = 'none';
+        this.depositActionMode = 'none';
         this.lastContextSig = 'none';
       }
       return;
@@ -672,18 +707,25 @@ export class HudView {
       const stockEntries = listCargoEntries(p.stockpile);
       const isFull = stockTotal >= storageCap;
       const isExtracting = player.extractingPlanetId === p.id;
+      const isDepositing = player.depositingPlanetId === p.id;
+      const depositableCount = getDepositableCargoCount(player);
       const curQuest = getCurrentPlanetQuest(state, p.id);
       const hasQuestDot =
         Boolean(curQuest) &&
         (curQuest!.status === 'available' || curQuest!.status === 'ready_to_turn_in');
 
-      const tag = p.probed
+      const tagText = p.probed
         ? p.owner === 'player'
           ? `${COLONY_FOCUSES[p.focus].short.toUpperCase()} LV${p.colonyTier}${isFull ? ' · FULL' : ''}`
           : ownerLabel(p.owner, state.playerFaction.name)
         : `${ownerLabel(p.owner, state.playerFaction.name)} · UNPROBED`;
 
-      // Bottom-left planet status: distinct resource icons + storage & active extraction status
+      const tagHtml =
+        p.probed && p.owner === 'player'
+          ? `${getColonyFocusIconSvg(p.focus, 12)}<span>${esc(tagText)}</span>`
+          : esc(tagText);
+
+      // Bottom-left planet status: distinct resource icons + storage & active extraction/deposit status
       let subHtml = '';
       if (isBanditSiege) {
         subHtml = `Raider Defense HP: ${Math.round(p.defenseHp)} / ${Math.round(p.maxDefenseHp)}`;
@@ -701,22 +743,27 @@ export class HudView {
               return `<span class="orbit-res-chip">${getResourceIconSvg(e.id, 13)}<span>${e.amount}</span>${qTag}</span>`;
             })
             .join('');
-          const statusPrefix = isExtracting
-            ? `<span style="color:#7ea88e;font-weight:600;">Beaming…</span>`
-            : `<span style="color:#a9b0c2;">Storage ${stockTotal}/${storageCap}</span>`;
+          const statusPrefix = isDepositing
+            ? `<span style="color:#e8a863;font-weight:600;">Depositing…</span>`
+            : isExtracting
+              ? `<span style="color:#7ea88e;font-weight:600;">Extracting…</span>`
+              : `<span style="color:#a9b0c2;">Storage ${stockTotal}/${storageCap}</span>`;
           subHtml = `<div class="orbit-res-row">${statusPrefix}${chips}</div>`;
         } else {
           const activeList = p.harvestResources ?? [];
-          const activeIcons =
-            p.focus === 'harvesting' && activeList.length > 0
-              ? activeList
-                  .map((r) => {
-                    const qMeta = QUALITY_META[p.deposits[r].purity];
-                    return `<span class="orbit-res-chip">${getResourceIconSvg(r, 13)}<span style="color:${esc(qMeta.color)};">${esc(qMeta.short)}</span></span>`;
-                  })
-                  .join('')
+          const statusPrefix = isDepositing
+            ? `<span style="color:#e8a863;font-weight:600;">Depositing…</span>`
+            : p.focus === 'harvesting'
+              ? activeList.length > 0
+                ? activeList
+                    .map((r) => {
+                      const qMeta = QUALITY_META[p.deposits[r].purity];
+                      return `<span class="orbit-res-chip">${getResourceIconSvg(r, 13)}<span style="color:${esc(qMeta.color)};">${esc(qMeta.short)}</span></span>`;
+                    })
+                    .join('')
+                : `<span style="color:#e8a863;">Select harvest ore</span>`
               : `<span>${esc(COLONY_FOCUSES[p.focus].name)} active</span>`;
-          subHtml = `<div class="orbit-res-row">${activeIcons}<span style="color:#a9b0c2;">Storage 0/${storageCap}</span></div>`;
+          subHtml = `<div class="orbit-res-row">${statusPrefix}<span style="color:#a9b0c2;">Storage 0/${storageCap}</span></div>`;
         }
       } else {
         const primary = p.harvestResources?.[0] ?? 'silica';
@@ -725,7 +772,7 @@ export class HudView {
         subHtml = `<div class="orbit-res-row"><span class="orbit-res-chip">${getResourceIconSvg(primary, 13)}<span>${Math.round(bestDep.probability * 100)}%</span><span style="color:${esc(qMeta.color)};">${esc(qMeta.short)}</span></span><span>Probed · Dock to colonize</span></div>`;
       }
 
-      const orbitSig = `p:${p.id}:${tag}:${subHtml}:${isBanditSiege ? 1 : 0}:${stockTotal}:${storageCap}:${p.owner}:${isExtracting ? 1 : 0}:${hasQuestDot ? curQuest!.status : 'none'}`;
+      const orbitSig = `p:${p.id}:${tagText}:${p.focus}:${subHtml}:${isBanditSiege ? 1 : 0}:${stockTotal}:${storageCap}:${p.owner}:${isExtracting ? 1 : 0}:${isDepositing ? 1 : 0}:${hasQuestDot ? curQuest!.status : 'none'}`;
       if (orbitSig !== this.lastOrbitSig) {
         this.orbitPill?.classList.remove('hidden');
         if (this.orbitName) {
@@ -737,7 +784,7 @@ export class HudView {
               ? `<span style="display:inline-flex;align-items:center;gap:5px;">${getFactionIconSvg(state.playerFaction.iconId, state.playerFaction.color, 15)}<span>${esc(p.name)}</span>${questDot}</span>`
               : `<span style="display:inline-flex;align-items:center;gap:5px;"><span>${esc(p.name)}</span>${questDot}</span>`;
         }
-        if (this.orbitTag) this.orbitTag.textContent = tag;
+        if (this.orbitTag) this.orbitTag.innerHTML = tagHtml;
         if (this.orbitSub) this.orbitSub.innerHTML = subHtml;
         if (isBanditSiege || p.owner === 'player') {
           this.extractWrap?.classList.remove('hidden');
@@ -753,11 +800,13 @@ export class HudView {
           : clamp(Math.round((stockTotal / Math.max(1, storageCap)) * 100), 0, 100);
         const color = isBanditSiege
           ? '#d46b54'
-          : isExtracting
-            ? '#88b7c4'
-            : isFull
-              ? '#e8a863'
-              : '#7ea88e';
+          : isDepositing
+            ? '#e8a863'
+            : isExtracting
+              ? '#88b7c4'
+              : isFull
+                ? '#e8a863'
+                : '#7ea88e';
         if (this.extractBar) {
           if (pct !== this.lastExtractPct) {
             this.extractBar.style.width = `${pct}%`;
@@ -778,9 +827,17 @@ export class HudView {
           : p.owner === 'player' && (stockTotal > 0 || isExtracting)
             ? 'extract'
             : 'none';
-      const ctxSig = `${orbit.inDockRange ? 1 : 0}:${wantSecondary}:${isExtracting ? 1 : 0}`;
+      const wantDeposit: 'none' | 'deposit' =
+        orbit.inDockRange &&
+        p.owner === 'player' &&
+        ((depositableCount > 0 && stockTotal < storageCap) || isDepositing)
+          ? 'deposit'
+          : 'none';
+
+      const ctxSig = `p:${orbit.inDockRange ? 1 : 0}:${wantSecondary}:${isExtracting ? 1 : 0}:${wantDeposit}:${isDepositing ? 1 : 0}`;
       if (ctxSig !== this.lastContextSig) {
         this.secondaryActionMode = wantSecondary;
+        this.depositActionMode = wantDeposit;
         if (orbit.inDockRange) {
           this.btnPrimary?.classList.remove('hidden');
           if (this.lblPrimary) this.lblPrimary.textContent = 'DOCK';
@@ -799,6 +856,15 @@ export class HudView {
         } else {
           this.btnSecondary?.classList.add('hidden');
         }
+
+        if (wantDeposit === 'deposit') {
+          this.btnDeposit?.classList.remove('hidden');
+          if (this.icoDeposit) this.icoDeposit.textContent = isDepositing ? '■' : '↑';
+          if (this.lblDeposit) this.lblDeposit.textContent = isDepositing ? 'STOP' : 'DEPOSIT';
+        } else {
+          this.btnDeposit?.classList.add('hidden');
+        }
+
         this.lastContextSig = ctxSig;
       }
       return;
@@ -808,11 +874,15 @@ export class HudView {
       const s = orbit.station;
       const tag = s.isBlackMarket ? 'BLACK MARKET' : 'TRADE STATION';
       const preview = getStationCargoPreview(state, s, player);
+      const isSelling = player.sellingStationId === s.id;
+      const sellableCount = getSellableCargoCount(player);
 
       let subHtml = '';
-      if (preview.items.length > 0 || preview.relicsHeld > 0 || player.inventory.length > 0) {
+      if (isSelling || preview.items.length > 0 || preview.relicsHeld > 0 || player.inventory.length > 0) {
         const chips: string[] = [];
-        if (preview.totalSellValue > 0) {
+        if (isSelling) {
+          chips.push(`<span style="color:#e8a863;font-weight:600;">Selling… (${sellableCount} left)</span>`);
+        } else if (preview.totalSellValue > 0) {
           chips.push(`<span style="color:#e8a863;font-weight:600;">Sell: ${preview.totalSellValue} CR</span>`);
         }
         for (const it of preview.items.slice(0, 2)) {
@@ -822,7 +892,7 @@ export class HudView {
         }
         if (preview.relicsHeld > 0) {
           chips.push(
-            `<span class="orbit-res-chip">${getResourceIconSvg('relics', 12)}<span>+${preview.relicRpValue} RP</span></span>`,
+            `<span class="orbit-res-chip">${getResourceIconSvg('relics', 12)}<span>+${preview.relicCreditValue} CR</span></span>`,
           );
         }
         if (player.inventory.length > 0) {
@@ -830,22 +900,45 @@ export class HudView {
         }
         subHtml = `<div class="orbit-res-row">${chips.join('')}</div>`;
       } else {
-        subHtml = `Buy/Sell Base & Alloys · Sell Gear · QRL → ${QUANTUM_RELIC_RP_VALUE} RP`;
+        subHtml = `Buy/Sell Base & Alloys · Sell Gear · QRL → CR`;
       }
 
-      const orbitSig = `s:${s.id}:${tag}:${subHtml}:${orbit.inDockRange ? 1 : 0}`;
+      const orbitSig = `s:${s.id}:${tag}:${subHtml}:${orbit.inDockRange ? 1 : 0}:${isSelling ? 1 : 0}:${sellableCount}`;
       if (orbitSig !== this.lastOrbitSig) {
         this.orbitPill?.classList.remove('hidden');
         if (this.orbitName) this.orbitName.textContent = s.name;
         if (this.orbitTag) this.orbitTag.textContent = tag;
         if (this.orbitSub) this.orbitSub.innerHTML = subHtml;
-        this.extractWrap?.classList.add('hidden');
+        if (isSelling) {
+          this.extractWrap?.classList.remove('hidden');
+        } else {
+          this.extractWrap?.classList.add('hidden');
+        }
         this.lastOrbitSig = orbitSig;
       }
 
-      const ctxSig = orbit.inDockRange ? 'station-dock' : 'station-flyby';
+      if (isSelling && this.extractBar) {
+        const pct = clamp(
+          Math.max(10, Math.round((sellableCount / Math.max(1, cargoCapacity)) * 100)),
+          0,
+          100,
+        );
+        if (pct !== this.lastExtractPct) {
+          this.extractBar.style.width = `${pct}%`;
+          this.lastExtractPct = pct;
+        }
+        if (this.lastExtractColor !== '#e8a863') {
+          this.extractBar.style.background = '#e8a863';
+          this.lastExtractColor = '#e8a863';
+        }
+      }
+
+      const wantSell: 'none' | 'sell_all' =
+        orbit.inDockRange && (sellableCount > 0 || isSelling) ? 'sell_all' : 'none';
+      const ctxSig = `s:${orbit.inDockRange ? 1 : 0}:${wantSell}:${isSelling ? 1 : 0}`;
       if (ctxSig !== this.lastContextSig) {
         this.secondaryActionMode = 'none';
+        this.depositActionMode = wantSell;
         if (orbit.inDockRange) {
           this.btnPrimary?.classList.remove('hidden');
           if (this.lblPrimary) this.lblPrimary.textContent = 'DOCK';
@@ -853,6 +946,15 @@ export class HudView {
           this.btnPrimary?.classList.add('hidden');
         }
         this.btnSecondary?.classList.add('hidden');
+
+        if (wantSell === 'sell_all') {
+          this.btnDeposit?.classList.remove('hidden');
+          if (this.icoDeposit) this.icoDeposit.textContent = isSelling ? '■' : '↑';
+          if (this.lblDeposit) this.lblDeposit.textContent = isSelling ? 'STOP' : 'SELL ALL';
+        } else {
+          this.btnDeposit?.classList.add('hidden');
+        }
+
         this.lastContextSig = ctxSig;
       }
     }
@@ -862,22 +964,39 @@ export class HudView {
     const raided = state.routes.filter(
       (r) => r.ownerId === player.id && r.disrupted,
     ).length;
+    const readyQuests = state.quests.filter(
+      (q) => q.status === 'ready_to_turn_in',
+    ).length;
     const activeQuests = state.quests.filter(
       (q) => q.status === 'active' || q.status === 'ready_to_turn_in',
     ).length;
     const invCount = player.inventory.length;
-    const sig = `${raided}:${activeQuests}:${invCount}`;
+    const sig = `${raided}:${readyQuests}:${activeQuests}:${invCount}`;
     if (sig === this.lastBadgesSig) return;
     this.lastBadgesSig = sig;
 
-    if (this.badgeRoutes) {
-      this.badgeRoutes.textContent = raided > 0 ? String(raided) : '';
-      this.badgeRoutes.classList.toggle('hidden', raided <= 0);
+    if (this.badgeMap) {
+      if (raided > 0) {
+        this.badgeMap.textContent = String(raided);
+        this.badgeMap.style.background = '#d46b54';
+        this.badgeMap.style.color = '#141722';
+        this.badgeMap.classList.remove('hidden');
+      } else if (readyQuests > 0) {
+        this.badgeMap.textContent = String(readyQuests);
+        this.badgeMap.style.background = '#7ea88e';
+        this.badgeMap.style.color = '#141722';
+        this.badgeMap.classList.remove('hidden');
+      } else if (activeQuests > 0) {
+        this.badgeMap.textContent = String(activeQuests);
+        this.badgeMap.style.background = '#e8a863';
+        this.badgeMap.style.color = '#141722';
+        this.badgeMap.classList.remove('hidden');
+      } else {
+        this.badgeMap.textContent = '';
+        this.badgeMap.classList.add('hidden');
+      }
     }
-    if (this.badgeQuests) {
-      this.badgeQuests.textContent = activeQuests > 0 ? String(activeQuests) : '';
-      this.badgeQuests.classList.toggle('hidden', activeQuests <= 0);
-    }
+
     if (this.badgeShip) {
       this.badgeShip.textContent = invCount > 0 ? String(invCount) : '';
       this.badgeShip.classList.toggle('hidden', invCount <= 0);

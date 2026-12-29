@@ -47,6 +47,7 @@ import {
   generateShipPart,
 } from './lootGen';
 import { onPlanetCapturedForQuest, onPlanetProbedForQuest } from './quests';
+import { advanceScienceColonyResearch } from './techTree';
 
 function hasTechLocal(state: GameState, techId: string): boolean {
   return state.unlockedTechs.includes(techId);
@@ -391,12 +392,19 @@ export function tickProbes(
 
       const player = state.players[probe.playerId] ?? getLocalPlayer(state);
       if (player) {
-        const rpGain = 12 + planet.ring * 4 + (wideProbes ? 15 : 0);
-        player.researchPoints += rpGain;
+        const surveyCredits = 25 + planet.ring * 15;
+        player.credits += surveyCredits;
+        player.stats.creditsEarned += surveyCredits;
+        const stats = computeShipStats(player, state.unlockedTechs);
+        let relicNote = '';
+        if (wideProbes && getPlayerCargoUsed(player) < stats.cargoCapacity) {
+          addCargo(player.cargo, 'relics', 1);
+          relicNote = ', +1 QRL';
+        }
 
         emit({
           kind: 'colony',
-          text: `${planet.name} surveyed (+${rpGain} RP).`,
+          text: `${planet.name} surveyed (+${surveyCredits} CR${relicNote}).`,
           sfx: 'probe',
           worldX: planet.x,
           worldY: planet.y,
@@ -409,7 +417,6 @@ export function tickProbes(
           const bonusCredits = 65 + planet.ring * 40;
           player.credits += bonusCredits;
           player.stats.creditsEarned += bonusCredits;
-          const stats = computeShipStats(player, state.unlockedTechs);
           if (getPlayerCargoUsed(player) < stats.cargoCapacity) {
             const part = generateShipPart(rng, nextId('part'), planet.ring, 0.25);
             player.inventory.push(part);
@@ -449,7 +456,10 @@ function finalizeColonize(
 ): void {
   planet.owner = 'player';
   planet.focus = focus;
-  planet.harvestResources = [harvestResource ?? getBestDepositResource(planet)];
+  planet.harvestResources =
+    focus === 'harvesting' && harvestResource ? [harvestResource] : [];
+  planet.scienceBranch = null;
+  planet.scienceTargetTechId = null;
   planet.colonyTier = 1;
   planet.defenseLevel = 0;
   planet.mineReplenishTimer = 0;
@@ -528,12 +538,13 @@ export function setColonyFocus(
   player.credits -= switchCost;
   planet.focus = focus;
   planet.colonyTier = 1;
+  planet.scienceBranch = null;
+  planet.scienceTargetTechId = null;
   planet.maxDefenseHp = computePlanetMaxDefenseHp(state, planet);
   planet.defenseHp = Math.min(planet.defenseHp, planet.maxDefenseHp);
 
   if (focus === 'harvesting') {
-    const primary = planet.harvestResources[0] ?? getBestDepositResource(planet);
-    planet.harvestResources = [primary];
+    planet.harvestResources = [];
   }
 
   emit({
@@ -560,11 +571,10 @@ export function toggleHarvestResource(
   const maxSlots = getMaxHarvestSlots(planet);
   const current = Array.isArray(planet.harvestResources)
     ? [...planet.harvestResources]
-    : [getBestDepositResource(planet)];
+    : [];
 
   const idx = current.indexOf(resourceId);
   if (idx >= 0) {
-    if (current.length <= 1) return false; // Always keep at least 1 active harvest resource
     current.splice(idx, 1);
     planet.harvestResources = current;
     emit({
@@ -745,6 +755,10 @@ export function toggleColonyExtraction(
     return false;
   }
 
+  player.depositingPlanetId = null;
+  player.depositAccumulator = 0;
+  player.sellingStationId = null;
+  player.sellAccumulator = 0;
   player.extractingPlanetId = planet.id;
   player.extractAccumulator = 0;
   emit({
@@ -755,6 +769,189 @@ export function toggleColonyExtraction(
     worldY: planet.y,
   });
   return true;
+}
+
+export function getDepositableCargoCount(player: PlayerShip): number {
+  let total = 0;
+  for (const res of [...RAW_RESOURCES, 'alloys'] as const) {
+    total += getResourceCount(player.cargo, res);
+  }
+  total += player.cargo.relics ?? 0;
+  return total;
+}
+
+function transferSingleUnitToColony(
+  planet: Planet,
+  player: PlayerShip,
+): ResourceId | null {
+  const tryUnrated = (id: 'relics'): ResourceId | null => {
+    if (getResourceCount(player.cargo, id) > 0) {
+      removeCargo(player.cargo, id, 1);
+      addCargo(planet.stockpile, id, 1);
+      return id;
+    }
+    return null;
+  };
+  const tryRatedList = (list: readonly ('silica' | 'helium' | 'aether' | 'biospice' | 'alloys')[]): ResourceId | null => {
+    for (const res of list) {
+      for (const q of ['high', 'normal', 'low'] as ResourceQuality[]) {
+        if (getResourceCount(player.cargo, res, q) > 0) {
+          removeCargo(player.cargo, res, 1, q);
+          addCargo(planet.stockpile, res, 1, q);
+          return res;
+        }
+      }
+    }
+    return null;
+  };
+
+  if (planet.focus === 'science') {
+    if (planet.scienceTargetTechId) {
+      const movedRelic = tryUnrated('relics');
+      if (movedRelic) return movedRelic;
+    }
+    const movedOres = tryRatedList([...RAW_RESOURCES, 'alloys']);
+    if (movedOres) return movedOres;
+    return tryUnrated('relics');
+  }
+
+  const movedRated = tryRatedList([...RAW_RESOURCES, 'alloys']);
+  if (movedRated) return movedRated;
+  return tryUnrated('relics');
+}
+
+export function toggleColonyDeposit(
+  state: GameState,
+  player: PlayerShip,
+  planetId: string,
+  emit: (ev: Omit<GameEvent, 'id' | 'time'>) => void,
+): boolean {
+  const planet = state.planets.find((p) => p.id === planetId);
+  if (!planet || planet.owner !== 'player') return false;
+
+  if (player.depositingPlanetId === planet.id) {
+    player.depositingPlanetId = null;
+    player.depositAccumulator = 0;
+    emit({
+      kind: 'info',
+      text: `Paused cargo deposit into ${planet.name}.`,
+      worldX: planet.x,
+      worldY: planet.y,
+    });
+    return true;
+  }
+
+  const dist = Math.hypot(player.x - planet.x, player.y - planet.y);
+  if (dist > planet.orbitRadius + 55) return false;
+
+  if (getDepositableCargoCount(player) <= 0) return false;
+
+  const cap = getColonyStorageCap(state, planet);
+  if (getCargoUsed(planet.stockpile) >= cap) {
+    emit({
+      kind: 'alert',
+      text: `${planet.name} vault is full (${getCargoUsed(planet.stockpile)}/${cap}).`,
+      worldX: planet.x,
+      worldY: planet.y,
+    });
+    return false;
+  }
+
+  player.extractingPlanetId = null;
+  player.extractAccumulator = 0;
+  player.sellingStationId = null;
+  player.sellAccumulator = 0;
+  player.depositingPlanetId = planet.id;
+  player.depositAccumulator = 0;
+
+  emit({
+    kind: 'info',
+    text: `Deposit beam locked on ${planet.name} — transferring cargo over time...`,
+    sfx: 'trade',
+    worldX: planet.x,
+    worldY: planet.y,
+  });
+  return true;
+}
+
+export function tickColonyDeposit(
+  state: GameState,
+  dt: number,
+  emit: (ev: Omit<GameEvent, 'id' | 'time'>) => void,
+): void {
+  for (const player of Object.values(state.players)) {
+    if (!player.alive || !player.depositingPlanetId) continue;
+
+    const planet = state.planets.find((p) => p.id === player.depositingPlanetId);
+    if (!planet || planet.owner !== 'player') {
+      player.depositingPlanetId = null;
+      player.depositAccumulator = 0;
+      continue;
+    }
+
+    const dist = Math.hypot(player.x - planet.x, player.y - planet.y);
+    if (dist > planet.orbitRadius + 65) {
+      player.depositingPlanetId = null;
+      player.depositAccumulator = 0;
+      continue;
+    }
+
+    const cap = getColonyStorageCap(state, planet);
+    if (
+      getDepositableCargoCount(player) <= 0 ||
+      getCargoUsed(planet.stockpile) >= cap
+    ) {
+      player.depositingPlanetId = null;
+      player.depositAccumulator = 0;
+      continue;
+    }
+
+    const stats = computeShipStats(player, state.unlockedTechs);
+    const unitsPerSec = Math.max(1.8, stats.miningRate * 1.4);
+    player.depositAccumulator += dt * unitsPerSec;
+
+    let movedAny = false;
+    while (player.depositAccumulator >= 1) {
+      if (
+        getDepositableCargoCount(player) <= 0 ||
+        getCargoUsed(planet.stockpile) >= cap
+      ) {
+        player.depositingPlanetId = null;
+        player.depositAccumulator = 0;
+        break;
+      }
+      const movedId = transferSingleUnitToColony(planet, player);
+      if (!movedId) {
+        player.depositingPlanetId = null;
+        player.depositAccumulator = 0;
+        break;
+      }
+      player.depositAccumulator -= 1;
+      movedAny = true;
+      if (movedId === 'relics' && planet.focus === 'science') {
+        advanceScienceColonyResearch(state, planet, emit);
+      }
+    }
+
+    if (
+      movedAny &&
+      (getDepositableCargoCount(player) <= 0 ||
+        getCargoUsed(planet.stockpile) >= cap)
+    ) {
+      player.depositingPlanetId = null;
+      player.depositAccumulator = 0;
+      emit({
+        kind: 'info',
+        text:
+          getCargoUsed(planet.stockpile) >= cap
+            ? `${planet.name} vault full — cargo deposit complete.`
+            : `All cargo deposited into ${planet.name} vault.`,
+        sfx: 'trade',
+        worldX: planet.x,
+        worldY: planet.y,
+      });
+    }
+  }
 }
 
 function transferSingleUnitFromColony(
@@ -838,7 +1035,7 @@ export function tickColonyExtraction(
       if ((planet.defenseLevel ?? 0) === 0) {
         player.mercenaryHeat = Math.min(
           0.75,
-          player.mercenaryHeat + movedThisTick * 0.03,
+          player.mercenaryHeat + movedThisTick * 0.02,
         );
       }
       if (
@@ -897,6 +1094,10 @@ export function depositColonyCargo(
     worldX: planet.x,
     worldY: planet.y,
   });
+
+  if (resourceId === 'relics' && planet.focus === 'science') {
+    advanceScienceColonyResearch(state, planet, emit);
+  }
   return qty;
 }
 
@@ -1104,7 +1305,7 @@ export function tickColonies(
       }
     }
 
-    // 4. Colony production (Harvesting halts at storage cap; Refining/Science consume inputs into smaller outputs)
+    // 4. Colony production (Harvesting halts at storage cap or when unselected; Refining/Science consume inputs into smaller outputs)
     const storageCap = getColonyStorageCap(state, planet);
     const currentUsed = getCargoUsed(planet.stockpile);
     if (planet.focus === 'harvesting' && currentUsed >= storageCap) {
@@ -1119,11 +1320,8 @@ export function tickColonies(
 
     if (planet.focus === 'harvesting') {
       const maxSlots = getMaxHarvestSlots(planet);
-      const activeList = (
-        planet.harvestResources?.length > 0
-          ? planet.harvestResources
-          : [getBestDepositResource(planet)]
-      ).slice(0, maxSlots);
+      const activeList = (planet.harvestResources ?? []).slice(0, maxSlots);
+      if (activeList.length === 0) continue;
 
       for (const chosenRes of activeList) {
         const freeSpace = Math.max(0, storageCap - getCargoUsed(planet.stockpile));
@@ -1249,6 +1447,9 @@ export function tickColonies(
           }
         }
       }
+
+      // Automatically feed stored/synthesized Quantum Relics into the selected tech research
+      advanceScienceColonyResearch(state, planet, emit);
     }
   }
 }

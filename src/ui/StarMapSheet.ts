@@ -7,6 +7,7 @@ import {
   RAW_RESOURCES,
   RELAY_WARP_FUEL_COST,
   RESOURCES,
+  TECH_TREE,
 } from '../core/constants';
 import type {
   ColonyFocus,
@@ -15,6 +16,7 @@ import type {
   Planet,
 } from '../core/types';
 import type { IGameTransport } from '../net/transport';
+import { getColonyFocusIconSvg } from '../render/colonyIcons';
 import { drawFactionIconCanvas, getFactionIconSvg } from '../render/factionIcons';
 import { getResourceIconSvg } from '../render/resourceIcons';
 import { getColonyStorageCap } from '../sim/colonies';
@@ -22,6 +24,11 @@ import { getLocationById } from '../sim/economy';
 import { getCurrentPlanetQuest } from '../sim/quests';
 import { getRouteCourierPos } from '../sim/routes';
 import { hasTech } from '../sim/techTree';
+import { QuestsSheet } from './QuestsSheet';
+import { RoutesSheet } from './RoutesSheet';
+import { TechTreeSheet } from './TechTreeSheet';
+
+export type MapTab = 'starmap' | 'routes' | 'tech' | 'quests';
 
 export interface StarMapCallbacks {
   onClose?: () => void;
@@ -87,10 +94,18 @@ function biomeLabel(biome: Planet['biome']): string {
 
 export class StarMapSheet {
   private container: HTMLElement | null = null;
+  private tabBarEl: HTMLElement | null = null;
+  private contentEl: HTMLElement | null = null;
   private canvas: HTMLCanvasElement | null = null;
   private fogCanvas: HTMLCanvasElement | null = null;
   private inspectorEl: HTMLElement | null = null;
   private latestState: GameState | null = null;
+
+  private activeTab: MapTab = 'starmap';
+  private lastTabSig = '';
+  private readonly routesSheet: RoutesSheet;
+  private readonly techTreeSheet: TechTreeSheet;
+  private readonly questsSheet: QuestsSheet;
 
   private panX = 0;
   private panY = 0;
@@ -111,7 +126,36 @@ export class StarMapSheet {
   constructor(
     private readonly transport: IGameTransport,
     private readonly callbacks: StarMapCallbacks = {},
-  ) {}
+  ) {
+    this.routesSheet = new RoutesSheet(transport);
+    this.techTreeSheet = new TechTreeSheet(transport);
+    this.questsSheet = new QuestsSheet(transport);
+  }
+
+  getActiveTab(): MapTab {
+    return this.activeTab;
+  }
+
+  setActiveTab(tab: MapTab): void {
+    if (this.activeTab === tab) return;
+    this.destroyActiveSubTab();
+    this.activeTab = tab;
+    this.lastTabSig = '';
+    this.lastInspectorSig = '';
+    this.lastRenderMs = 0;
+  }
+
+  private destroyActiveSubTab(): void {
+    if (this.activeTab === 'routes') {
+      this.routesSheet.destroy();
+    } else if (this.activeTab === 'tech') {
+      this.techTreeSheet.destroy();
+    } else if (this.activeTab === 'quests') {
+      this.questsSheet.destroy();
+    }
+    this.canvas = null;
+    this.inspectorEl = null;
+  }
 
   render(container: HTMLElement, state: GameState): void {
     this.latestState = state;
@@ -124,13 +168,47 @@ export class StarMapSheet {
       this.initializedView = true;
     }
 
-    const needsShell =
-      this.container !== container || !container.querySelector('.sd-map-root');
+    const needsHubShell =
+      this.container !== container || !container.querySelector('.sd-map-hub');
 
-    if (needsShell) {
+    if (needsHubShell) {
       this.container = container;
+      this.lastTabSig = '';
       this.lastInspectorSig = '';
+      this.canvas = null;
+      this.inspectorEl = null;
       container.innerHTML = `
+        <div class="sd-stack sd-map-hub">
+          <div class="sd-tabs" id="map-hub-tabs"></div>
+          <div id="map-hub-content" class="sd-stack"></div>
+        </div>
+      `;
+      this.tabBarEl = container.querySelector<HTMLElement>('#map-hub-tabs');
+      this.contentEl = container.querySelector<HTMLElement>('#map-hub-content');
+    }
+
+    this.renderHubTabs(state);
+
+    const content = this.contentEl;
+    if (!content) return;
+
+    if (this.activeTab === 'routes') {
+      this.routesSheet.render(content, state);
+      return;
+    }
+    if (this.activeTab === 'tech') {
+      this.techTreeSheet.render(content, state);
+      return;
+    }
+    if (this.activeTab === 'quests') {
+      this.questsSheet.render(content, state);
+      return;
+    }
+
+    const needsMapShell = !content.querySelector('.sd-map-root');
+    if (needsMapShell) {
+      this.lastInspectorSig = '';
+      content.innerHTML = `
         <div class="sd-stack sd-map-root">
           <div class="sd-map-wrap">
             <canvas class="sd-map-canvas" id="starmap-canvas"></canvas>
@@ -142,24 +220,90 @@ export class StarMapSheet {
           </div>
           <div class="sd-row" style="justify-content:space-between;font-size:11px;color:#a9b0c2;">
             <span>Drag to pan · Tap discovered worlds</span>
-            <span class="sd-mono">${state.planets.filter((p) => p.discovered).length}/${state.planets.length} Worlds</span>
+            <span id="starmap-worlds-count" class="sd-mono">${state.planets.filter((p) => p.discovered).length}/${state.planets.length} Worlds</span>
           </div>
           <div id="starmap-inspector"></div>
         </div>
       `;
 
-      this.canvas = container.querySelector<HTMLCanvasElement>('#starmap-canvas');
-      this.inspectorEl = container.querySelector<HTMLElement>('#starmap-inspector');
-      this.bindCanvasEvents(container);
+      this.canvas = content.querySelector<HTMLCanvasElement>('#starmap-canvas');
+      this.inspectorEl = content.querySelector<HTMLElement>('#starmap-inspector');
+      this.bindCanvasEvents(content);
+    } else {
+      const worldsEl = content.querySelector('#starmap-worlds-count');
+      if (worldsEl) {
+        worldsEl.textContent = `${state.planets.filter((p) => p.discovered).length}/${state.planets.length} Worlds`;
+      }
     }
 
     this.drawMap();
 
     const now = performance.now();
-    if (now - this.lastRenderMs >= 400 || needsShell) {
+    if (now - this.lastRenderMs >= 400 || needsMapShell) {
       this.lastRenderMs = now;
       this.renderInspector();
     }
+  }
+
+  private renderHubTabs(state: GameState): void {
+    const el = this.tabBarEl;
+    if (!el) return;
+    const player = state.players[state.localPlayerId];
+    const disrupted = player
+      ? state.routes.filter((r) => r.ownerId === player.id && r.disrupted).length
+      : 0;
+    const totalRoutes = player
+      ? state.routes.filter((r) => r.ownerId === player.id).length
+      : 0;
+    const unlockedTech = state.unlockedTechs.length;
+    const readyQuests = state.quests.filter((q) => q.status === 'ready_to_turn_in').length;
+    const activeQuests = state.quests.filter(
+      (q) => q.status === 'active' || q.status === 'ready_to_turn_in',
+    ).length;
+
+    const sig = `${this.activeTab}:${disrupted}:${totalRoutes}:${unlockedTech}:${readyQuests}:${activeQuests}`;
+    if (sig === this.lastTabSig) return;
+    this.lastTabSig = sig;
+
+    const routePill =
+      disrupted > 0
+        ? `<span class="sd-badge terra" style="padding:1px 5px;font-size:9px;">${disrupted}</span>`
+        : totalRoutes > 0
+          ? `<span class="sd-mono" style="font-size:10px;opacity:0.75;">${totalRoutes}</span>`
+          : '';
+    const questPill =
+      readyQuests > 0
+        ? `<span class="sd-badge sage" style="padding:1px 5px;font-size:9px;">${readyQuests}</span>`
+        : activeQuests > 0
+          ? `<span class="sd-badge amber" style="padding:1px 5px;font-size:9px;">${activeQuests}</span>`
+          : '';
+
+    el.innerHTML = `
+      <button type="button" class="sd-tab ${this.activeTab === 'starmap' ? 'active' : ''}" data-map-tab="starmap">
+        <span>Map</span>
+      </button>
+      <button type="button" class="sd-tab ${this.activeTab === 'routes' ? 'active' : ''}" data-map-tab="routes">
+        <span>Routes</span>${routePill}
+      </button>
+      <button type="button" class="sd-tab ${this.activeTab === 'tech' ? 'active' : ''}" data-map-tab="tech">
+        <span>Tech</span><span class="sd-mono" style="font-size:10px;opacity:0.75;">${unlockedTech}/${TECH_TREE.length}</span>
+      </button>
+      <button type="button" class="sd-tab ${this.activeTab === 'quests' ? 'active' : ''}" data-map-tab="quests">
+        <span>Quests</span>${questPill}
+      </button>
+    `;
+
+    el.querySelectorAll<HTMLElement>('[data-map-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const nextTab = btn.dataset.mapTab as MapTab | undefined;
+        if (!nextTab || nextTab === this.activeTab) return;
+        this.setActiveTab(nextTab);
+        if (this.container) {
+          this.container.scrollTop = 0;
+          this.render(this.container, this.transport.getState());
+        }
+      });
+    });
   }
 
   private bindCanvasEvents(container: HTMLElement): void {
@@ -735,7 +879,7 @@ export class StarMapSheet {
           </span>
         </div>
         <div class="sd-row" style="margin-top:6px;">
-          ${loc.owner === 'player' ? `<span class="sd-badge">${esc(focusGlyph(loc.focus))} ${esc(COLONY_FOCUSES[loc.focus].short)} Lv${loc.colonyTier}</span>` : ''}
+          ${loc.owner === 'player' ? `<span class="sd-badge" style="gap:4px;">${getColonyFocusIconSvg(loc.focus, 12)}<span>${esc(COLONY_FOCUSES[loc.focus].short)} Lv${loc.colonyTier}</span></span>` : ''}
           ${loc.owner === 'player' ? `<span class="sd-badge ${stockUsed >= stockCap ? 'terra' : ''}">Vault ${stockUsed}/${stockCap}</span>` : ''}
           ${questPill}
           <span class="sd-badge ${loc.hasRelay ? 'ice' : ''}">${loc.hasRelay ? 'Relay Active' : 'No Relay'}</span>
@@ -749,7 +893,7 @@ export class StarMapSheet {
         <div class="sd-between">
           <div>
             <div class="sd-title">${esc(loc.name)}</div>
-            <div class="sd-sub">${loc.isBlackMarket ? 'Black Market Contraband Hub' : 'Trade Space Station (Sell Cargo & QRL → RP)'} · Ring ${loc.ring}</div>
+            <div class="sd-sub">${loc.isBlackMarket ? 'Black Market Contraband Hub' : 'Trade Space Station (Sell Cargo & QRL → CR)'} · Ring ${loc.ring}</div>
           </div>
           <span class="sd-badge ${loc.isBlackMarket ? 'terra' : 'amber'}">${loc.isBlackMarket ? 'Black Market' : 'Trade Hub'}</span>
         </div>
@@ -809,9 +953,16 @@ export class StarMapSheet {
       cancelAnimationFrame(this.animFrame);
       this.animFrame = null;
     }
+    this.routesSheet.destroy();
+    this.techTreeSheet.destroy();
+    this.questsSheet.destroy();
     this.container = null;
+    this.tabBarEl = null;
+    this.contentEl = null;
     this.canvas = null;
     this.inspectorEl = null;
+    this.lastTabSig = '';
+    this.lastInspectorSig = '';
     this.lastRenderMs = 0;
   }
 }

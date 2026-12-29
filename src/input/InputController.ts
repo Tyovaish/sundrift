@@ -3,6 +3,7 @@ import type { ShipInputState } from '../core/types';
 export type InputShortcutAction =
   | 'probe'
   | 'extract'
+  | 'deposit'
   | 'dock'
   | 'map'
   | 'ship'
@@ -25,6 +26,7 @@ const TAP_MAX_DURATION_MS = 240;
 const KEY_TO_SHORTCUT: Record<string, InputShortcutAction> = {
   KeyP: 'probe',
   KeyX: 'extract',
+  KeyC: 'deposit',
   KeyE: 'dock',
   KeyM: 'map',
   KeyI: 'ship',

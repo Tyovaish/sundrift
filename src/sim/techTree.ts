@@ -1,9 +1,18 @@
 import {
   RELAY_BUILD_COST,
   RELAY_WARP_FUEL_COST,
+  SCIENCE_BRANCH_SWITCH_BASE_COST,
+  TECH_BRANCH_META,
   TECH_TREE,
 } from '../core/constants';
-import type { GameEvent, GameState, PlayerShip } from '../core/types';
+import type {
+  GameEvent,
+  GameState,
+  Planet,
+  PlayerShip,
+  TechBranch,
+  TechNodeDef,
+} from '../core/types';
 import { getLocationById } from './economy';
 import { revealFogAt } from './galaxyGen';
 import { computeShipStats } from './lootGen';
@@ -12,33 +21,33 @@ export function hasTech(state: GameState, techId: string): boolean {
   return state.unlockedTechs.includes(techId);
 }
 
-export function canUnlockTech(
-  state: GameState,
-  player: PlayerShip,
-  techId: string,
-): { ok: boolean; reason?: string } {
+export function getTechProgress(state: GameState, techId: string): number {
+  if (hasTech(state, techId)) {
+    const node = TECH_TREE.find((t) => t.id === techId);
+    return node?.costRelics ?? 0;
+  }
+  return Math.max(0, Math.floor(state.techProgress?.[techId] ?? 0));
+}
+
+export function getScienceBranchSwitchCost(planet: Planet): number {
+  if (planet.scienceBranch === null) return 0;
+  return SCIENCE_BRANCH_SWITCH_BASE_COST + planet.ring * 50;
+}
+
+export function isTechResearchable(state: GameState, techId: string): boolean {
   const node = TECH_TREE.find((t) => t.id === techId);
-  if (!node) return { ok: false, reason: 'Unknown technology.' };
-  if (hasTech(state, techId)) return { ok: false, reason: 'Already unlocked.' };
+  if (!node) return false;
+  if (hasTech(state, techId)) return false;
+  return node.requires.every((req) => hasTech(state, req));
+}
 
-  for (const req of node.requires) {
-    if (!hasTech(state, req)) {
-      const reqNode = TECH_TREE.find((t) => t.id === req);
-      return {
-        ok: false,
-        reason: `Requires ${reqNode?.name ?? req}.`,
-      };
-    }
-  }
-
-  if (player.researchPoints < node.costRp) {
-    return { ok: false, reason: `Need ${node.costRp} RP.` };
-  }
-  if (player.credits < node.costCredits) {
-    return { ok: false, reason: `Need ${node.costCredits} CR.` };
-  }
-
-  return { ok: true };
+export function getAvailableBranchTechs(
+  state: GameState,
+  branch: TechBranch,
+): TechNodeDef[] {
+  return TECH_TREE.filter(
+    (node) => node.branch === branch && isTechResearchable(state, node.id),
+  );
 }
 
 function resizePlayerLoadouts(state: GameState): void {
@@ -65,29 +74,33 @@ function resizePlayerLoadouts(state: GameState): void {
   }
 }
 
-export function unlockTech(
+function completeTechUnlock(
   state: GameState,
-  player: PlayerShip,
-  techId: string,
+  node: TechNodeDef,
+  sourcePlanet: Planet | null,
   emit: (ev: Omit<GameEvent, 'id' | 'time'>) => void,
-): boolean {
-  const check = canUnlockTech(state, player, techId);
-  if (!check.ok) return false;
+): void {
+  if (hasTech(state, node.id)) return;
+  state.unlockedTechs.push(node.id);
+  if (state.techProgress) {
+    delete state.techProgress[node.id];
+  }
 
-  const node = TECH_TREE.find((t) => t.id === techId)!;
-  player.researchPoints -= node.costRp;
-  player.credits -= node.costCredits;
-  state.unlockedTechs.push(techId);
+  for (const p of state.planets) {
+    if (p.scienceTargetTechId === node.id) {
+      p.scienceTargetTechId = null;
+    }
+  }
 
   if (
-    techId === 'ship_twin_guns' ||
-    techId === 'ship_tri_guns' ||
-    techId === 'ship_hull_frame'
+    node.id === 'ship_twin_guns' ||
+    node.id === 'ship_tri_guns' ||
+    node.id === 'ship_hull_frame'
   ) {
     resizePlayerLoadouts(state);
   }
 
-  if (techId === 'col_defense') {
+  if (node.id === 'col_defense') {
     for (const planet of state.planets) {
       if (planet.owner === 'player') {
         planet.maxDefenseHp = Math.round(planet.maxDefenseHp * 1.6);
@@ -96,12 +109,14 @@ export function unlockTech(
     }
   }
 
-  if (techId === 'rel_sensors') {
-    const stats = computeShipStats(player, state.unlockedTechs);
-    revealFogAt(state, player.x, player.y, stats.scanRadius);
-    for (const planet of state.planets) {
-      if (planet.owner === 'player') {
-        revealFogAt(state, planet.x, planet.y, stats.scanRadius);
+  if (node.id === 'rel_sensors') {
+    for (const pl of Object.values(state.players)) {
+      const stats = computeShipStats(pl, state.unlockedTechs);
+      revealFogAt(state, pl.x, pl.y, stats.scanRadius);
+      for (const planet of state.planets) {
+        if (planet.owner === 'player') {
+          revealFogAt(state, planet.x, planet.y, stats.scanRadius);
+        }
       }
     }
   }
@@ -110,8 +125,186 @@ export function unlockTech(
     kind: 'colony',
     text: `Research complete: ${node.name}!`,
     sfx: 'probe',
+    worldX: sourcePlanet?.x,
+    worldY: sourcePlanet?.y,
+  });
+}
+
+export function advanceScienceColonyResearch(
+  state: GameState,
+  planet: Planet,
+  emit: (ev: Omit<GameEvent, 'id' | 'time'>) => void,
+): boolean {
+  if (planet.owner !== 'player' || planet.focus !== 'science') return false;
+  if (!planet.scienceBranch || !planet.scienceTargetTechId) return false;
+
+  const node = TECH_TREE.find((t) => t.id === planet.scienceTargetTechId);
+  if (!node || node.branch !== planet.scienceBranch || hasTech(state, node.id)) {
+    planet.scienceTargetTechId = null;
+    return false;
+  }
+  if (!node.requires.every((req) => hasTech(state, req))) {
+    return false;
+  }
+
+  if (!state.techProgress) state.techProgress = {};
+  const current = getTechProgress(state, node.id);
+  const needed = Math.max(0, node.costRelics - current);
+  if (needed <= 0) {
+    completeTechUnlock(state, node, planet, emit);
+    return true;
+  }
+
+  const vaultRelics = planet.stockpile.relics ?? 0;
+  if (vaultRelics <= 0) return false;
+
+  const contribute = Math.min(vaultRelics, needed);
+  planet.stockpile.relics = vaultRelics - contribute;
+  const nextProgress = current + contribute;
+  state.techProgress[node.id] = nextProgress;
+
+  if (nextProgress >= node.costRelics) {
+    completeTechUnlock(state, node, planet, emit);
+  }
+  return true;
+}
+
+export function setScienceBranch(
+  state: GameState,
+  player: PlayerShip,
+  planetId: string,
+  branch: TechBranch,
+  emit: (ev: Omit<GameEvent, 'id' | 'time'>) => void,
+): boolean {
+  const planet = state.planets.find((p) => p.id === planetId);
+  if (!planet || planet.owner !== 'player' || planet.focus !== 'science') {
+    return false;
+  }
+  if (planet.scienceBranch === branch) return true;
+
+  const switchCost = getScienceBranchSwitchCost(planet);
+  if (player.credits < switchCost) {
+    emit({
+      kind: 'alert',
+      text: `Need ${switchCost} CR to switch ${planet.name} research tree.`,
+      worldX: planet.x,
+      worldY: planet.y,
+    });
+    return false;
+  }
+
+  if (switchCost > 0) {
+    player.credits -= switchCost;
+  }
+  planet.scienceBranch = branch;
+  planet.scienceTargetTechId = null;
+
+  const label = TECH_BRANCH_META[branch].name;
+  emit({
+    kind: 'colony',
+    text:
+      switchCost > 0
+        ? `${planet.name} research focus switched to ${label} (-${switchCost} CR).`
+        : `${planet.name} research focus set to ${label}.`,
+    sfx: 'trade',
+    worldX: planet.x,
+    worldY: planet.y,
   });
   return true;
+}
+
+export function setScienceTarget(
+  state: GameState,
+  _player: PlayerShip,
+  planetId: string,
+  techId: string | null,
+  emit: (ev: Omit<GameEvent, 'id' | 'time'>) => void,
+): boolean {
+  const planet = state.planets.find((p) => p.id === planetId);
+  if (!planet || planet.owner !== 'player' || planet.focus !== 'science') {
+    return false;
+  }
+  if (!planet.scienceBranch) return false;
+
+  if (techId === null) {
+    planet.scienceTargetTechId = null;
+    return true;
+  }
+
+  const node = TECH_TREE.find((t) => t.id === techId);
+  if (!node || node.branch !== planet.scienceBranch) return false;
+  if (!isTechResearchable(state, techId)) return false;
+
+  planet.scienceTargetTechId = techId;
+  emit({
+    kind: 'colony',
+    text: `${planet.name} now researching ${node.name} (${getTechProgress(state, techId)}/${node.costRelics} QRL).`,
+    worldX: planet.x,
+    worldY: planet.y,
+  });
+
+  advanceScienceColonyResearch(state, planet, emit);
+  return true;
+}
+
+export function fundScienceResearch(
+  state: GameState,
+  player: PlayerShip,
+  planetId: string,
+  amount: number | undefined,
+  emit: (ev: Omit<GameEvent, 'id' | 'time'>) => void,
+): number {
+  const planet = state.planets.find((p) => p.id === planetId);
+  if (!planet || planet.owner !== 'player' || planet.focus !== 'science') {
+    return 0;
+  }
+  if (!planet.scienceBranch || !planet.scienceTargetTechId) return 0;
+
+  const dist = Math.hypot(player.x - planet.x, player.y - planet.y);
+  if (dist > planet.orbitRadius + 55) return 0;
+
+  const node = TECH_TREE.find((t) => t.id === planet.scienceTargetTechId);
+  if (!node || node.branch !== planet.scienceBranch || !isTechResearchable(state, node.id)) {
+    return 0;
+  }
+
+  if (!state.techProgress) state.techProgress = {};
+  const current = getTechProgress(state, node.id);
+  const remaining = Math.max(0, node.costRelics - current);
+  if (remaining <= 0) {
+    completeTechUnlock(state, node, planet, emit);
+    return 0;
+  }
+
+  const vaultAvail = planet.stockpile.relics ?? 0;
+  const cargoAvail = player.cargo.relics ?? 0;
+  const totalAvail = vaultAvail + cargoAvail;
+  if (totalAvail <= 0) return 0;
+
+  const requested = amount !== undefined ? Math.max(1, Math.floor(amount)) : remaining;
+  const spend = Math.min(remaining, requested, totalAvail);
+  if (spend <= 0) return 0;
+
+  const fromVault = Math.min(vaultAvail, spend);
+  const fromCargo = spend - fromVault;
+  planet.stockpile.relics = vaultAvail - fromVault;
+  player.cargo.relics = cargoAvail - fromCargo;
+
+  const nextProgress = current + spend;
+  state.techProgress[node.id] = nextProgress;
+
+  if (nextProgress >= node.costRelics) {
+    completeTechUnlock(state, node, planet, emit);
+  } else {
+    emit({
+      kind: 'colony',
+      text: `Contributed ${spend} QRL to ${node.name} (${nextProgress}/${node.costRelics} QRL).`,
+      sfx: 'trade',
+      worldX: planet.x,
+      worldY: planet.y,
+    });
+  }
+  return spend;
 }
 
 export function buildRelayBeacon(
@@ -157,6 +350,10 @@ export function relayWarp(
   player.vy = 0;
   player.extractingPlanetId = null;
   player.extractAccumulator = 0;
+  player.depositingPlanetId = null;
+  player.depositAccumulator = 0;
+  player.sellingStationId = null;
+  player.sellAccumulator = 0;
 
   const stats = computeShipStats(player, state.unlockedTechs);
   revealFogAt(state, player.x, player.y, stats.scanRadius);

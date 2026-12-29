@@ -23,6 +23,10 @@ function migrateGameState(raw: GameState): GameState | null {
     playerFaction:
       raw.playerFaction ?? createPlayerFaction('Solar Vanguard', 'sunburst'),
     mines: Array.isArray(raw.mines) ? raw.mines : [],
+    techProgress:
+      raw.techProgress && typeof raw.techProgress === 'object'
+        ? { ...raw.techProgress }
+        : {},
   };
 
   for (const player of Object.values(state.players)) {
@@ -31,6 +35,18 @@ function migrateGameState(raw: GameState): GameState | null {
     }
     if (typeof player.deathModalPending !== 'boolean') {
       player.deathModalPending = false;
+    }
+    if (player.depositingPlanetId === undefined) {
+      player.depositingPlanetId = null;
+    }
+    if (typeof player.depositAccumulator !== 'number') {
+      player.depositAccumulator = 0;
+    }
+    if (player.sellingStationId === undefined) {
+      player.sellingStationId = null;
+    }
+    if (typeof player.sellAccumulator !== 'number') {
+      player.sellAccumulator = 0;
     }
   }
 
@@ -47,12 +63,18 @@ function migrateGameState(raw: GameState): GameState | null {
     if (typeof planet.refiningCycleCount !== 'number') {
       planet.refiningCycleCount = 0;
     }
-    if (!Array.isArray(planet.harvestResources) || planet.harvestResources.length === 0) {
+    if (planet.scienceBranch === undefined) {
+      planet.scienceBranch = null;
+    }
+    if (planet.scienceTargetTechId === undefined) {
+      planet.scienceTargetTechId = null;
+    }
+    if (!Array.isArray(planet.harvestResources)) {
       const legacy = (planet as unknown as { harvestResource?: string }).harvestResource;
       planet.harvestResources =
         legacy === 'silica' || legacy === 'helium' || legacy === 'aether' || legacy === 'biospice'
           ? [legacy]
-          : ['silica'];
+          : [];
     }
   }
 

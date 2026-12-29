@@ -47,20 +47,26 @@
         <header id="hud-top" class="hud-top hidden">
           <div class="hud-top-row">
             <div class="hud-bars">
+              <div class="stat-meter" title="Shield Integrity">
+                <span class="meter-label shield-lbl">SHLD</span>
+                <div class="meter-track">
+                  <div id="bar-shield" class="meter-fill shield" style="width: 100%"></div>
+                </div>
+                <span id="val-shield" class="meter-val ice">30/30</span>
+              </div>
               <div class="stat-meter" title="Hull Integrity">
                 <span class="meter-label">HULL</span>
                 <div class="meter-track">
                   <div id="bar-hull" class="meter-fill hull" style="width: 100%"></div>
-                  <div id="bar-shield" class="meter-fill shield" style="width: 0%"></div>
                 </div>
-                <span id="val-hull" class="meter-val">100</span>
+                <span id="val-hull" class="meter-val">120/120</span>
               </div>
               <div class="stat-meter" title="Hyper-Fuel">
                 <span class="meter-label">FUEL</span>
                 <div class="meter-track">
                   <div id="bar-fuel" class="meter-fill fuel" style="width: 100%"></div>
                 </div>
-                <span id="val-fuel" class="meter-val">100</span>
+                <span id="val-fuel" class="meter-val">100/100</span>
               </div>
             </div>
             <div class="hud-actions-mini">
@@ -79,8 +85,8 @@
               <span id="val-credits" class="tel-v amber">0</span>
             </div>
             <div class="tel-pill">
-              <span class="tel-k">RP</span>
-              <span id="val-rp" class="tel-v sage">0</span>
+              <span class="tel-k">QRL</span>
+              <span id="val-relics" class="tel-v ice">0</span>
             </div>
             <div class="tel-pill">
               <span class="tel-k">CARGO</span>
@@ -109,6 +115,10 @@
 
         <!-- Right-Thumb Context Action Cluster -->
         <div id="thumb-actions" class="thumb-actions hidden">
+          <button id="btn-context-deposit" class="thumb-btn deposit hidden" type="button">
+            <span class="thumb-btn-icon">↑</span>
+            <span id="lbl-context-deposit" class="thumb-btn-lbl">DEPOSIT</span>
+          </button>
           <button id="btn-context-secondary" class="thumb-btn secondary hidden" type="button">
             <span class="thumb-btn-icon">◎</span>
             <span id="lbl-context-secondary" class="thumb-btn-lbl">PROBE</span>
@@ -123,30 +133,17 @@
           </button>
         </div>
 
-        <!-- Bottom Navigation Dock -->
+        <!-- Compact Bottom-Left Navigation Dock -->
         <nav id="bottom-nav" class="bottom-nav hidden" aria-label="Ship Systems">
           <button class="nav-tab" data-sheet="map" id="tab-map" type="button">
             <span class="nav-ico">✦</span>
             <span class="nav-txt">MAP</span>
+            <span id="badge-map" class="nav-badge hidden"></span>
           </button>
           <button class="nav-tab" data-sheet="ship" id="tab-ship" type="button">
             <span class="nav-ico">▲</span>
             <span class="nav-txt">SHIP</span>
             <span id="badge-ship" class="nav-badge hidden"></span>
-          </button>
-          <button class="nav-tab" data-sheet="routes" id="tab-routes" type="button">
-            <span class="nav-ico">⇄</span>
-            <span class="nav-txt">ROUTES</span>
-            <span id="badge-routes" class="nav-badge alert hidden"></span>
-          </button>
-          <button class="nav-tab" data-sheet="tech" id="tab-tech" type="button">
-            <span class="nav-ico">❖</span>
-            <span class="nav-txt">TECH</span>
-          </button>
-          <button class="nav-tab" data-sheet="quests" id="tab-quests" type="button">
-            <span class="nav-ico">⚑</span>
-            <span class="nav-txt">QUESTS</span>
-            <span id="badge-quests" class="nav-badge hidden"></span>
           </button>
         </nav>
 

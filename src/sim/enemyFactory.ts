@@ -227,7 +227,7 @@ export function createScoutShip(
   y: number,
   dest?: { x: number; y: number },
 ): EnemyShip {
-  const hp = 42 + tier * 20;
+  const hp = 36 + tier * 18;
   return createEnemyShip({
     id: nextId('enemy'),
     name: tier >= 3 ? 'Dusk Viper' : 'Dust Dart',
@@ -241,22 +241,25 @@ export function createScoutShip(
     angle: rng.range(0, Math.PI * 2),
     hp,
     maxShield: tier >= 3 ? 14 + tier * 5 : 0,
-    speed: 205 + tier * 14,
-    damage: 6 + tier * 2,
-    range: 295,
-    fireRate: 1.9,
+    speed: 205 + tier * 12,
+    damage: 5 + tier * 2,
+    range: 290,
+    fireRate: 1.65,
     tier,
     homeX: x,
     homeY: y,
     destX: dest?.x,
     destY: dest?.y,
-    stolenCargo: [
-      {
-        id: rng.pick(['silica', 'helium'] as const),
-        quality: qualityForRing(tier),
-        amount: rng.int(1, 2),
-      },
-    ],
+    stolenCargo:
+      rng.next() < 0.35
+        ? [
+            {
+              id: rng.pick(['silica', 'helium'] as const),
+              quality: qualityForRing(tier),
+              amount: 1,
+            },
+          ]
+        : [],
   });
 }
 
@@ -278,7 +281,7 @@ export function createPackSquad(
     const offsetDist = i === 0 ? 0 : 48 + Math.floor((i - 1) / 2) * 32;
     const x = Math.round(centerX + Math.cos(spreadAngle) * offsetDist);
     const y = Math.round(centerY + Math.sin(spreadAngle) * offsetDist);
-    const hp = 54 + tier * 26;
+    const hp = 48 + tier * 24;
     const usesMissile = i === 0 && tier >= 2;
     ships.push(
       createEnemyShip({
@@ -294,23 +297,26 @@ export function createPackSquad(
         y,
         angle: heading,
         hp,
-        maxShield: tier >= 2 ? 16 + tier * 6 : 0,
-        speed: 162 + tier * 10,
-        damage: usesMissile ? 12 + tier * 4 : 7 + tier * 3,
-        range: usesMissile ? 420 : 325,
-        fireRate: usesMissile ? 0.85 : 1.45,
+        maxShield: tier >= 2 ? 14 + tier * 5 : 0,
+        speed: 155 + tier * 10,
+        damage: usesMissile ? 10 + tier * 3 : 6 + tier * 2,
+        range: usesMissile ? 410 : 320,
+        fireRate: usesMissile ? 0.8 : 1.3,
         tier,
         homeX: centerX,
         homeY: centerY,
         destX: dest.x,
         destY: dest.y,
-        stolenCargo: [
-          {
-            id: rng.pick(['silica', 'helium', 'alloys'] as const),
-            quality: qualityForRing(tier),
-            amount: rng.int(1, 2),
-          },
-        ],
+        stolenCargo:
+          i === 0 && rng.next() < 0.45
+            ? [
+                {
+                  id: rng.pick(['silica', 'helium', 'alloys'] as const),
+                  quality: qualityForRing(tier),
+                  amount: 1,
+                },
+              ]
+            : [],
       }),
     );
   }
@@ -354,8 +360,8 @@ export function createDreadnoughtShip(
     destX: dest?.x,
     destY: dest?.y,
     stolenCargo: [
-      { id: 'alloys', quality: 'high', amount: rng.int(3, 5) },
-      { id: 'relics', amount: rng.int(1, 2) },
+      { id: 'alloys', quality: 'high', amount: rng.int(1, 2) },
+      { id: 'relics', amount: 1 },
     ],
   });
 }

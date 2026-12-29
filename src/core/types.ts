@@ -146,7 +146,6 @@ export interface PlayerShip {
   shieldCooldown: number;
   fuel: number;
   credits: number;
-  researchPoints: number;
   cargo: CargoManifest;
   loadout: EquippedLoadout;
   inventory: ShipPart[];
@@ -154,6 +153,10 @@ export interface PlayerShip {
   weaponCooldowns: number[];
   extractingPlanetId: string | null;
   extractAccumulator: number;
+  depositingPlanetId: string | null;
+  depositAccumulator: number;
+  sellingStationId: string | null;
+  sellAccumulator: number;
   mercenaryHeat: number; // 0..1 elevated by manual colony cargo pickups on undefended worlds
   alive: boolean;
   respawnTimer: number;
@@ -183,6 +186,8 @@ export interface Planet {
   owner: OwnerFactionId;
   focus: ColonyFocus;
   harvestResources: RawResourceId[];
+  scienceBranch: TechBranch | null;
+  scienceTargetTechId: string | null;
   colonyTier: number; // 1..3
   defenseLevel: number; // 0..4 per-planet defense investment (Lv 3-4 spawn defense ships)
   defenseHp: number;
@@ -383,7 +388,6 @@ export interface Quest {
   bountySpawned?: boolean;
   objectiveDone: boolean;
   rewardCredits: number;
-  rewardRp: number;
   rewardRelics?: number;
   rewardPartRarity?: Rarity;
   status: QuestStatus;
@@ -397,8 +401,7 @@ export interface TechNodeDef {
   branch: TechBranch;
   name: string;
   description: string;
-  costRp: number;
-  costCredits: number;
+  costRelics: number;
   requires: string[];
   tier: number;
 }
@@ -449,6 +452,7 @@ export interface GameState {
   routes: TradeRoute[];
   quests: Quest[];
   unlockedTechs: string[];
+  techProgress: Record<string, number>;
   fogRevealPoints: DiscoveryPulse[];
   victoryAchieved: boolean;
   victoryDismissed: boolean;
@@ -476,6 +480,8 @@ export type GameCommand =
   | { type: 'upgrade_colony'; playerId: PlayerId; planetId: string }
   | { type: 'upgrade_planet_defense'; playerId: PlayerId; planetId: string }
   | { type: 'toggle_extraction'; playerId: PlayerId; planetId: string }
+  | { type: 'toggle_deposit'; playerId: PlayerId; planetId: string }
+  | { type: 'toggle_station_sell'; playerId: PlayerId; stationId: string }
   | {
       type: 'deposit_colony_cargo';
       playerId: PlayerId;
@@ -518,7 +524,6 @@ export type GameCommand =
       action: 'buy' | 'sell';
     }
   | { type: 'sell_all_cargo'; playerId: PlayerId; locationId: string }
-  | { type: 'exchange_relics_for_rp'; playerId: PlayerId; locationId: string; amount: number }
   | { type: 'repair_ship'; playerId: PlayerId; locationId: string }
   | { type: 'equip_part'; playerId: PlayerId; partId: string; slotIndex?: number }
   | { type: 'unequip_part'; playerId: PlayerId; slot: PartSlotType; slotIndex: number }
@@ -536,7 +541,9 @@ export type GameCommand =
     }
   | { type: 'delete_route'; playerId: PlayerId; routeId: string }
   | { type: 'escort_clear_raid'; playerId: PlayerId; routeId: string }
-  | { type: 'unlock_tech'; playerId: PlayerId; techId: string }
+  | { type: 'set_science_branch'; playerId: PlayerId; planetId: string; branch: TechBranch }
+  | { type: 'set_science_target'; playerId: PlayerId; planetId: string; techId: string | null }
+  | { type: 'fund_science_research'; playerId: PlayerId; planetId: string; amount?: number }
   | { type: 'build_relay'; playerId: PlayerId; planetId: string }
   | { type: 'relay_warp'; playerId: PlayerId; targetLocationId: string }
   | { type: 'accept_planet_quest'; playerId: PlayerId; planetId: string }

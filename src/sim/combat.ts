@@ -52,6 +52,64 @@ function lerpAngle(current: number, target: number, t: number): number {
   return normalizeAngle(current + diff * Math.min(1, t));
 }
 
+export function computeInterceptAim(
+  shooterX: number,
+  shooterY: number,
+  targetX: number,
+  targetY: number,
+  targetVx: number,
+  targetVy: number,
+  projSpeed: number,
+  maxLeadSec = 0.75,
+): number {
+  const rx = targetX - shooterX;
+  const ry = targetY - shooterY;
+  const speed = Math.max(1, projSpeed);
+
+  const a = targetVx * targetVx + targetVy * targetVy - speed * speed;
+  const b = 2 * (rx * targetVx + ry * targetVy);
+  const c = rx * rx + ry * ry;
+
+  let t = 0;
+  if (Math.abs(a) < 1e-4) {
+    if (Math.abs(b) > 1e-4) {
+      const cand = -c / b;
+      if (cand > 0) t = cand;
+    }
+  } else {
+    const disc = b * b - 4 * a * c;
+    if (disc >= 0) {
+      const sqrtD = Math.sqrt(disc);
+      const t1 = (-b - sqrtD) / (2 * a);
+      const t2 = (-b + sqrtD) / (2 * a);
+      if (t1 > 0 && t2 > 0) t = Math.min(t1, t2);
+      else if (t1 > 0) t = t1;
+      else if (t2 > 0) t = t2;
+    }
+  }
+
+  t = Math.max(0, Math.min(maxLeadSec, t));
+  return Math.atan2(ry + targetVy * t, rx + targetVx * t);
+}
+
+function distPointToSegment(
+  px: number,
+  py: number,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+): number {
+  const abx = bx - ax;
+  const aby = by - ay;
+  const lenSq = abx * abx + aby * aby;
+  if (lenSq <= 0.0001) return Math.hypot(px - ax, py - ay);
+  const t = Math.max(0, Math.min(1, ((px - ax) * abx + (py - ay) * aby) / lenSq));
+  const projX = ax + abx * t;
+  const projY = ay + aby * t;
+  return Math.hypot(px - projX, py - projY);
+}
+
 function findNearestPlayer(
   state: GameState,
   x: number,
@@ -153,6 +211,10 @@ function handlePlayerDeath(
   player.input.focusEnemyId = null;
   player.extractingPlanetId = null;
   player.extractAccumulator = 0;
+  player.depositingPlanetId = null;
+  player.depositAccumulator = 0;
+  player.sellingStationId = null;
+  player.sellAccumulator = 0;
   player.mercenaryHeat = 0;
 
   let respawnLoc: { x: number; y: number; orbitRadius: number; name: string } | null =
@@ -323,8 +385,13 @@ function tickMercenaryHeat(
       player.mercenaryHeat = Math.max(0, player.mercenaryHeat - 0.04 * dt);
     }
 
-    if (!shouldRoll || player.mercenaryHeat <= 0.12) continue;
-    if (activeMercCount >= 2) continue;
+    if (!shouldRoll || player.mercenaryHeat <= 0.14) continue;
+    const playerRing = Math.max(
+      1,
+      Math.min(4, Math.ceil(Math.hypot(player.x, player.y) / 950)),
+    );
+    const maxMercs = playerRing === 1 ? 1 : 2;
+    if (activeMercCount >= maxMercs) continue;
 
     const nearDefendedColony = state.planets.some(
       (p) =>
@@ -341,26 +408,23 @@ function tickMercenaryHeat(
         ? Math.min(1, cargoUsed / stats.cargoCapacity)
         : 0;
     const chance = Math.min(
-      0.32,
-      (player.mercenaryHeat * 0.24 + fillRatio * 0.14) * stealthMult,
+      0.28,
+      (player.mercenaryHeat * 0.22 + fillRatio * 0.12) * stealthMult,
     );
 
     if (rng.next() < chance) {
       const moveSpeed = Math.hypot(player.vx, player.vy);
       const baseAngle =
         moveSpeed > 25 ? Math.atan2(player.vy, player.vx) : player.angle;
-      const tier = Math.max(
-        1,
-        Math.min(4, Math.ceil(Math.hypot(player.x, player.y) / 950)),
-      );
-      const count = player.mercenaryHeat > 0.85 && tier >= 3 ? 2 : 1;
+      const tier = playerRing;
+      const count = player.mercenaryHeat > 0.85 && tier >= 3 && activeMercCount === 0 ? 2 : 1;
 
       for (let i = 0; i < count; i++) {
         const a = baseAngle + rng.range(-0.85, 0.85);
-        const mx = player.x + Math.cos(a) * 560;
-        const my = player.y + Math.sin(a) * 560;
-        const maxHp = 75 + tier * 35;
-        const maxShield = 30 + tier * 15;
+        const mx = player.x + Math.cos(a) * 580;
+        const my = player.y + Math.sin(a) * 580;
+        const maxHp = 65 + tier * 32;
+        const maxShield = 22 + tier * 12;
         state.enemies.push(
           createEnemyShip({
             id: nextId('enemy'),
@@ -376,15 +440,18 @@ function tickMercenaryHeat(
             angle: a + Math.PI,
             hp: maxHp,
             maxShield,
-            speed: 175 + tier * 12,
-            damage: 10 + tier * 4,
-            range: 360,
-            fireRate: 1.5,
-            fireCooldown: 0.45,
+            speed: 168 + tier * 10,
+            damage: 8 + tier * 4,
+            range: 350,
+            fireRate: 1.4,
+            fireCooldown: 0.5,
             tier,
             homeX: player.x,
             homeY: player.y,
-            stolenCargo: [{ id: 'alloys', quality: qualityForRing(tier), amount: rng.int(1, 2) }],
+            stolenCargo:
+              rng.next() < 0.4
+                ? [{ id: 'alloys', quality: qualityForRing(tier), amount: 1 }]
+                : [],
           }),
         );
       }
@@ -409,11 +476,11 @@ function maintainAmbientEnemies(
   nextId: (p: string) => string,
 ): void {
   const nonDefenseCount = state.enemies.filter((e) => e.kind !== 'defense_ship').length;
-  if (nonDefenseCount >= 22) return;
+  if (nonDefenseCount >= 13) return;
   state.patrolSpawnCooldown -= dt;
   if (state.patrolSpawnCooldown > 0) return;
 
-  state.patrolSpawnCooldown = nonDefenseCount < 16 ? 5 : 9;
+  state.patrolSpawnCooldown = nonDefenseCount < 9 ? 12 : 18;
 
   // Occasionally reinforce an unguarded Raider Holdout planet
   const holdoutPlanets = state.planets.filter((p) => {
@@ -427,13 +494,13 @@ function maintainAmbientEnemies(
     return !nearPatrol;
   });
 
-  if (holdoutPlanets.length > 0 && rng.next() < 0.35) {
+  if (holdoutPlanets.length > 0 && rng.next() < 0.3) {
     const p = rng.pick(holdoutPlanets);
     const nearPl = findNearestPlayer(state, p.x, p.y);
-    if (!nearPl || nearPl.dist > 600) {
+    if (!nearPl || nearPl.dist > 800) {
       const a = rng.range(0, Math.PI * 2);
-      const hp = 80 + p.ring * 38;
-      const maxShield = 26 + p.ring * 14;
+      const hp = 72 + p.ring * 34;
+      const maxShield = 22 + p.ring * 12;
       state.enemies.push(
         createEnemyShip({
           id: nextId('enemy'),
@@ -447,15 +514,18 @@ function maintainAmbientEnemies(
           angle: a,
           hp,
           maxShield,
-          speed: 155 + p.ring * 10,
-          damage: 9 + p.ring * 4,
-          range: 350,
-          fireRate: 1.4,
+          speed: 150 + p.ring * 9,
+          damage: 8 + p.ring * 3,
+          range: 345,
+          fireRate: 1.3,
           fireCooldown: 0.5,
           tier: p.ring,
           homeX: p.x,
           homeY: p.y,
-          stolenCargo: [{ id: 'alloys', quality: qualityForRing(p.ring), amount: rng.int(1, 2) }],
+          stolenCargo:
+            rng.next() < 0.35
+              ? [{ id: 'alloys', quality: qualityForRing(p.ring), amount: 1 }]
+              : [],
         }),
       );
       return;
@@ -468,17 +538,17 @@ function maintainAmbientEnemies(
   const neutralCount = state.enemies.filter((e) => e.disposition === 'neutral').length;
 
   const ring = rng.int(1, 4);
-  const minR = ring === 1 ? 580 : 1150 + (ring - 2) * 850;
-  const maxR = ring === 1 ? 860 : 1650 + (ring - 2) * 880;
+  const minR = ring === 1 ? 660 : 1200 + (ring - 2) * 850;
+  const maxR = ring === 1 ? 900 : 1700 + (ring - 2) * 880;
   const angle = rng.range(0, Math.PI * 2);
   const r = rng.range(minR, maxR);
   const x = Math.round(Math.cos(angle) * r);
   const y = Math.round(Math.sin(angle) * r);
 
   const nearPl = findNearestPlayer(state, x, y);
-  if (nearPl && nearPl.dist < 620) return;
+  if (nearPl && nearPl.dist < 900) return;
 
-  if (friendlyCount < 3) {
+  if (friendlyCount < 2) {
     const isPatrol = rng.next() < 0.45;
     const dest = pickRandomPort(state, rng);
     const factionShort = state.playerFaction.name.split(' ')[0] || 'Frontier';
@@ -508,19 +578,21 @@ function maintainAmbientEnemies(
         homeY: y,
         destX: dest.x,
         destY: dest.y,
-        stolenCargo: [
-          {
-            id: rng.pick(['silica', 'helium', 'alloys'] as const),
-            quality: qualityForRing(ring),
-            amount: rng.int(2, 4),
-          },
-        ],
+        stolenCargo: isPatrol
+          ? []
+          : [
+              {
+                id: rng.pick(['silica', 'helium', 'alloys'] as const),
+                quality: qualityForRing(ring),
+                amount: rng.int(1, 2),
+              },
+            ],
       }),
     );
     return;
   }
 
-  if (neutralCount < 5) {
+  if (neutralCount < 3) {
     const dest = pickRandomPort(state, rng);
     const hp = 80 + ring * 22;
     const maxShield = 22 + ring * 6;
@@ -551,12 +623,27 @@ function maintainAmbientEnemies(
           {
             id: rng.pick(['silica', 'helium', 'biospice', 'aether', 'alloys'] as const),
             quality: qualityForRing(ring),
-            amount: rng.int(2, 4),
+            amount: rng.int(1, 2),
           },
         ],
       }),
     );
     return;
+  }
+
+  // Keep Ring 1 safe for starting players: max 1 Ring 1 hostile and far from homeworld
+  const homeworld = state.planets[0];
+  if (homeworld && Math.hypot(x - homeworld.x, y - homeworld.y) < 800) {
+    return;
+  }
+  if (ring === 1) {
+    const ring1Hostiles = state.enemies.filter(
+      (e) =>
+        e.disposition === 'hostile' &&
+        e.kind !== 'defense_ship' &&
+        Math.hypot(e.x, e.y) <= 1050,
+    ).length;
+    if (ring1Hostiles >= 1) return;
   }
 
   const dest = pickRandomPort(state, rng);
@@ -565,29 +652,30 @@ function maintainAmbientEnemies(
   );
   const classRoll = rng.next();
 
-  if (ring >= 3 && !hasDreadnought && classRoll < 0.14) {
+  if (ring >= 3 && !hasDreadnought && classRoll < 0.12) {
     state.enemies.push(createDreadnoughtShip(rng, nextId, ring, x, y, dest));
     return;
   }
 
-  if (classRoll < 0.34 && nonDefenseCount <= 19) {
-    state.enemies.push(...createPackSquad(rng, nextId, ring, x, y, dest, 3));
+  if (ring >= 2 && classRoll < 0.28 && nonDefenseCount <= 10) {
+    const packCount = ring >= 3 ? 3 : 2;
+    state.enemies.push(...createPackSquad(rng, nextId, ring, x, y, dest, packCount));
     return;
   }
 
-  if (classRoll < 0.56) {
+  if (ring >= 2 && classRoll < 0.5) {
     state.enemies.push(createScoutShip(rng, nextId, ring, x, y, dest));
     return;
   }
 
   const isSmuggler = ring >= 2 && rng.next() < 0.35;
-  const hasAoeShield = !isSmuggler && ring >= 2 && rng.next() < 0.28;
-  const usesMissile = !isSmuggler && ring >= 2 && !hasAoeShield && rng.next() < 0.35;
-  const hp = 60 + ring * 42;
+  const hasAoeShield = !isSmuggler && ring >= 2 && rng.next() < 0.25;
+  const usesMissile = !isSmuggler && ring >= 2 && !hasAoeShield && rng.next() < 0.3;
+  const hp = ring === 1 ? 52 : 58 + ring * 38;
   const maxShield = isSmuggler
-    ? 20 + ring * 8
+    ? 18 + ring * 7
     : hasAoeShield
-      ? 24 + ring * 10
+      ? 22 + ring * 9
       : 0;
 
   state.enemies.push(
@@ -597,7 +685,7 @@ function maintainAmbientEnemies(
       kind: isSmuggler ? 'smuggler' : 'bandit',
       weaponArchetype: usesMissile ? 'missile' : 'pulse',
       aoeShieldRadius: hasAoeShield ? 95 : undefined,
-      aoeShieldDps: hasAoeShield ? 10 + ring * 3 : undefined,
+      aoeShieldDps: hasAoeShield ? 9 + ring * 3 : undefined,
       faction: 'bandit',
       disposition: 'hostile',
       provoked: false,
@@ -606,24 +694,24 @@ function maintainAmbientEnemies(
       angle: angle + Math.PI,
       hp,
       maxShield,
-      speed: 145 + ring * 12,
-      damage: 7 + ring * 4,
-      range: usesMissile ? 400 : 330,
-      fireRate: usesMissile ? 1.0 : 1.35,
-      fireCooldown: 0.5,
+      speed: ring === 1 ? 135 : 142 + ring * 10,
+      damage: ring === 1 ? 5 : 6 + ring * 3,
+      range: usesMissile ? 390 : 320,
+      fireRate: ring === 1 ? 1.0 : usesMissile ? 0.95 : 1.25,
+      fireCooldown: 0.55,
       tier: ring,
       homeX: x,
       homeY: y,
       destX: dest.x,
       destY: dest.y,
       stolenCargo: isSmuggler
-        ? [{ id: 'contraband', amount: rng.int(1, 2) }]
-        : rng.next() < 0.25
+        ? [{ id: 'contraband', amount: 1 }]
+        : rng.next() < 0.2
           ? [
               {
                 id: rng.pick(['silica', 'helium', 'alloys'] as const),
                 quality: qualityForRing(ring),
-                amount: rng.int(1, 2),
+                amount: 1,
               },
             ]
           : [],
@@ -1035,6 +1123,8 @@ export function tickCombat(
 
       let targetX: number | null = null;
       let targetY: number | null = null;
+      let targetVx = 0;
+      let targetVy = 0;
       let targetId: string | undefined;
 
       if (player.input.focusEnemyId) {
@@ -1050,6 +1140,8 @@ export function tickCombat(
         ) {
           targetX = focused.x;
           targetY = focused.y;
+          targetVx = focused.vx;
+          targetVy = focused.vy;
           targetId = focused.id;
         }
       }
@@ -1075,6 +1167,8 @@ export function tickCombat(
         if (nearestEnemy) {
           targetX = nearestEnemy.x;
           targetY = nearestEnemy.y;
+          targetVx = nearestEnemy.vx;
+          targetVy = nearestEnemy.vy;
           targetId = nearestEnemy.id;
         }
       }
@@ -1095,11 +1189,24 @@ export function tickCombat(
         if (nearestPlanet) {
           targetX = nearestPlanet.x;
           targetY = nearestPlanet.y;
+          targetVx = 0;
+          targetVy = 0;
         }
       }
 
       if (targetX !== null && targetY !== null) {
-        const aim = Math.atan2(targetY - player.y, targetX - player.x);
+        const aim =
+          archKey === 'missile'
+            ? Math.atan2(targetY - player.y, targetX - player.x)
+            : computeInterceptAim(
+                player.x,
+                player.y,
+                targetX,
+                targetY,
+                targetVx,
+                targetVy,
+                projSpeed,
+              );
         const ttl = (range * 1.18) / projSpeed;
 
         if (archKey === 'flak') {
@@ -1201,11 +1308,16 @@ export function tickCombat(
       }
 
       if (nearestEnemy) {
-        const aim = Math.atan2(
-          nearestEnemy.y - planet.y,
-          nearestEnemy.x - planet.x,
-        );
         const speed = 560;
+        const aim = computeInterceptAim(
+          planet.x,
+          planet.y,
+          nearestEnemy.x,
+          nearestEnemy.y,
+          nearestEnemy.vx,
+          nearestEnemy.vy,
+          speed,
+        );
         const dmg = Math.round(spec.turretDamage * (hasColDef ? 1.35 : 1.0));
         const ttl = (range * 1.15) / speed;
         const offsets = spec.bolts >= 2 ? [-0.08, 0.08] : [0];
@@ -1281,13 +1393,25 @@ export function tickCombat(
           desiredVx = -(dx / d) * enemy.speed * 0.55;
           desiredVy = -(dy / d) * enemy.speed * 0.55;
         } else {
-          desiredVx = (-dy / d) * enemy.speed * 0.7;
-          desiredVy = (dx / d) * enemy.speed * 0.7;
+          desiredVx = (-dy / d) * enemy.speed * 0.6;
+          desiredVy = (dx / d) * enemy.speed * 0.6;
         }
 
         if (d <= enemy.range && enemy.fireCooldown <= 0) {
           const arch = enemy.weaponArchetype ?? 'pulse';
           const pSpeed = arch === 'missile' ? 420 : arch === 'rail' ? 820 : 580;
+          const shotAngle =
+            arch === 'missile'
+              ? aimAngle
+              : computeInterceptAim(
+                  enemy.x,
+                  enemy.y,
+                  target.x,
+                  target.y,
+                  target.vx,
+                  target.vy,
+                  pSpeed,
+                );
           state.projectiles.push({
             id: nextId('proj'),
             ownerId: enemy.id,
@@ -1295,10 +1419,10 @@ export function tickCombat(
             fromFriendlyPlanet: true,
             faction: 'player',
             archetype: arch,
-            x: enemy.x + Math.cos(aimAngle) * 14,
-            y: enemy.y + Math.sin(aimAngle) * 14,
-            vx: Math.cos(aimAngle) * pSpeed,
-            vy: Math.sin(aimAngle) * pSpeed,
+            x: enemy.x + Math.cos(shotAngle) * 14,
+            y: enemy.y + Math.sin(shotAngle) * 14,
+            vx: Math.cos(shotAngle) * pSpeed,
+            vy: Math.sin(shotAngle) * pSpeed,
             damage: enemy.damage,
             ttl: (enemy.range * 1.25) / pSpeed,
             targetId: arch === 'missile' ? target.id : undefined,
@@ -1605,8 +1729,8 @@ export function tickCombat(
           } else {
             const strafeDir =
               enemy.kind === 'bounty' || enemy.kind === 'mercenary' ? 1 : -1;
-            desiredVx = (-dy / d) * enemy.speed * 0.75 * strafeDir;
-            desiredVy = (dx / d) * enemy.speed * 0.75 * strafeDir;
+            desiredVx = (-dy / d) * enemy.speed * 0.55 * strafeDir;
+            desiredVy = (dx / d) * enemy.speed * 0.55 * strafeDir;
           }
 
           if (d <= enemy.range && enemy.fireCooldown <= 0) {
@@ -1737,6 +1861,8 @@ export function tickCombat(
       }
     }
 
+    const prevX = proj.x;
+    const prevY = proj.y;
     proj.x += proj.vx * dt;
     proj.y += proj.vy * dt;
 
@@ -1761,9 +1887,9 @@ export function tickCombat(
             : enemy.kind === 'bounty'
               ? 24
               : enemy.enemyClass === 'scout'
-                ? 14
-                : 18;
-        if (Math.hypot(proj.x - enemy.x, proj.y - enemy.y) <= hitRadius) {
+                ? 15
+                : 19;
+        if (distPointToSegment(enemy.x, enemy.y, prevX, prevY, proj.x, proj.y) <= hitRadius) {
           consumed = true;
           enemy.shieldCooldown = 4.5;
           if (enemy.disposition !== 'hostile') {
@@ -1824,7 +1950,7 @@ export function tickCombat(
         for (let mi = state.mines.length - 1; mi >= 0; mi--) {
           const mine = state.mines[mi];
           if (mine.owner === 'player') continue;
-          if (Math.hypot(proj.x - mine.x, proj.y - mine.y) <= 18) {
+          if (distPointToSegment(mine.x, mine.y, prevX, prevY, proj.x, proj.y) <= 18) {
             consumed = true;
             mine.hp -= proj.damage;
             if (mine.hp <= 0) {
@@ -1849,7 +1975,7 @@ export function tickCombat(
           if (planet.owner !== 'bandit' || planet.defenseHp <= 0) {
             continue;
           }
-          if (Math.hypot(proj.x - planet.x, proj.y - planet.y) <= planet.radius + 8) {
+          if (distPointToSegment(planet.x, planet.y, prevX, prevY, proj.x, proj.y) <= planet.radius + 8) {
             planet.defenseHp = Math.max(0, planet.defenseHp - proj.damage);
             consumed = true;
             if (planet.defenseHp <= 0) {
@@ -1871,7 +1997,7 @@ export function tickCombat(
       for (const player of players) {
         if (!player.alive) continue;
         if (player.faction === proj.faction && !shooter?.provoked) continue;
-        if (Math.hypot(proj.x - player.x, proj.y - player.y) <= 18) {
+        if (distPointToSegment(player.x, player.y, prevX, prevY, proj.x, proj.y) <= 18) {
           consumed = true;
           player.shieldCooldown = 4.0;
           let rem = proj.damage;
@@ -1903,7 +2029,7 @@ export function tickCombat(
       if (!consumed) {
         for (const defShip of state.enemies) {
           if (defShip.kind !== 'defense_ship' || defShip.hp <= 0) continue;
-          if (Math.hypot(proj.x - defShip.x, proj.y - defShip.y) <= 18) {
+          if (distPointToSegment(defShip.x, defShip.y, prevX, prevY, proj.x, proj.y) <= 18) {
             consumed = true;
             defShip.shieldCooldown = 4.0;
             let rem = proj.damage;

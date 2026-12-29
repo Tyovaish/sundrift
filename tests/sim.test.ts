@@ -3,7 +3,6 @@ import {
   COLONY_STORAGE_CAP,
   FACTION_ICON_PRESETS,
   PLANET_COUNT,
-  QUANTUM_RELIC_RP_VALUE,
   RAW_RESOURCES,
   addCargo,
   cloneCargo,
@@ -39,6 +38,7 @@ import {
   getCargoUsed,
   getPartSalvageYield,
 } from '../src/sim/lootGen';
+import { getScienceBranchSwitchCost, getTechProgress } from '../src/sim/techTree';
 
 const V4_FOCUSES: ColonyFocus[] = [
   'harvesting',
@@ -368,7 +368,7 @@ describe('SUNDRIFT V4 Core Simulation', () => {
       expect(lowSell).toBeLessThan(normSell);
       expect(normSell).toBeLessThan(highSell);
 
-      // Clear cargo and verify quick station cargo preview + Sell All + Relic->RP
+      // Clear cargo and verify quick station cargo preview + Sell All + Relic -> Credits
       player.cargo = emptyCargo();
       addCargo(player.cargo, 'silica', 5, 'normal');
       addCargo(player.cargo, 'silica', 2, 'high');
@@ -376,7 +376,8 @@ describe('SUNDRIFT V4 Core Simulation', () => {
       const preview = getStationCargoPreview(state, station, player);
       expect(preview.totalSellValue).toBe(normSell * 5 + highSell * 2);
       expect(preview.relicsHeld).toBe(2);
-      expect(preview.relicRpValue).toBe(2 * QUANTUM_RELIC_RP_VALUE);
+      expect(preview.relicCreditValue).toBe(2 * preview.relicUnitPrice);
+      expect(preview.relicUnitPrice).toBeGreaterThan(0);
 
       const creditsBeforeSellAll = player.credits;
       engine.dispatch({
@@ -388,21 +389,109 @@ describe('SUNDRIFT V4 Core Simulation', () => {
       expect(getResourceCount(player.cargo, 'silica')).toBe(0);
       expect(player.cargo.relics).toBe(2);
 
-      // Exchange Quantum Relics for Research Points at Trade Station
-      const rpBefore = player.researchPoints;
+      // Convert Quantum Relics into Credits at Trade Station
+      const creditsBeforeRelicSell = player.credits;
       engine.dispatch({
-        type: 'exchange_relics_for_rp',
+        type: 'trade_resource',
         playerId: player.id,
         locationId: station.id,
+        resourceId: 'relics',
         amount: 2,
+        action: 'sell',
       });
       expect(player.cargo.relics).toBe(0);
-      expect(player.researchPoints).toBe(rpBefore + 2 * QUANTUM_RELIC_RP_VALUE);
+      expect(player.credits).toBe(creditsBeforeRelicSell + 2 * preview.relicUnitPrice);
+
+      // Over-time orbital SELL ALL streams sellable cargo gradually and preserves Quantum Relics
+      player.cargo = emptyCargo();
+      addCargo(player.cargo, 'silica', 8, 'normal');
+      addCargo(player.cargo, 'relics', 3);
+      const creditsBeforeStream = player.credits;
+      engine.dispatch({
+        type: 'toggle_station_sell',
+        playerId: player.id,
+        stationId: station.id,
+      });
+      expect(player.sellingStationId).toBe(station.id);
+      expect(getResourceCount(player.cargo, 'silica')).toBe(8);
+
+      // Mid-stream after 0.5s: partial sale
+      for (let i = 0; i < 10; i++) engine.step(0.05);
+      const midSilica = getResourceCount(player.cargo, 'silica');
+      expect(midSilica).toBeLessThan(8);
+      expect(midSilica).toBeGreaterThan(0);
+      expect(player.credits).toBeGreaterThan(creditsBeforeStream);
+
+      // Finish streaming -> all silica sold, Relics untouched, beam automatically clears
+      for (let i = 0; i < 120; i++) engine.step(0.05);
+      expect(getResourceCount(player.cargo, 'silica')).toBe(0);
+      expect(player.cargo.relics).toBe(3);
+      expect(player.sellingStationId).toBeNull();
+    });
+
+    it('blocks buying ore on neutral worlds and unselected Harvesting colonies until a harvest ore is chosen', () => {
+      const state = createInitialGameState(makeTestFaction(), 609);
+      const engine = new GameEngine(state);
+      const player = state.players[state.localPlayerId];
+      const neutral = state.planets.find((p) => p.owner === 'neutral')!;
+      neutral.probed = true;
+      neutral.discovered = true;
+      neutral.deposits.silica = { probability: 0.7, purity: 'normal' };
+
+      player.x = neutral.x;
+      player.y = neutral.y;
+      player.credits = 2000;
+      addCargo(player.cargo, 'alloys', 10, 'normal');
+
+      // Neutral world blocks ore purchases
+      expect(canBuyResourceAtPlanet(neutral, 'silica', 'normal')).toBe(false);
+      const creditsBeforeNeutral = player.credits;
+      engine.dispatch({
+        type: 'buy_harvest_conversion',
+        playerId: player.id,
+        planetId: neutral.id,
+        resourceId: 'silica',
+        bidTier: 'standard',
+        amount: 3,
+      });
+      expect(player.credits).toBe(creditsBeforeNeutral);
+
+      // Newly colonized Harvesting colony starts with harvestResources = [] and still blocks buying ore
+      engine.dispatch({
+        type: 'colonize_planet',
+        playerId: player.id,
+        planetId: neutral.id,
+        focus: 'harvesting',
+      });
+      expect(neutral.owner).toBe('player');
+      expect(neutral.harvestResources).toEqual([]);
+      expect(canBuyResourceAtPlanet(neutral, 'silica', 'normal')).toBe(false);
+
+      const creditsBeforeUnselected = player.credits;
+      engine.dispatch({
+        type: 'buy_harvest_conversion',
+        playerId: player.id,
+        planetId: neutral.id,
+        resourceId: 'silica',
+        bidTier: 'standard',
+        amount: 3,
+      });
+      expect(player.credits).toBe(creditsBeforeUnselected);
+
+      // Selecting silica unlocks ore purchasing
+      engine.dispatch({
+        type: 'toggle_harvest_resource',
+        playerId: player.id,
+        planetId: neutral.id,
+        resourceId: 'silica',
+      });
+      expect(neutral.harvestResources).toEqual(['silica']);
+      expect(canBuyResourceAtPlanet(neutral, 'silica', 'normal')).toBe(true);
     });
   });
 
-  describe('Over-Time Colony Extraction, Storage Caps, Lv 3 Dual-Harvest, Switch Penalty & Zero Upkeep', () => {
-    it('streams cargo gradually over time when toggling extraction (never auto-extracts) and stops on toggle off or leaving orbit', () => {
+  describe('Over-Time Colony Extraction & Deposit, Storage Caps, Lv 3 Dual-Harvest, Switch Penalty & Zero Upkeep', () => {
+    it('streams cargo gradually over time when toggling extraction (never auto-extracts) and supports over-time quick deposit into planetary storage', () => {
       const state = createInitialGameState(makeTestFaction(), 651);
       const engine = new GameEngine(state);
       const player = state.players[state.localPlayerId];
@@ -439,6 +528,7 @@ describe('SUNDRIFT V4 Core Simulation', () => {
       const midTransfer = getResourceCount(player.cargo, 'silica', 'high');
       expect(midTransfer).toBeGreaterThan(0);
       expect(midTransfer).toBeLessThan(10);
+      expect(player.mercenaryHeat).toBeGreaterThan(0);
 
       // Toggle extraction OFF stops beaming
       engine.dispatch({
@@ -462,7 +552,33 @@ describe('SUNDRIFT V4 Core Simulation', () => {
         engine.step(0.05);
       }
       expect(getResourceCount(player.cargo, 'silica', 'high')).toBeGreaterThanOrEqual(10);
-      expect(player.mercenaryHeat).toBeGreaterThan(0);
+
+      // Over-time quick deposit streams cargo back into planetary storage gradually
+      homeworld.stockpile = emptyCargo();
+      player.cargo = emptyCargo();
+      addCargo(player.cargo, 'silica', 8, 'high');
+      addCargo(player.cargo, 'contraband', 2); // contraband is NOT deposited into colonies
+
+      engine.dispatch({
+        type: 'toggle_deposit',
+        playerId: player.id,
+        planetId: homeworld.id,
+      });
+      expect(player.depositingPlanetId).toBe(homeworld.id);
+      expect(getResourceCount(player.cargo, 'silica', 'high')).toBe(8);
+
+      // Step 0.5s -> partial deposit
+      for (let i = 0; i < 10; i++) engine.step(0.05);
+      const midDeposited = getResourceCount(homeworld.stockpile, 'silica', 'high');
+      expect(midDeposited).toBeGreaterThan(0);
+      expect(midDeposited).toBeLessThan(8);
+
+      // Finish deposit -> all silica deposited, contraband untouched, beam stops
+      for (let i = 0; i < 120; i++) engine.step(0.05);
+      expect(getResourceCount(player.cargo, 'silica', 'high')).toBe(0);
+      expect(getResourceCount(homeworld.stockpile, 'silica', 'high')).toBeGreaterThanOrEqual(8);
+      expect(player.cargo.contraband).toBe(2);
+      expect(player.depositingPlanetId).toBeNull();
     });
 
     it('halts colony production when storage cap is reached, expands cap with level, charges zero ongoing upkeep, and supports Lv 3 dual-harvest + switch penalty/reset', () => {
@@ -932,20 +1048,73 @@ describe('SUNDRIFT V4 Core Simulation', () => {
       expect(events.some((e) => e.kind === 'alert')).toBe(true);
     });
 
-    it('expands weapon slots to 2 and increases maxEnergy when unlocking ship_twin_guns', () => {
+    it('expands weapon slots to 2 and increases maxEnergy when unlocking ship_twin_guns via a Science colony using Quantum Relics', () => {
       const state = createInitialGameState(makeTestFaction('anvil', 'Iron Guild'), 808);
       const engine = new GameEngine(state);
       const player = state.players[state.localPlayerId];
-
-      player.researchPoints = 100;
+      const sci = state.planets[0];
+      sci.focus = 'science';
+      sci.scienceBranch = null;
+      sci.scienceTargetTechId = null;
+      sci.stockpile = emptyCargo();
+      player.x = sci.x;
+      player.y = sci.y;
       player.credits = 1000;
 
       const statsBefore = computeShipStats(player, state.unlockedTechs);
       expect(statsBefore.weaponSlots).toBe(1);
 
-      engine.dispatch({ type: 'unlock_tech', playerId: player.id, techId: 'ship_twin_guns' });
+      // First branch pick is free
+      expect(getScienceBranchSwitchCost(sci)).toBe(0);
+      engine.dispatch({
+        type: 'set_science_branch',
+        playerId: player.id,
+        planetId: sci.id,
+        branch: 'colony',
+      });
+      expect(sci.scienceBranch).toBe('colony');
+      expect(player.credits).toBe(1000);
+
+      // Switching branch to 'ship' costs credits
+      const switchCost = getScienceBranchSwitchCost(sci);
+      expect(switchCost).toBeGreaterThan(0);
+      engine.dispatch({
+        type: 'set_science_branch',
+        playerId: player.id,
+        planetId: sci.id,
+        branch: 'ship',
+      });
+      expect(sci.scienceBranch).toBe('ship');
+      expect(player.credits).toBe(1000 - switchCost);
+
+      // Select ship_twin_guns (costRelics = 2), deposit 1 QRL -> auto-feeds progress to 1/2
+      engine.dispatch({
+        type: 'set_science_target',
+        playerId: player.id,
+        planetId: sci.id,
+        techId: 'ship_twin_guns',
+      });
+      addCargo(player.cargo, 'relics', 2);
+      engine.dispatch({
+        type: 'deposit_colony_cargo',
+        playerId: player.id,
+        planetId: sci.id,
+        resourceId: 'relics',
+        amount: 1,
+      });
+      expect(getTechProgress(state, 'ship_twin_guns')).toBe(1);
+      expect(state.unlockedTechs).not.toContain('ship_twin_guns');
+
+      // Quick-fund remaining 1 QRL from ship hold -> unlocks tech
+      engine.dispatch({
+        type: 'fund_science_research',
+        playerId: player.id,
+        planetId: sci.id,
+      });
 
       expect(state.unlockedTechs).toContain('ship_twin_guns');
+      expect(player.cargo.relics).toBe(0);
+      expect(sci.scienceTargetTechId).toBeNull();
       expect(player.loadout.weapon).toHaveLength(2);
       const statsAfterUnlock = computeShipStats(player, state.unlockedTechs);
       expect(statsAfterUnlock.weaponSlots).toBe(2);

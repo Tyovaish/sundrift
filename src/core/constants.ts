@@ -14,6 +14,7 @@ import type {
   RawResourceId,
   ResourceId,
   ResourceQuality,
+  TechBranch,
   TechNodeDef,
   WeaponArchetype,
 } from './types';
@@ -253,7 +254,7 @@ export const COLONY_FOCUSES: Record<
   science: {
     name: 'Science',
     short: 'Science',
-    desc: 'Synthesizes Quantum Relics from base resources & alloys — higher quality inputs yield higher generation odds.',
+    desc: 'Synthesizes Quantum Relics from ores & alloys and researches a selected Tech Tree using Quantum Relics.',
     color: '#88b7c4',
   },
   manufacturing: {
@@ -278,6 +279,34 @@ export const HARVEST_SLOTS_BY_TIER: Record<number, number> = {
 
 export const FOCUS_SWITCH_BASE_COST = 150; // total = 150 + ring * 75 CR, resets colonyTier to 1
 
+export const SCIENCE_BRANCH_SWITCH_BASE_COST = 120; // total = 120 + ring * 50 CR when changing a Science colony's tech tree focus
+
+export const TECH_BRANCH_ORDER: TechBranch[] = ['colony', 'ship', 'relay'];
+
+export const TECH_BRANCH_META: Record<
+  TechBranch,
+  { name: string; short: string; desc: string; color: string }
+> = {
+  colony: {
+    name: 'Extraction & Colony',
+    short: 'Extraction',
+    desc: 'Boosts harvesting yield, automated routes, orbital defenses, refining, and manufacturing.',
+    color: '#7ea88e',
+  },
+  ship: {
+    name: 'Ship Systems',
+    short: 'Ship',
+    desc: 'Unlocks extra weapon, storage, and utility hardpoints, reactor energy, fuel, and advanced probes.',
+    color: '#e8a863',
+  },
+  relay: {
+    name: 'Relay & Navigation',
+    short: 'Relay',
+    desc: 'Expands deep-space sensors, unlocks Subspace Relay warping, faster convoys, and stealth transponders.',
+    color: '#88b7c4',
+  },
+};
+
 export const REFINING_MAX_QUALITY: Record<number, ResourceQuality> = {
   1: 'low',
   2: 'normal',
@@ -289,8 +318,6 @@ export const MANUFACTURING_MAX_QUALITY: Record<number, ResourceQuality> = {
   2: 'normal',
   3: 'high',
 };
-
-export const QUANTUM_RELIC_RP_VALUE = 25; // RP earned per Quantum Relic traded at Trade Stations
 
 export interface HarvestBidSpec {
   id: 'standard' | 'overclocked';
@@ -575,14 +602,13 @@ export const BIOME_PALETTES: Record<
 };
 
 export const TECH_TREE: TechNodeDef[] = [
-  // Colony Branch
+  // Extraction & Colony Branch
   {
     id: 'col_drills',
     branch: 'colony',
     name: 'Deep Core Harvesters',
     description: '+35% colony harvesting yield & probability boost.',
-    costRp: 25,
-    costCredits: 180,
+    costRelics: 2,
     requires: [],
     tier: 1,
   },
@@ -591,8 +617,7 @@ export const TECH_TREE: TechNodeDef[] = [
     branch: 'colony',
     name: 'Automated Logistics',
     description: '+2 maximum active Trade, Refining & Manufacturing routes.',
-    costRp: 45,
-    costCredits: 320,
+    costRelics: 4,
     requires: ['col_drills'],
     tier: 2,
   },
@@ -601,8 +626,7 @@ export const TECH_TREE: TechNodeDef[] = [
     branch: 'colony',
     name: 'Orbital Defense Grid',
     description: 'Colonies gain +60% defense HP, stronger turrets, and tougher defense ships.',
-    costRp: 65,
-    costCredits: 480,
+    costRelics: 5,
     requires: ['col_drills'],
     tier: 2,
   },
@@ -611,8 +635,7 @@ export const TECH_TREE: TechNodeDef[] = [
     branch: 'colony',
     name: 'Catalytic Refineries',
     description: '+40% Refining alloy output & faster Quantum Relic synthesis.',
-    costRp: 85,
-    costCredits: 600,
+    costRelics: 7,
     requires: ['col_logistics'],
     tier: 3,
   },
@@ -621,8 +644,7 @@ export const TECH_TREE: TechNodeDef[] = [
     branch: 'colony',
     name: 'Precision Manufacturing',
     description: 'Manufacturing crates gain +10% bonus rarity odds and +25% vault capacity.',
-    costRp: 110,
-    costCredits: 820,
+    costRelics: 9,
     requires: ['col_defense'],
     tier: 3,
   },
@@ -633,8 +655,16 @@ export const TECH_TREE: TechNodeDef[] = [
     branch: 'ship',
     name: 'Twin Weapon Hardpoint',
     description: 'Unlocks a 2nd Weapon slot and +4 Max Ship Energy.',
-    costRp: 30,
-    costCredits: 220,
+    costRelics: 2,
+    requires: [],
+    tier: 1,
+  },
+  {
+    id: 'ship_hyperfuel',
+    branch: 'ship',
+    name: 'Hyper-Fuel Refining',
+    description: '+40% Hyper-Fuel capacity, +45% fuel regen, and +3 Max Ship Energy.',
+    costRelics: 3,
     requires: [],
     tier: 1,
   },
@@ -643,28 +673,16 @@ export const TECH_TREE: TechNodeDef[] = [
     branch: 'ship',
     name: 'Expanded Reactor Frame',
     description: 'Unlocks 2nd Storage & 2nd Utility slots and +6 Max Ship Energy.',
-    costRp: 50,
-    costCredits: 360,
+    costRelics: 5,
     requires: ['ship_twin_guns'],
     tier: 2,
-  },
-  {
-    id: 'ship_hyperfuel',
-    branch: 'ship',
-    name: 'Hyper-Fuel Refining',
-    description: '+40% Hyper-Fuel capacity, +45% fuel regen, and +3 Max Ship Energy.',
-    costRp: 55,
-    costCredits: 380,
-    requires: [],
-    tier: 1,
   },
   {
     id: 'ship_probes',
     branch: 'ship',
     name: 'Multi-Spectrum Probes',
-    description: 'Probing reveals wider fog and grants +15 bonus RP per world.',
-    costRp: 75,
-    costCredits: 520,
+    description: 'Probing reveals wider fog and recovers +1 Quantum Relic per surveyed world.',
+    costRelics: 5,
     requires: ['ship_hyperfuel'],
     tier: 2,
   },
@@ -673,8 +691,7 @@ export const TECH_TREE: TechNodeDef[] = [
     branch: 'ship',
     name: 'Tri-Weapon Reactor Core',
     description: 'Unlocks a 3rd Weapon hardpoint and +8 Max Ship Energy.',
-    costRp: 120,
-    costCredits: 950,
+    costRelics: 9,
     requires: ['ship_hull_frame'],
     tier: 3,
   },
@@ -685,8 +702,7 @@ export const TECH_TREE: TechNodeDef[] = [
     branch: 'relay',
     name: 'Deep Space Sensors',
     description: '+65% Fog-of-War reveal radius around your ship and colonies.',
-    costRp: 25,
-    costCredits: 160,
+    costRelics: 2,
     requires: [],
     tier: 1,
   },
@@ -695,8 +711,7 @@ export const TECH_TREE: TechNodeDef[] = [
     branch: 'relay',
     name: 'Subspace Relay Network',
     description: 'Allows building Relay Beacons at colonies to fast-travel across space.',
-    costRp: 55,
-    costCredits: 420,
+    costRelics: 4,
     requires: ['rel_sensors'],
     tier: 2,
   },
@@ -705,8 +720,7 @@ export const TECH_TREE: TechNodeDef[] = [
     branch: 'relay',
     name: 'Long-Haul Convoys',
     description: '+50% courier speed & +25% supply-chain route yield.',
-    costRp: 80,
-    costCredits: 580,
+    costRelics: 7,
     requires: ['rel_network'],
     tier: 3,
   },
@@ -715,8 +729,7 @@ export const TECH_TREE: TechNodeDef[] = [
     branch: 'relay',
     name: 'Stealth Transponders',
     description: '-50% Bandit/Mercenary ambush chance & +15% Contraband value.',
-    costRp: 95,
-    costCredits: 700,
+    costRelics: 8,
     requires: ['rel_network'],
     tier: 3,
   },
@@ -731,10 +744,10 @@ export const ESCORT_CLEAR_COST = 140;
 export const MIN_STEALTH_FACTOR = 0.35;
 
 export const ENEMY_CLASS_VISION: Record<EnemyClass, number> = {
-  scout: 255,
-  pack: 280,
-  standard: 310,
-  dreadnought: 365,
+  scout: 235,
+  pack: 260,
+  standard: 285,
+  dreadnought: 345,
 };
 
 export interface PlanetDefenseLevelSpec {

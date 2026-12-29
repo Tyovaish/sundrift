@@ -229,7 +229,7 @@ export function attackRouteCourier(
       {
         id: route.resourceId,
         quality: route.quality ?? qualityForRing(tier),
-        amount: 6 + rng.int(2, 6),
+        amount: rng.int(3, 5),
       },
     ],
   });
@@ -295,13 +295,16 @@ function spawnRouteRaid(
       homeX: pos.x,
       homeY: pos.y,
       routeRaidId: route.id,
-      stolenCargo: [
-        {
-          id: route.resourceId,
-          quality: route.quality ?? qualityForRing(tier),
-          amount: rng.int(1, 3),
-        },
-      ],
+      stolenCargo:
+        i === 0
+          ? [
+              {
+                id: route.resourceId,
+                quality: route.quality ?? qualityForRing(tier),
+                amount: 1,
+              },
+            ]
+          : [],
     });
     state.enemies.push(raider);
   }

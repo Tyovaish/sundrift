@@ -221,8 +221,8 @@ body {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  padding: 7px 10px;
+  gap: 3.5px;
+  padding: 6px 9px;
   border-radius: var(--radius-md);
   background: var(--bg-slate-soft);
   backdrop-filter: blur(12px);
@@ -233,22 +233,26 @@ body {
 
 .stat-meter {
   display: grid;
-  grid-template-columns: 34px 1fr 34px;
+  grid-template-columns: 34px 1fr 52px;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
 }
 
 .meter-label {
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 9.5px;
   font-weight: 600;
   letter-spacing: 0.06em;
   color: var(--muted);
 }
 
+.meter-label.shield-lbl {
+  color: var(--ice);
+}
+
 .meter-track {
   position: relative;
-  height: 8px;
+  height: 7px;
   border-radius: 999px;
   background: rgba(10, 12, 20, 0.72);
   border: 1px solid rgba(242, 231, 211, 0.08);
@@ -269,8 +273,7 @@ body {
 }
 
 .meter-fill.shield {
-  background: linear-gradient(90deg, rgba(136, 183, 196, 0.55) 0%, rgba(169, 212, 224, 0.8) 100%);
-  border-top: 1.5px solid rgba(226, 242, 247, 0.75);
+  background: linear-gradient(90deg, #5d8ea0 0%, var(--ice) 65%, #b8dce7 100%);
 }
 
 .meter-fill.fuel {
@@ -279,10 +282,15 @@ body {
 
 .meter-val {
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 10px;
   font-weight: 600;
   text-align: right;
   color: var(--cream);
+  white-space: nowrap;
+}
+
+.meter-val.ice {
+  color: #b8dce7;
 }
 
 .hud-actions-mini {
@@ -372,6 +380,10 @@ body {
   color: var(--sage);
 }
 
+.tel-v.ice {
+  color: var(--ice);
+}
+
 .tel-v.cream {
   color: var(--cream);
 }
@@ -417,7 +429,7 @@ body {
 .orbit-pill {
   position: absolute;
   left: 12px;
-  bottom: calc(82px + env(safe-area-inset-bottom));
+  bottom: calc(80px + env(safe-area-inset-bottom));
   z-index: 15;
   max-width: calc(100% - 104px);
   min-width: 176px;
@@ -442,6 +454,9 @@ body {
 }
 
 .orbit-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   font-family: var(--font-mono);
   font-size: 9px;
   font-weight: 600;
@@ -484,12 +499,12 @@ body {
 .thumb-actions {
   position: absolute;
   right: 12px;
-  bottom: calc(82px + env(safe-area-inset-bottom));
+  bottom: calc(16px + env(safe-area-inset-bottom));
   z-index: 15;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 10px;
+  gap: 9px;
 }
 
 .thumb-btn {
@@ -532,6 +547,12 @@ body {
   color: var(--cream);
 }
 
+.thumb-btn.deposit {
+  background: rgba(46, 38, 28, 0.92);
+  border-color: rgba(232, 168, 99, 0.58);
+  color: #f6dfc0;
+}
+
 .thumb-btn.boost {
   background: rgba(30, 34, 51, 0.92);
   border-color: var(--border-warm);
@@ -552,36 +573,38 @@ body {
 
 .thumb-btn-lbl {
   font-family: var(--font-mono);
-  font-size: 9px;
+  font-size: 8.5px;
   font-weight: 600;
   letter-spacing: 0.04em;
   line-height: 1;
 }
 
 /* ==========================================================================
-   Bottom Navigation Dock
+   Compact Bottom-Left Navigation Dock
    ========================================================================== */
 
 .bottom-nav {
   position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
+  left: 12px;
+  bottom: calc(14px + env(safe-area-inset-bottom));
   z-index: 15;
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 4px;
-  padding: 6px 8px max(8px, env(safe-area-inset-bottom));
-  background: rgba(20, 23, 34, 0.94);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 6px;
+  border-radius: 16px;
+  background: rgba(20, 23, 34, 0.92);
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
-  border-top: 1px solid var(--border-subtle);
+  border: 1px solid rgba(242, 231, 211, 0.16);
+  box-shadow: var(--shadow-soft);
 }
 
 .nav-tab {
   position: relative;
-  min-height: 48px;
-  padding: 6px 4px;
+  min-width: 58px;
+  min-height: 46px;
+  padding: 5px 10px;
   border-radius: 12px;
   border: 1px solid transparent;
   background: transparent;
@@ -590,14 +613,14 @@ body {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 3px;
+  gap: 2px;
   cursor: pointer;
   transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease, transform 90ms ease;
 }
 
 .nav-tab:hover {
   color: var(--cream);
-  background: rgba(242, 231, 211, 0.05);
+  background: rgba(242, 231, 211, 0.06);
 }
 
 .nav-tab:active {
@@ -624,10 +647,10 @@ body {
 
 .nav-badge {
   position: absolute;
-  top: 5px;
-  right: 8px;
-  min-width: 16px;
-  height: 16px;
+  top: 4px;
+  right: 5px;
+  min-width: 15px;
+  height: 15px;
   padding: 0 4px;
   border-radius: 999px;
   background: var(--sage);

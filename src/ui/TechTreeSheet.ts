@@ -1,7 +1,9 @@
-import { TECH_TREE } from '../core/constants';
-import type { GameState, PlayerShip, TechBranch, TechNodeDef } from '../core/types';
+import { TECH_BRANCH_META, TECH_BRANCH_ORDER, TECH_TREE } from '../core/constants';
+import type { GameState, Planet, PlayerShip, TechBranch, TechNodeDef } from '../core/types';
 import type { IGameTransport } from '../net/transport';
-import { canUnlockTech, hasTech } from '../sim/techTree';
+import { getColonyFocusIconSvg } from '../render/colonyIcons';
+import { getResourceIconSvg } from '../render/resourceIcons';
+import { getTechProgress, hasTech } from '../sim/techTree';
 
 function esc(value: string | number): string {
   return String(value)
@@ -12,6 +14,10 @@ function esc(value: string | number): string {
     .replace(/'/g, '&#39;');
 }
 
+/**
+ * Read-only Total Tech Overview embedded inside the Map hub.
+ * Tech research itself is assigned and funded at player Science colonies.
+ */
 export class TechTreeSheet {
   private container: HTMLElement | null = null;
   private activeBranch: TechBranch = 'colony';
@@ -39,6 +45,9 @@ export class TechTreeSheet {
     this.lastRenderMs = now;
     const prevScroll = container.scrollTop;
 
+    const scienceColonies = state.planets.filter(
+      (p) => p.owner === 'player' && p.focus === 'science',
+    );
     const nodes = TECH_TREE.filter((n) => n.branch === this.activeBranch);
     const tiers = Array.from(new Set(nodes.map((n) => n.tier))).sort((a, b) => a - b);
 
@@ -46,7 +55,7 @@ export class TechTreeSheet {
       .map((tier) => {
         const tierNodes = nodes.filter((n) => n.tier === tier);
         const cards = tierNodes
-          .map((node) => this.renderTechNode(state, player, node))
+          .map((node) => this.renderTechNode(state, scienceColonies, node))
           .join('');
         return `
           <div class="sd-section-hdr">Tier ${tier}</div>
@@ -55,58 +64,121 @@ export class TechTreeSheet {
       })
       .join('');
 
+    const sciSummaryHtml =
+      scienceColonies.length === 0
+        ? `<div class="sd-sub" style="margin-top:6px;">
+            No Science colonies online yet. Colonize a world with the <strong>Science</strong> specialization and dock there to choose a research tree and fund technologies with Quantum Relics.
+          </div>`
+        : `<div class="sd-stack" style="gap:6px;margin-top:8px;">
+            ${scienceColonies
+              .map((p) => {
+                const branchLabel = p.scienceBranch
+                  ? TECH_BRANCH_META[p.scienceBranch].short
+                  : 'Unassigned';
+                const targetNode = p.scienceTargetTechId
+                  ? TECH_TREE.find((t) => t.id === p.scienceTargetTechId)
+                  : null;
+                const progressStr = targetNode
+                  ? `${targetNode.name} (${getTechProgress(state, targetNode.id)}/${targetNode.costRelics} QRL)`
+                  : p.scienceBranch
+                    ? 'Select next tech at colony'
+                    : 'Choose focus tree at colony';
+                return `
+                  <div class="sd-between" style="padding:6px 8px;border-radius:9px;background:rgba(16,19,29,0.72);border:1px solid rgba(136,183,196,0.22);">
+                    <div class="sd-row" style="gap:6px;">
+                      ${getColonyFocusIconSvg('science', 14)}
+                      <div>
+                        <div style="font-size:12px;font-weight:600;color:#f2e7d3;">${esc(p.name)}</div>
+                        <div class="sd-sub" style="font-size:11px;">${esc(progressStr)}</div>
+                      </div>
+                    </div>
+                    <span class="sd-badge ${p.scienceBranch ? 'ice' : 'amber'}">${esc(branchLabel)}</span>
+                  </div>
+                `;
+              })
+              .join('')}
+          </div>`;
+
+    const branchTabs = TECH_BRANCH_ORDER.map((branch) => {
+      const meta = TECH_BRANCH_META[branch];
+      const totalInBranch = TECH_TREE.filter((t) => t.branch === branch).length;
+      const unlockedInBranch = TECH_TREE.filter(
+        (t) => t.branch === branch && hasTech(state, t.id),
+      ).length;
+      return `
+        <button type="button" class="sd-tab ${this.activeBranch === branch ? 'active' : ''}" data-tech-branch="${branch}">
+          <span>${esc(meta.short)}</span>
+          <span class="sd-mono" style="font-size:10px;opacity:0.8;">${unlockedInBranch}/${totalInBranch}</span>
+        </button>
+      `;
+    }).join('');
+
     container.innerHTML = `
       <div class="sd-stack">
         <div class="sd-card">
           <div class="sd-between">
-            <span class="sd-title">Research & Frontier Tech</span>
-            <div class="sd-row" style="gap:10px;">
-              <span class="sd-mono" style="font-size:12px;color:#7ea88e;">${Math.floor(player.researchPoints)} RP</span>
-              <span class="sd-mono" style="font-size:12px;color:#e8a863;">${Math.floor(player.credits)} CR</span>
+            <div>
+              <div class="sd-title">Total Frontier Tech</div>
+              <div class="sd-sub">Assign research trees &amp; spend Quantum Relics at Science colonies.</div>
+            </div>
+            <div class="sd-row" style="gap:8px;">
+              <span class="sd-badge sage">${state.unlockedTechs.length}/${TECH_TREE.length}</span>
+              <span class="sd-badge ice" style="gap:4px;">
+                ${getResourceIconSvg('relics', 12)}
+                <span>${Math.floor(player.cargo.relics ?? 0)} QRL</span>
+              </span>
             </div>
           </div>
+          ${sciSummaryHtml}
         </div>
 
-        <div class="sd-tabs">
-          <button type="button" class="sd-tab ${this.activeBranch === 'colony' ? 'active' : ''}" data-tech-branch="colony">Colony</button>
-          <button type="button" class="sd-tab ${this.activeBranch === 'ship' ? 'active' : ''}" data-tech-branch="ship">Ship</button>
-          <button type="button" class="sd-tab ${this.activeBranch === 'relay' ? 'active' : ''}" data-tech-branch="relay">Relay</button>
-        </div>
+        <div class="sd-tabs">${branchTabs}</div>
 
         ${tierHtml}
       </div>
     `;
 
     container.scrollTop = prevScroll;
-    this.bindEvents(container, state);
+    this.bindEvents(container);
   }
 
   private renderTechNode(
     state: GameState,
-    player: PlayerShip,
+    scienceColonies: Planet[],
     node: TechNodeDef,
   ): string {
     const unlocked = hasTech(state, node.id);
     const missingReqs = node.requires.filter((reqId) => !hasTech(state, reqId));
-    const check = canUnlockTech(state, player, node.id);
+    const progress = getTechProgress(state, node.id);
+    const activeColony = scienceColonies.find((p) => p.scienceTargetTechId === node.id);
+    const pct = Math.min(100, Math.round((progress / Math.max(1, node.costRelics)) * 100));
 
     let statusBadge = '';
     let cardClass = '';
     if (unlocked) {
       statusBadge = `<span class="sd-badge sage">Unlocked</span>`;
       cardClass = 'sage';
+    } else if (activeColony) {
+      statusBadge = `<span class="sd-badge ice">Researching · ${esc(activeColony.name)}</span>`;
+      cardClass = 'amber';
     } else if (missingReqs.length > 0) {
       const reqNames = missingReqs
         .map((id) => TECH_TREE.find((t) => t.id === id)?.name ?? id)
         .join(', ');
-      statusBadge = `<span class="sd-badge terra">Locked — requires ${esc(reqNames)}</span>`;
-    } else {
-      statusBadge = `<span class="sd-badge amber">Available</span>`;
+      statusBadge = `<span class="sd-badge terra">Requires ${esc(reqNames)}</span>`;
+    } else if (progress > 0) {
+      statusBadge = `<span class="sd-badge amber">In Progress (${progress}/${node.costRelics})</span>`;
       cardClass = 'amber';
+    } else {
+      statusBadge = `<span class="sd-badge">Available</span>`;
     }
 
-    const hasRp = player.researchPoints >= node.costRp;
-    const hasCr = player.credits >= node.costCredits;
+    const progressBar =
+      !unlocked && (progress > 0 || activeColony)
+        ? `<div class="sd-bar-track" style="margin:6px 0;">
+            <div class="sd-bar-fill" style="width:${pct}%;background:#88b7c4;"></div>
+          </div>`
+        : '';
 
     return `
       <div class="sd-card ${cardClass}">
@@ -114,41 +186,42 @@ export class TechTreeSheet {
           <div class="sd-title">${esc(node.name)}</div>
           ${statusBadge}
         </div>
-        <div class="sd-sub" style="margin:6px 0 9px;">${esc(node.description)}</div>
+        <div class="sd-sub" style="margin:5px 0 7px;">${esc(node.description)}</div>
+        ${progressBar}
         <div class="sd-between">
-          <div class="sd-row sd-mono" style="font-size:11px;">
-            <span style="color:${unlocked || hasRp ? '#7ea88e' : '#f0957f'};">${node.costRp} RP</span>
-            <span style="color:#a9b0c2;">·</span>
-            <span style="color:${unlocked || hasCr ? '#e8a863' : '#f0957f'};">${node.costCredits} CR</span>
+          <div class="sd-row sd-mono" style="font-size:11px;gap:5px;color:#88b7c4;">
+            ${getResourceIconSvg('relics', 13)}
+            <span>${unlocked ? `${node.costRelics}/${node.costRelics}` : `${progress}/${node.costRelics}`} QRL</span>
           </div>
-          ${
-            unlocked
-              ? `<span class="sd-mono" style="font-size:11px;color:#7ea88e;">ACTIVE</span>`
-              : `<button type="button" class="sd-btn sm primary" data-unlock-tech="${esc(node.id)}" ${check.ok ? '' : 'disabled'}>
-                  Research
-                </button>`
-          }
+          <span class="sd-sub" style="font-size:11px;">
+            ${
+              unlocked
+                ? `<span class="sd-mono" style="color:#7ea88e;">ACTIVE</span>`
+                : activeColony
+                  ? `Dock at ${esc(activeColony.name)} to fund`
+                  : missingReqs.length > 0
+                    ? 'Locked'
+                    : 'Assign at Science Colony'
+            }
+          </span>
         </div>
       </div>
     `;
   }
 
   private computeSignature(state: GameState, player: PlayerShip): string {
-    return `${this.activeBranch}:${Math.floor(player.researchPoints)}:${Math.floor(player.credits)}:${state.unlockedTechs.join(',')}`;
+    const sciSig = state.planets
+      .filter((p) => p.owner === 'player' && p.focus === 'science')
+      .map((p) => `${p.id}:${p.scienceBranch ?? '-'}:${p.scienceTargetTechId ?? '-'}:${p.stockpile.relics ?? 0}`)
+      .join('|');
+    const progSig = Object.entries(state.techProgress ?? {})
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([k, v]) => `${k}=${v}`)
+      .join(',');
+    return `${this.activeBranch}:${Math.floor(player.cargo.relics ?? 0)}:${state.unlockedTechs.join(',')}:${progSig}:${sciSig}`;
   }
 
-  private dispatchAndRefresh(state: GameState, cmd: Parameters<IGameTransport['sendCommand']>[0]): void {
-    this.transport.sendCommand(cmd);
-    this.lastSig = '';
-    this.lastRenderMs = 0;
-    if (this.container) {
-      this.render(this.container, this.transport.getState() ?? state);
-    }
-  }
-
-  private bindEvents(container: HTMLElement, state: GameState): void {
-    const pid = state.localPlayerId;
-
+  private bindEvents(container: HTMLElement): void {
     container.querySelectorAll<HTMLElement>('[data-tech-branch]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const branch = btn.dataset.techBranch as TechBranch | undefined;
@@ -157,18 +230,6 @@ export class TechTreeSheet {
         this.lastSig = '';
         this.lastRenderMs = 0;
         this.render(container, this.transport.getState());
-      });
-    });
-
-    container.querySelectorAll<HTMLElement>('[data-unlock-tech]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const techId = btn.dataset.unlockTech;
-        if (!techId) return;
-        this.dispatchAndRefresh(state, {
-          type: 'unlock_tech',
-          playerId: pid,
-          techId,
-        });
       });
     });
   }
