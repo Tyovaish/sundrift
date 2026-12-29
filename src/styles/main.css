@@ -484,7 +484,7 @@ button.conquest-pill:active {
 }
 
 .banner-chip.colony,
-.banner-chip.quest {
+.banner-chip.event {
   border-color: var(--border-sage);
 }
 
@@ -1196,7 +1196,7 @@ button.conquest-pill:active {
   border-left-color: var(--terracotta);
 }
 
-.toast.quest {
+.toast.event {
   border-left-color: var(--sage);
 }
 

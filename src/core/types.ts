@@ -233,7 +233,8 @@ export type EnemyKind =
   | 'bounty'
   | 'trader'
   | 'mercenary'
-  | 'defense_ship';
+  | 'defense_ship'
+  | 'escort_npc';
 
 export type EnemyClass = 'standard' | 'scout' | 'pack' | 'dreadnought';
 
@@ -293,7 +294,7 @@ export interface EnemyShip {
   destX?: number;
   destY?: number;
   routeRaidId?: string;
-  bountyQuestId?: string;
+  eventId?: string;
   stolenCargo: CargoEntry[];
 }
 
@@ -370,31 +371,44 @@ export interface TradeRoute {
   totalGenerated: number;
 }
 
-export type PlanetQuestKind = 'deliver' | 'bounty' | 'probe' | 'smuggle' | 'clear_holdout';
+export type WorldEventKind = 'named_raider' | 'debris_field' | 'escort_convoy';
 
-export type QuestStatus = 'available' | 'active' | 'ready_to_turn_in' | 'completed';
+export type WorldEventPhase = 'uninvestigated' | 'active' | 'completed' | 'failed';
 
-export interface Quest {
+export interface WorldEvent {
   id: string;
-  planetId: string; // Quest-giver planet where you accept and fly back to claim reward
-  chainIndex: number; // 0..2
-  chainLength: number; // 3
-  isFinale: boolean;
-  kind: PlanetQuestKind;
+  kind: WorldEventKind;
+  phase: WorldEventPhase;
+  ring: number; // 1..4
+  x: number;
+  y: number;
   title: string;
   description: string;
-  targetPlanetId: string; // Objective planet (bounty spawn, probe target, or holdout to clear)
-  resourceId?: ResourceId;
-  requiredQuality?: ResourceQuality;
-  amountRequired?: number;
-  bountyTargetName?: string;
-  bountySpawned?: boolean;
-  objectiveDone: boolean;
-  rewardCredits: number;
-  rewardRelics?: number;
-  rewardPartRarity?: Rarity;
-  status: QuestStatus;
+  expiresIn: number; // seconds before an uninvestigated signal drifts away
   tracked: boolean;
+
+  // Named Raider fields
+  raiderName?: string;
+  raiderShipId?: string;
+
+  // Debris Salvage Field fields
+  salvageProgress?: number; // 0..1
+  salvageDuration?: number; // seconds (default 3.5)
+  hasTrap?: boolean;
+  trapTriggered?: boolean;
+
+  // NPC Escort Convoy fields
+  escortShipId?: string;
+  escortShipName?: string;
+  destLocationId?: string;
+  escortStarted?: boolean;
+  escortStartDist?: number;
+  escortWavesSpawned?: number; // 0..2
+
+  // Instant payout preview / scaling
+  rewardCredits: number;
+  rewardRelics: number;
+  rewardPartRarity?: Rarity;
 }
 
 export type TechBranch = 'colony' | 'ship' | 'relay';
@@ -428,7 +442,7 @@ export interface ResearchBannerEvent {
 export interface GameEvent {
   id: string;
   time: number;
-  kind: 'info' | 'loot' | 'alert' | 'quest' | 'combat' | 'colony' | 'warp';
+  kind: 'info' | 'loot' | 'alert' | 'event' | 'combat' | 'colony' | 'warp';
   text: string;
   suppressToast?: boolean;
   lootPopup?: LootPopupEvent;
@@ -473,7 +487,8 @@ export interface GameState {
   probes: ProbeEntity[];
   routes: TradeRoute[];
   routeRoundRobin: Record<string, number>;
-  quests: Quest[];
+  worldEvents: WorldEvent[];
+  eventSpawnCooldown: number;
   unlockedTechs: string[];
   techProgress: Record<string, number>;
   fogRevealPoints: DiscoveryPulse[];
@@ -568,8 +583,8 @@ export type GameCommand =
   | { type: 'fund_science_research'; playerId: PlayerId; planetId: string; amount?: number }
   | { type: 'build_relay'; playerId: PlayerId; planetId: string }
   | { type: 'relay_warp'; playerId: PlayerId; targetLocationId: string }
-  | { type: 'accept_planet_quest'; playerId: PlayerId; planetId: string }
-  | { type: 'claim_planet_quest'; playerId: PlayerId; planetId: string }
-  | { type: 'track_quest'; playerId: PlayerId; questId: string }
+  | { type: 'track_event'; playerId: PlayerId; eventId: string | null }
+  | { type: 'start_escort'; playerId: PlayerId; eventId: string }
+  | { type: 'dismiss_event'; playerId: PlayerId; eventId: string }
   | { type: 'dismiss_death'; playerId: PlayerId }
   | { type: 'dismiss_victory'; playerId: PlayerId };

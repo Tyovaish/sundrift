@@ -17,12 +17,16 @@ function migrateGameState(raw: GameState): GameState | null {
   if (!raw || !raw.players || !raw.planets) return null;
   if (raw.version !== STATE_VERSION) return null;
 
+  const legacyRaw = raw as unknown as Record<string, unknown>;
   const state: GameState = {
     ...raw,
     version: STATE_VERSION,
     playerFaction:
       raw.playerFaction ?? createPlayerFaction('Solar Vanguard', 'sunburst'),
     mines: Array.isArray(raw.mines) ? raw.mines : [],
+    worldEvents: Array.isArray(raw.worldEvents) ? raw.worldEvents : [],
+    eventSpawnCooldown:
+      typeof raw.eventSpawnCooldown === 'number' ? raw.eventSpawnCooldown : 12,
     techProgress:
       raw.techProgress && typeof raw.techProgress === 'object'
         ? { ...raw.techProgress }
@@ -32,6 +36,9 @@ function migrateGameState(raw: GameState): GameState | null {
         ? { ...raw.routeRoundRobin }
         : {},
   };
+  if ('quests' in legacyRaw) {
+    delete (state as unknown as Record<string, unknown>).quests;
+  }
 
   if (Array.isArray(state.routes)) {
     for (const r of state.routes) {

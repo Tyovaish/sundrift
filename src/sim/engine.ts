@@ -43,11 +43,11 @@ import {
   getPartSalvageYield,
 } from './lootGen';
 import {
-  acceptPlanetQuest,
-  claimPlanetQuest,
-  tickQuests,
-  trackQuest,
-} from './quests';
+  dismissWorldEvent,
+  startEscortEvent,
+  tickWorldEvents,
+  trackWorldEvent,
+} from './worldEvents';
 import {
   attackRouteCourier,
   createRoute,
@@ -578,25 +578,18 @@ export class GameEngine {
         break;
       }
 
-      case 'accept_planet_quest': {
-        acceptPlanetQuest(this.state, player, cmd.planetId, emit);
+      case 'track_event': {
+        trackWorldEvent(this.state, cmd.eventId);
         break;
       }
 
-      case 'claim_planet_quest': {
-        claimPlanetQuest(
-          this.state,
-          player,
-          cmd.planetId,
-          this.rng,
-          this.nextId,
-          emit,
-        );
+      case 'start_escort': {
+        startEscortEvent(this.state, player, cmd.eventId, emit);
         break;
       }
 
-      case 'track_quest': {
-        trackQuest(this.state, cmd.questId);
+      case 'dismiss_event': {
+        dismissWorldEvent(this.state, cmd.eventId, emit);
         break;
       }
 
@@ -635,7 +628,7 @@ export class GameEngine {
     tickColonyDeposit(this.state, dt, emit);
     tickStationSell(this.state, dt, emit);
     tickRoutes(this.state, dt, this.nextId, this.rng, emit);
-    tickQuests(this.state, this.rng, this.nextId, emit);
+    tickWorldEvents(this.state, dt, this.rng, this.nextId, emit);
     checkVictory(this.state, emit);
 
     return events;

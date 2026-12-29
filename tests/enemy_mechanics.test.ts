@@ -19,7 +19,7 @@ import {
 import { GameEngine } from '../src/sim/engine';
 import { createInitialGameState } from '../src/sim/galaxyGen';
 import { computeShipStats, getCargoUsed } from '../src/sim/lootGen';
-import { getPlanetQuestChain } from '../src/sim/quests';
+import { createWorldEvent } from '../src/sim/worldEvents';
 
 function makeFaction() {
   return createPlayerFaction('Solaris Vanguard', 'sunburst');
@@ -714,40 +714,38 @@ describe('SUNDRIFT Enemy & Planetary Defense Mechanics', () => {
     });
   });
 
-  describe('Death Despawn Preserves Planet Bounty Quests', () => {
-    it('resets bountySpawned to false when a spawned planet-chain bounty boss is despawned on player death', () => {
+  describe('Death Despawn Preserves Named Raider World Events', () => {
+    it('resets a named_raider event to uninvestigated when its boss is despawned on player death and respawns on return', () => {
       const state = createInitialGameState(makeFaction(), 2013);
       const engine = new GameEngine(state);
       const player = state.players[state.localPlayerId];
       state.enemies = [];
       state.mines = [];
+      state.worldEvents = [];
       state.patrolSpawnCooldown = 9999;
+      state.eventSpawnCooldown = 9999;
       player.weaponCooldowns = [999];
 
-      const homeworld = state.planets[0];
-      const chain = getPlanetQuestChain(state, homeworld.id);
-      chain[0].status = 'completed';
-      chain[1].status = 'completed';
-      const bountyQuest = chain[2]; // Step 3 finale bounty
-      bountyQuest.status = 'available';
-
-      player.x = homeworld.x;
-      player.y = homeworld.y;
-      engine.dispatch({
-        type: 'accept_planet_quest',
-        playerId: player.id,
-        planetId: homeworld.id,
+      const rng = new SeededRng(2013);
+      const ev = createWorldEvent(state, rng, () => 'ev-test-raider', {
+        kind: 'named_raider',
+        ring: 1,
       });
-      expect(bountyQuest.status).toBe('active');
-      expect(bountyQuest.bountySpawned).toBe(false);
+      expect(ev.kind).toBe('named_raider');
+      state.worldEvents.push(ev);
+      expect(ev.phase).toBe('uninvestigated');
 
-      const targetPlanet = state.planets.find((p) => p.id === bountyQuest.targetPlanetId)!;
-      player.x = targetPlanet.x + 300;
-      player.y = targetPlanet.y;
+      // Fly within 420u to reveal & spawn Named Raider boss
+      player.x = ev.x + 250;
+      player.y = ev.y;
       engine.step(0.05);
-      expect(bountyQuest.bountySpawned).toBe(true);
+      expect(ev.phase).toBe('active');
+      expect(ev.raiderShipId).toBeDefined();
 
-      const boss = state.enemies.find((e) => e.bountyQuestId === bountyQuest.id)!;
+      const boss = state.enemies.find((e) => e.id === ev.raiderShipId)!;
+      expect(boss).toBeDefined();
+      expect(boss.eventId).toBe(ev.id);
+
       player.hp = 1;
       player.shield = 0;
       boss.x = player.x + 50;
@@ -763,14 +761,15 @@ describe('SUNDRIFT Enemy & Planetary Defense Mechanics', () => {
 
       expect(player.stats.deaths).toBe(1);
       expect(state.enemies.find((e) => e.id === boss.id)).toBeUndefined();
-      expect(bountyQuest.status).toBe('active');
-      expect(bountyQuest.bountySpawned).toBe(false);
+      expect(ev.phase).toBe('uninvestigated');
+      expect(ev.raiderShipId).toBeUndefined();
 
-      // Returning near targetPlanet respawns the bounty boss
-      player.x = targetPlanet.x + 300;
-      player.y = targetPlanet.y;
+      // Returning near event coordinates respawns the named raider boss
+      player.x = ev.x + 250;
+      player.y = ev.y;
       engine.step(0.05);
-      expect(bountyQuest.bountySpawned).toBe(true);
+      expect(ev.phase).toBe('active');
+      expect(ev.raiderShipId).toBeDefined();
     });
   });
 

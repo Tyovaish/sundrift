@@ -46,7 +46,6 @@ import {
   generateLootBoxPart,
   generateShipPart,
 } from './lootGen';
-import { onPlanetCapturedForQuest, onPlanetProbedForQuest } from './quests';
 import {
   advanceScienceColonyResearch,
   getAvailableBranchTechs,
@@ -648,8 +647,6 @@ export function tickProbes(
           worldY: planet.y,
         });
 
-        onPlanetProbedForQuest(state, planet, emit);
-
         if (planet.hasRuins && !planet.ruinsClaimed) {
           planet.ruinsClaimed = true;
           const bonusCredits = 65 + planet.ring * 40;
@@ -725,7 +722,6 @@ function finalizeColonize(
     worldY: planet.y,
   });
 
-  onPlanetCapturedForQuest(state, planet, emit);
   checkVictory(state, emit);
 }
 

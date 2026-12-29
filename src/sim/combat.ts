@@ -37,7 +37,7 @@ import {
   createStarterLoadout,
   generateShipPart,
 } from './lootGen';
-import { onEnemyKilledForQuest } from './quests';
+import { onEventEnemyKilled } from './worldEvents';
 
 function normalizeAngle(a: number): number {
   let res = a;
@@ -245,7 +245,7 @@ function handlePlayerDeath(
   player.alive = true;
 
   state.enemies = state.enemies.filter((e) => {
-    if (e.kind === 'defense_ship') return true;
+    if (e.kind === 'defense_ship' || e.kind === 'escort_npc') return true;
     const nearDeath = Math.hypot(e.x - deathX, e.y - deathY) <= 1100;
     const nearRespawn = Math.hypot(e.x - respawnX, e.y - respawnY) <= 1100;
     const shouldRemove =
@@ -255,10 +255,11 @@ function handlePlayerDeath(
       (e.disposition === 'hostile' && (nearDeath || nearRespawn));
 
     if (shouldRemove) {
-      if (e.kind === 'bounty' && e.bountyQuestId) {
-        const quest = state.quests.find((q) => q.id === e.bountyQuestId);
-        if (quest && !quest.objectiveDone) {
-          quest.bountySpawned = false;
+      if (e.kind === 'bounty' && e.eventId) {
+        const ev = (state.worldEvents ?? []).find((we) => we.id === e.eventId);
+        if (ev && ev.kind === 'named_raider' && ev.phase === 'active') {
+          ev.phase = 'uninvestigated';
+          ev.raiderShipId = undefined;
         }
       }
       return false;
@@ -474,7 +475,9 @@ function maintainAmbientEnemies(
   rng: SeededRng,
   nextId: (p: string) => string,
 ): void {
-  const nonDefenseCount = state.enemies.filter((e) => e.kind !== 'defense_ship').length;
+  const nonDefenseCount = state.enemies.filter(
+    (e) => e.kind !== 'defense_ship' && e.kind !== 'escort_npc',
+  ).length;
   if (nonDefenseCount >= 13) return;
   state.patrolSpawnCooldown -= dt;
   if (state.patrolSpawnCooldown > 0) return;
@@ -532,7 +535,7 @@ function maintainAmbientEnemies(
   }
 
   const friendlyCount = state.enemies.filter(
-    (e) => e.disposition === 'friendly' && e.kind !== 'defense_ship',
+    (e) => e.disposition === 'friendly' && e.kind !== 'defense_ship' && e.kind !== 'escort_npc',
   ).length;
   const neutralCount = state.enemies.filter((e) => e.disposition === 'neutral').length;
 
@@ -640,6 +643,7 @@ function maintainAmbientEnemies(
       (e) =>
         e.disposition === 'hostile' &&
         e.kind !== 'defense_ship' &&
+        e.kind !== 'escort_npc' &&
         Math.hypot(e.x, e.y) <= 1050,
     ).length;
     if (ring1Hostiles >= 1) return;
@@ -827,7 +831,7 @@ function detonateMine(
           if (ownerPlayer) {
             ownerPlayer.stats.enemiesDestroyed += 1;
             spawnEnemyDrops(state, enemy, rng, nextId);
-            onEnemyKilledForQuest(state, enemy, emit);
+            onEventEnemyKilled(state, enemy, rng, nextId, emit);
           }
           emit({
             kind: 'combat',
@@ -1131,7 +1135,8 @@ export function tickCombat(
           (e) =>
             e.id === player.input.focusEnemyId &&
             e.hp > 0 &&
-            e.kind !== 'defense_ship',
+            e.kind !== 'defense_ship' &&
+            e.kind !== 'escort_npc',
         );
         if (
           focused &&
@@ -1149,7 +1154,7 @@ export function tickCombat(
         let nearestEnemy: EnemyShip | null = null;
         let nearestDist = range;
         for (const e of state.enemies) {
-          if (e.hp <= 0 || e.kind === 'defense_ship') continue;
+          if (e.hp <= 0 || e.kind === 'defense_ship' || e.kind === 'escort_npc') continue;
           if (
             e.disposition !== 'hostile' &&
             !e.provoked &&
@@ -1367,6 +1372,11 @@ export function tickCombat(
       );
     }
 
+    // 3A-0. Friendly Escort Convoy NPCs (movement is driven by tickWorldEvents)
+    if (enemy.kind === 'escort_npc') {
+      continue;
+    }
+
     // 3A. Friendly Planetary Defense Spaceship AI (protects routes, player, and colony)
     if (enemy.kind === 'defense_ship') {
       const homePlanet = enemy.homePlanetId
@@ -1511,13 +1521,25 @@ export function tickCombat(
         enemy.kind === 'patrol' && !enemy.provoked ? enemy.faction : undefined,
       );
 
-      // Also check if a friendly defense ship is engaging this hostile
-      let nearestDefenseShip: { ship: EnemyShip; dist: number } | null = null;
+      // Also check if a friendly defense ship or escort convoy is nearby (ambush raiders prioritize their escort ship)
+      let nearestDefenseShip: { ship: EnemyShip; dist: number; isEscortTarget: boolean } | null =
+        null;
       for (const other of state.enemies) {
-        if (other.kind !== 'defense_ship' || other.hp <= 0) continue;
+        if ((other.kind !== 'defense_ship' && other.kind !== 'escort_npc') || other.hp <= 0) {
+          continue;
+        }
         const dd = Math.hypot(other.x - enemy.x, other.y - enemy.y);
-        if (dd <= enemy.range * 1.15 && (!nearestDefenseShip || dd < nearestDefenseShip.dist)) {
-          nearestDefenseShip = { ship: other, dist: dd };
+        const isEscortTarget =
+          other.kind === 'escort_npc' && Boolean(enemy.eventId && other.eventId === enemy.eventId);
+        const maxLockDist = isEscortTarget ? Math.max(enemy.range * 1.15, 1600) : enemy.range * 1.15;
+        if (dd <= maxLockDist) {
+          if (
+            !nearestDefenseShip ||
+            (isEscortTarget && !nearestDefenseShip.isEscortTarget) ||
+            (isEscortTarget === nearestDefenseShip.isEscortTarget && dd < nearestDefenseShip.dist)
+          ) {
+            nearestDefenseShip = { ship: other, dist: dd, isEscortTarget };
+          }
         }
       }
 
@@ -1565,7 +1587,12 @@ export function tickCombat(
           enemy.aiState = 'patrol';
         }
       } else if (enemy.aiState === 'patrol') {
-        if (nearest && enemy.disengageCooldown <= 0 && nearest.dist <= visionR) {
+        if (
+          nearest &&
+          enemy.disengageCooldown <= 0 &&
+          nearest.dist <= visionR &&
+          !(nearestDefenseShip?.isEscortTarget && !enemy.provoked && nearestDefenseShip.dist < nearest.dist * 1.4)
+        ) {
           enemy.aiState = 'chasing';
           enemy.loseInterestTimer = 0;
           if (enemy.squadId) {
@@ -1584,14 +1611,19 @@ export function tickCombat(
             }
           }
         } else if (nearestDefenseShip) {
-          // Return fire at nearby defense ship
+          // Engage nearby defense ship or intercept escorted convoy
           const dx = nearestDefenseShip.ship.x - enemy.x;
           const dy = nearestDefenseShip.ship.y - enemy.y;
           const d = Math.max(1, nearestDefenseShip.dist);
           const aimAngle = Math.atan2(dy, dx);
           enemy.angle = lerpAngle(enemy.angle, aimAngle, 6 * dt);
-          desiredVx = (-dy / d) * enemy.speed * 0.55;
-          desiredVy = (dx / d) * enemy.speed * 0.55;
+          if (d > enemy.range * 0.78) {
+            desiredVx = (dx / d) * enemy.speed * 0.92;
+            desiredVy = (dy / d) * enemy.speed * 0.92;
+          } else {
+            desiredVx = (-dy / d) * enemy.speed * 0.55;
+            desiredVy = (dx / d) * enemy.speed * 0.55;
+          }
           if (d <= enemy.range && enemy.fireCooldown <= 0) {
             const pSpeed = 480 + enemy.tier * 20;
             state.projectiles.push({
@@ -1858,7 +1890,7 @@ export function tickCombat(
     if (proj.fromPlayer || proj.fromFriendlyPlanet) {
       const shooterPlayer = proj.fromPlayer ? state.players[proj.ownerId] : undefined;
       for (const enemy of state.enemies) {
-        if (enemy.hp <= 0 || enemy.kind === 'defense_ship') continue;
+        if (enemy.hp <= 0 || enemy.kind === 'defense_ship' || enemy.kind === 'escort_npc') continue;
         if (
           enemy.disposition !== 'hostile' &&
           !(
@@ -1911,7 +1943,7 @@ export function tickCombat(
             if (killer) {
               killer.stats.enemiesDestroyed += 1;
               spawnEnemyDrops(state, enemy, rng, nextId);
-              onEnemyKilledForQuest(state, enemy, emit);
+              onEventEnemyKilled(state, enemy, rng, nextId, emit);
             }
             emit({
               kind: 'combat',
@@ -1979,7 +2011,7 @@ export function tickCombat(
         }
       }
     } else {
-      // Hostile projectile -> check players AND friendly planetary defense ships
+      // Hostile projectile -> check players AND friendly defense / escort ships
       const shooter = state.enemies.find((e) => e.id === proj.ownerId);
       for (const player of players) {
         if (!player.alive) continue;
@@ -2015,8 +2047,10 @@ export function tickCombat(
 
       if (!consumed) {
         for (const defShip of state.enemies) {
-          if (defShip.kind !== 'defense_ship' || defShip.hp <= 0) continue;
-          if (distPointToSegment(defShip.x, defShip.y, prevX, prevY, proj.x, proj.y) <= 18) {
+          if ((defShip.kind !== 'defense_ship' && defShip.kind !== 'escort_npc') || defShip.hp <= 0) {
+            continue;
+          }
+          if (distPointToSegment(defShip.x, defShip.y, prevX, prevY, proj.x, proj.y) <= 20) {
             consumed = true;
             defShip.shieldCooldown = 4.0;
             let rem = proj.damage;
@@ -2029,13 +2063,17 @@ export function tickCombat(
               defShip.hp -= rem;
             }
             if (defShip.hp <= 0) {
-              emit({
-                kind: 'alert',
-                text: `${defShip.name} destroyed! Colony hangar preparing replacement.`,
-                sfx: 'explode',
-                worldX: defShip.x,
-                worldY: defShip.y,
-              });
+              if (defShip.kind === 'escort_npc') {
+                onEventEnemyKilled(state, defShip, rng, nextId, emit);
+              } else {
+                emit({
+                  kind: 'alert',
+                  text: `${defShip.name} destroyed! Colony hangar preparing replacement.`,
+                  sfx: 'explode',
+                  worldX: defShip.x,
+                  worldY: defShip.y,
+                });
+              }
             }
             break;
           }

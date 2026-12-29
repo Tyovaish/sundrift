@@ -127,6 +127,15 @@ class SundriftApp {
               playerId: this.transport.localPlayerId,
               planetId: orbit.id,
             });
+          } else {
+            const escortEventId = this.hud.getActiveEscortEventId();
+            if (escortEventId) {
+              this.transport.sendCommand({
+                type: 'start_escort',
+                playerId: this.transport.localPlayerId,
+                eventId: escortEventId,
+              });
+            }
           }
           return;
         }
@@ -153,6 +162,15 @@ class SundriftApp {
           const orbit = this.hud.getNearestOrbitLocation(this.transport.getState());
           if (orbit) {
             this.openSheet('dock', orbit.id);
+          } else {
+            const escortEventId = this.hud.getActiveEscortEventId();
+            if (escortEventId) {
+              this.transport.sendCommand({
+                type: 'start_escort',
+                playerId: this.transport.localPlayerId,
+                eventId: escortEventId,
+              });
+            }
           }
           return;
         }
@@ -161,7 +179,7 @@ class SundriftApp {
           action === 'ship' ||
           action === 'routes' ||
           action === 'tech' ||
-          action === 'quests'
+          action === 'events'
         ) {
           const targetTab: MapTab = action === 'map' ? 'starmap' : action;
           if (
@@ -221,10 +239,6 @@ class SundriftApp {
       onDock: (locationId) => this.openSheet('dock', locationId),
       onTrackLocation: (locationId) => this.hud.setTrackedLocationId(locationId),
       getTrackedLocationId: () => this.hud.getTrackedLocationId(),
-      onPingUnchartedRing: (ring) =>
-        this.hud.pingUnchartedRing(this.transport.getState(), ring),
-      getActiveSignalRing: () =>
-        this.hud.getActiveSignalRing(this.transport.getState()),
       getUnseenShipItemCount: () => this.hud.getUnseenInventoryCount(this.transport.getState()),
       onViewShip: () => this.hud.markShipInventoryViewed(this.transport.getState()),
       onSaveCampaign: () => this.saveCurrentCampaign(),
@@ -390,7 +404,7 @@ class SundriftApp {
         target === 'ship' ||
         target === 'routes' ||
         target === 'tech' ||
-        target === 'quests' ||
+        target === 'events' ||
         target === 'system'
       ) {
         this.starMapSheet.setActiveTab(target);
@@ -455,11 +469,11 @@ class SundriftApp {
     const worldPos = this.renderer.screenToWorld(clientX, clientY);
     const state = this.transport.getState();
 
-    // 1. Tap any non-defense ship within 68 world units
+    // 1. Tap any non-allied ship within 68 world units
     let pickedShip: (typeof state.enemies)[number] | null = null;
     let bestShipDist = 68;
     for (const ship of state.enemies) {
-      if (ship.kind === 'defense_ship') continue;
+      if (ship.kind === 'defense_ship' || ship.kind === 'escort_npc') continue;
       const d = Math.hypot(ship.x - worldPos.x, ship.y - worldPos.y);
       if (d < bestShipDist) {
         bestShipDist = d;

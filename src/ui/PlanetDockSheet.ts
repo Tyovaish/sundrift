@@ -70,14 +70,13 @@ import {
   getStationMarketSignal,
 } from '../sim/economy';
 import { computeShipStats, formatPartSummary } from '../sim/lootGen';
-import { getCurrentPlanetQuest, getPlanetQuestChain } from '../sim/quests';
 import {
   getScienceBranchSwitchCost,
   getTechProgress,
   hasTech,
 } from '../sim/techTree';
 
-type DockTab = 'trade' | 'colony' | 'quest' | 'salvage';
+type DockTab = 'trade' | 'colony' | 'salvage';
 
 const FOCUS_OPTIONS: ColonyFocus[] = [
   'harvesting',
@@ -140,10 +139,7 @@ export class PlanetDockSheet {
       this.pendingScienceBranchSwitch = null;
       if (isPlanet) {
         this.selectedMfgQuality = getManufacturingMaxQuality(loc);
-        const curQ = getCurrentPlanetQuest(state, loc.id);
-        if (curQ && curQ.status === 'ready_to_turn_in') {
-          this.activeTab = 'quest';
-        } else if (
+        if (
           !loc.probed ||
           loc.owner !== 'player' ||
           (loc.focus === 'harvesting' && (!loc.harvestResources || loc.harvestResources.length === 0))
@@ -164,7 +160,7 @@ export class PlanetDockSheet {
     if (isPlanet && this.activeTab === 'salvage') {
       this.activeTab = 'trade';
     }
-    if (!isPlanet && (this.activeTab === 'colony' || this.activeTab === 'quest')) {
+    if (!isPlanet && this.activeTab === 'colony') {
       this.activeTab = 'trade';
     }
 
@@ -205,12 +201,6 @@ export class PlanetDockSheet {
         ? `<div class="sd-row" style="gap:7px;">${getFactionIconSvg(state.playerFaction.iconId, state.playerFaction.color, 20)}<span class="sd-title" style="font-size:16px;">${esc(loc.name)}</span>${getColonyFocusIconSvg(loc.focus, 16)}</div>`
         : `<div class="sd-title" style="font-size:16px;">${esc(loc.name)}</div>`;
 
-    const curQuest = isPlanet ? getCurrentPlanetQuest(state, loc.id) : null;
-    const questDotHtml =
-      curQuest && (curQuest.status === 'available' || curQuest.status === 'ready_to_turn_in')
-        ? `<span class="sd-quest-dot ${curQuest.status === 'ready_to_turn_in' ? 'ready' : ''}"></span>`
-        : '';
-
     const focusTabLabel =
       isPlanet && loc.owner === 'player'
         ? loc.focus === 'harvesting'
@@ -227,7 +217,6 @@ export class PlanetDockSheet {
         <div class="sd-tabs">
           <button type="button" class="sd-tab ${this.activeTab === 'trade' ? 'active' : ''}" data-dock-tab="trade">${esc(focusTabLabel)}</button>
           <button type="button" class="sd-tab ${this.activeTab === 'colony' ? 'active' : ''}" data-dock-tab="colony">Colony</button>
-          <button type="button" class="sd-tab ${this.activeTab === 'quest' ? 'active' : ''}" data-dock-tab="quest"><span>Quest</span>${questDotHtml}</button>
         </div>
       `
       : `
@@ -249,10 +238,8 @@ export class PlanetDockSheet {
           stats.maxHp,
           isHostileShielded,
         );
-      } else if (this.activeTab === 'colony') {
-        bodyHtml = this.renderColonyTab(state, player, loc);
       } else {
-        bodyHtml = this.renderPlanetQuestTab(state, player, loc);
+        bodyHtml = this.renderColonyTab(state, player, loc);
       }
     } else {
       if (this.activeTab === 'trade') {
@@ -313,10 +300,7 @@ export class PlanetDockSheet {
     if (isPlanet) {
       const p = loc as Planet;
       const stockSig = JSON.stringify(p.stockpile);
-      const qSig = getPlanetQuestChain(state, p.id)
-        .map((q) => `${q.id}:${q.status}:${q.tracked ? 1 : 0}:${q.objectiveDone ? 1 : 0}`)
-        .join('|');
-      return `${this.activeTab}:${this.selectedFocus}:${this.pendingFocusSwitch ?? ''}:${this.pendingScienceBranchSwitch ?? ''}:${this.selectedMfgQuality}:${qrlSig}:${Math.floor(player.credits)}:${Math.round(player.hp)}:${cargoSig}:${invSig}:${techSig}:${p.probed}:${p.owner}:${p.focus}:${p.scienceBranch ?? ''}:${p.scienceTargetTechId ?? ''}:${(p.harvestResources ?? []).join(',')}:${p.colonyTier}:${p.defenseLevel ?? 0}:${Math.round(p.defenseHp)}:${p.hasRelay}:${stockSig}:${qSig}`;
+      return `${this.activeTab}:${this.selectedFocus}:${this.pendingFocusSwitch ?? ''}:${this.pendingScienceBranchSwitch ?? ''}:${this.selectedMfgQuality}:${qrlSig}:${Math.floor(player.credits)}:${Math.round(player.hp)}:${cargoSig}:${invSig}:${techSig}:${p.probed}:${p.owner}:${p.focus}:${p.scienceBranch ?? ''}:${p.scienceTargetTechId ?? ''}:${(p.harvestResources ?? []).join(',')}:${p.colonyTier}:${p.defenseLevel ?? 0}:${Math.round(p.defenseHp)}:${p.hasRelay}:${stockSig}`;
     }
     return `${this.activeTab}:${this.selectedStationQuality}:${Math.floor(player.credits)}:${Math.round(player.hp)}:${cargoSig}:${invSig}:${techSig}:${loc.shopParts.map((sp) => sp.id).join(',')}`;
   }
@@ -1298,10 +1282,10 @@ export class PlanetDockSheet {
                       ? `<div class="sd-sub" style="font-size:10px;color:#a9b0c2;">
                           ${
                             getCombinedResourceTotal(planet, player, 'relics') < upCost.relics
-                              ? 'Need Quantum Relics: synthesize at a Science colony or claim Planet Quests.'
+                              ? 'Need Quantum Relics: synthesize at a Science colony or clear Frontier Events.'
                               : getCombinedResourceTotal(planet, player, 'alloys') < upCost.alloys
                                 ? 'Need Refined Alloys: smelt ores at a Refining colony or buy at a Trade Station.'
-                                : `Need ${upCost.credits} CR: sell cargo at Trade Stations or complete Planet Quests.`
+                                : `Need ${upCost.credits} CR: sell cargo at Trade Stations or clear Frontier Events.`
                           }
                         </div>`
                       : ''
@@ -1400,7 +1384,7 @@ export class PlanetDockSheet {
             ${
               colCost.alloys > 0 && alloysHeld < colCost.alloys
                 ? `Need ${colCost.alloys} Refined Alloys in ship hold (${alloysHeld}/${colCost.alloys}) — smelt ores at a Refining colony or buy Alloys at a Trade Station.`
-                : `Need ${colCost.credits} CR — sell cargo at a Trade Station or claim a Planet Quest.`
+                : `Need ${colCost.credits} CR — sell cargo at a Trade Station or clear a Frontier Event.`
             }
           </div>`
         : '';
@@ -1431,149 +1415,6 @@ export class PlanetDockSheet {
           Destroy the Raider orbital defense turrets (${Math.round(planet.defenseHp)}/${Math.round(planet.maxDefenseHp)} HP remaining) while flying in orbit to clear this world for colonization.
         </p>
       </div>
-    `;
-  }
-
-  private renderPlanetQuestTab(
-    state: GameState,
-    player: PlayerShip,
-    planet: Planet,
-  ): string {
-    const chain = getPlanetQuestChain(state, planet.id);
-    const current = getCurrentPlanetQuest(state, planet.id);
-    const finale = chain[chain.length - 1];
-
-    const stepPills = chain
-      .map((q) => {
-        const cls =
-          q.status === 'completed'
-            ? 'sage'
-            : q.status === 'ready_to_turn_in' || q.status === 'active'
-              ? 'amber'
-              : '';
-        return `<span class="sd-badge ${cls}">Step ${q.chainIndex + 1}${q.status === 'completed' ? ' ✓' : q.isFinale ? ' ★' : ''}</span>`;
-      })
-      .join('');
-
-    if (!current) {
-      return `
-        <div class="sd-card sage">
-          <div class="sd-between">
-            <span class="sd-title">${esc(planet.name)} Quest Chain Complete!</span>
-            <div class="sd-row" style="gap:4px;">${stepPills}</div>
-          </div>
-          <p class="sd-sub" style="margin:6px 0 0;">
-            You have completed every mission on ${esc(planet.name)} and claimed its Grand Finale reward.
-          </p>
-        </div>
-      `;
-    }
-
-    const targetName =
-      getLocationById(state, current.targetPlanetId)?.name ?? current.targetPlanetId;
-    const isDelivery = current.kind === 'deliver' || current.kind === 'smuggle';
-    const heldForDelivery =
-      isDelivery && current.resourceId
-        ? getResourceCountAtLeastQuality(
-            player.cargo,
-            current.resourceId,
-            current.requiredQuality,
-          )
-        : 0;
-    const canClaim =
-      (current.status === 'ready_to_turn_in' || current.status === 'active') &&
-      (isDelivery
-        ? heldForDelivery >= (current.amountRequired ?? 1)
-        : current.objectiveDone);
-
-    const partBadge = current.rewardPartRarity
-      ? `<span class="sd-badge" style="color:${esc(RARITY_META[current.rewardPartRarity].color)};border-color:${esc(RARITY_META[current.rewardPartRarity].color)};">+${esc(RARITY_META[current.rewardPartRarity].name)} Part</span>`
-      : '';
-    const relicBadge =
-      current.rewardRelics && current.rewardRelics > 0
-        ? `<span class="sd-badge ice">+${current.rewardRelics} QRL</span>`
-        : '';
-
-    let statusDetail = '';
-    if (isDelivery && current.resourceId && current.amountRequired) {
-      const resMeta = RESOURCES[current.resourceId];
-      const qLabel = current.requiredQuality
-        ? ` (${QUALITY_META[current.requiredQuality].label}+)`
-        : '';
-      statusDetail = `<div class="sd-sub" style="margin-top:6px;">
-        Required: ${getResourceIconSvg(current.resourceId, 13)} <strong>${current.amountRequired} ${esc(resMeta.name)}${esc(qLabel)}</strong>
-        <span class="sd-mono" style="color:${heldForDelivery >= current.amountRequired ? '#7ea88e' : '#e8a863'};"> (${heldForDelivery}/${current.amountRequired} in hold)</span>
-      </div>`;
-    } else if (current.kind === 'bounty') {
-      statusDetail = `<div class="sd-sub" style="margin-top:6px;color:${current.objectiveDone ? '#7ea88e' : '#f0957f'};">
-        ${
-          current.objectiveDone
-            ? `★ Target ${esc(current.bountyTargetName ?? 'Raider')} defeated — Ready to claim!`
-            : `Target: ${esc(current.bountyTargetName ?? 'Raider')} near <strong>${esc(targetName)}</strong>`
-        }
-      </div>`;
-    } else {
-      statusDetail = `<div class="sd-sub" style="margin-top:6px;color:${current.objectiveDone ? '#7ea88e' : '#a9b0c2'};">
-        ${
-          current.objectiveDone
-            ? `★ Objective complete at ${esc(targetName)} — Ready to claim!`
-            : `Target World: <strong>${esc(targetName)}</strong>`
-        }
-      </div>`;
-    }
-
-    let actionBtn = '';
-    if (current.status === 'available') {
-      actionBtn = `<button type="button" class="sd-btn primary block" id="dock-accept-quest">Accept Quest (Step ${current.chainIndex + 1}/${current.chainLength})</button>`;
-    } else if (canClaim) {
-      actionBtn = `<button type="button" class="sd-btn primary block" id="dock-claim-quest">★ Claim Reward${current.isFinale ? ' (Grand Finale)' : ''}</button>`;
-    } else {
-      actionBtn = `<button type="button" class="sd-btn block ${current.tracked ? 'amber' : ''}" data-track-quest="${esc(current.id)}">
-        ${current.tracked ? 'Tracking Objective (Return Here When Done)' : 'Track Objective'}
-      </button>`;
-    }
-
-    const finaleTeaser =
-      !current.isFinale && finale
-        ? `<div class="sd-card" style="padding:9px 11px;opacity:0.86;">
-            <div class="sd-between">
-              <span class="sd-stat-k">Step 3 Chain Finale Reward</span>
-              <span class="sd-badge amber">HIGH VALUE</span>
-            </div>
-            <div class="sd-row" style="margin-top:5px;gap:5px;">
-              <span class="sd-badge amber">+${finale.rewardCredits} CR</span>
-              ${finale.rewardRelics ? `<span class="sd-badge ice">+${finale.rewardRelics} QRL</span>` : ''}
-              ${
-                finale.rewardPartRarity
-                  ? `<span class="sd-badge" style="color:${esc(RARITY_META[finale.rewardPartRarity].color)};border-color:${esc(RARITY_META[finale.rewardPartRarity].color)};">+${esc(RARITY_META[finale.rewardPartRarity].name)} Gear</span>`
-                  : ''
-              }
-            </div>
-          </div>`
-        : '';
-
-    return `
-      <div class="sd-card ${current.isFinale ? 'amber' : canClaim ? 'sage' : ''}">
-        <div class="sd-between">
-          <span class="sd-section-hdr" style="margin:0;">${esc(planet.name)} Quest Chain</span>
-          <div class="sd-row" style="gap:4px;">${stepPills}</div>
-        </div>
-        <div class="sd-title" style="font-size:15px;margin-top:8px;">
-          ${current.isFinale ? '★ ' : ''}${esc(current.title)}
-        </div>
-        <p class="sd-sub" style="margin:5px 0 0;">${esc(current.description)}</p>
-        ${statusDetail}
-        <div class="sd-row" style="margin-top:9px;gap:5px;">
-          <span class="sd-badge amber">+${current.rewardCredits} CR</span>
-          ${relicBadge}
-          ${partBadge}
-        </div>
-        <div style="margin-top:10px;">${actionBtn}</div>
-        <div class="sd-sub" style="font-size:10px;margin-top:7px;">
-          Return to ${esc(planet.name)} after finishing the objective to claim your reward and unlock the next step.
-        </div>
-      </div>
-      ${finaleTeaser}
     `;
   }
 
@@ -2147,34 +1988,6 @@ export class PlanetDockSheet {
           playerId: pid,
           locationId,
           partId,
-        });
-      });
-    });
-
-    container.querySelector('#dock-accept-quest')?.addEventListener('click', () => {
-      this.dispatchAndRefresh(state, {
-        type: 'accept_planet_quest',
-        playerId: pid,
-        planetId: locationId,
-      });
-    });
-
-    container.querySelector('#dock-claim-quest')?.addEventListener('click', () => {
-      this.dispatchAndRefresh(state, {
-        type: 'claim_planet_quest',
-        playerId: pid,
-        planetId: locationId,
-      });
-    });
-
-    container.querySelectorAll<HTMLElement>('[data-track-quest]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const questId = btn.dataset.trackQuest;
-        if (!questId) return;
-        this.dispatchAndRefresh(state, {
-          type: 'track_quest',
-          playerId: pid,
-          questId,
         });
       });
     });

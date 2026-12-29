@@ -30,10 +30,7 @@ import type { IGameTransport } from '../net/transport';
 import { getColonyFocusIconSvg } from '../render/colonyIcons';
 import { getFactionIconSvg } from '../render/factionIcons';
 import { getResourceIconSvg } from '../render/resourceIcons';
-import {
-  getCampaignGuide,
-  getNearestUnchartedBearing,
-} from '../sim/campaignGuide';
+import { getCampaignGuide } from '../sim/campaignGuide';
 import {
   getColonyOrbitNeedsStatus,
   getColonyStorageCap,
@@ -47,7 +44,7 @@ import {
   getStationCargoPreview,
 } from '../sim/economy';
 import { computeShipStats } from '../sim/lootGen';
-import { getCurrentPlanetQuest } from '../sim/quests';
+import { getNearbyInteractableEvent } from '../sim/worldEvents';
 
 export const ENEMY_TRACK_MAX_DIST = 750;
 export const PLANET_APPROACH_NAME_DIST = 750;
@@ -234,7 +231,7 @@ interface WaypointItem {
   y: number;
   label: string;
   glyph: string;
-  kind: 'quest' | 'raid' | 'cargo' | 'pin' | 'signal';
+  kind: 'event' | 'escort' | 'raid' | 'cargo' | 'pin' | 'signal';
 }
 
 function esc(value: string | number): string {
@@ -317,14 +314,6 @@ function injectUiStyles(): void {
       background: rgba(232, 168, 99, 0.2); color: #f2e7d3;
       box-shadow: inset 0 0 0 1px rgba(232, 168, 99, 0.45);
     }
-    :where(.sd-quest-dot) {
-      display: inline-block; width: 8px; height: 8px; border-radius: 999px;
-      background: #e8a863; box-shadow: 0 0 8px rgba(232, 168, 99, 0.9);
-      flex-shrink: 0;
-    }
-    :where(.sd-quest-dot.ready) {
-      background: #7ea88e; box-shadow: 0 0 8px rgba(126, 168, 142, 0.95);
-    }
     :where(.orbit-res-row) {
       display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 2px;
     }
@@ -373,11 +362,14 @@ function injectUiStyles(): void {
     :where(.sd-badge.sage) { background: rgba(126, 168, 142, 0.18); color: #9bc4aa; border-color: rgba(126, 168, 142, 0.45); }
     :where(.sd-badge.terra) { background: rgba(212, 107, 84, 0.2); color: #f0957f; border-color: rgba(212, 107, 84, 0.5); }
     :where(.sd-badge.ice) { background: rgba(136, 183, 196, 0.18); color: #a7d2de; border-color: rgba(136, 183, 196, 0.45); }
-    :where(.sd-bar-track) {
+    :where(.sd-bar-track), :where(.sd-bar) {
       height: 7px; width: 100%; border-radius: 999px; overflow: hidden;
       background: rgba(14, 17, 26, 0.85); border: 1px solid rgba(242, 231, 211, 0.1);
     }
     :where(.sd-bar-fill) { height: 100%; border-radius: 999px; transition: width 0.18s ease; }
+    :where(.sd-bar-fill.amber) { background: #e8a863; }
+    :where(.sd-bar-fill.sage) { background: #7ea88e; }
+    :where(.sd-bar-fill.terra) { background: #d46b54; }
     :where(.sd-grid-2) { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
     :where(.sd-grid-4) { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
     :where(.sd-stat-box) {
@@ -412,8 +404,11 @@ function injectUiStyles(): void {
     :where(.hud-banner-chip.raid) {
       background: rgba(94, 34, 29, 0.9); border-color: rgba(212, 107, 84, 0.75); color: #ffd9cf;
     }
-    :where(.hud-banner-chip.quest) {
-      background: rgba(29, 39, 46, 0.88); border-color: rgba(232, 168, 99, 0.55); color: #f6dfc0;
+    :where(.hud-banner-chip.event) {
+      background: rgba(41, 33, 24, 0.9); border-color: rgba(232, 168, 99, 0.6); color: #f6dfc0;
+    }
+    :where(.hud-banner-chip.escort) {
+      background: rgba(24, 41, 34, 0.9); border-color: rgba(126, 168, 142, 0.65); color: #d5f2df;
     }
     :where(.hud-banner-chip.directive) {
       background: rgba(22, 28, 42, 0.88); border-color: rgba(136, 183, 196, 0.45); color: #e8eef5;
@@ -432,12 +427,19 @@ function injectUiStyles(): void {
       transform-origin: center center;
     }
     :where(.sd-waypoint-pin.raid) { border-color: #d46b54; color: #ffb3a1; }
-    :where(.sd-waypoint-pin.quest) { border-color: #e8a863; color: #f5ce9b; }
+    :where(.sd-waypoint-pin.event) {
+      border-color: #e8a863; color: #f6d5a3;
+      background: rgba(34, 27, 20, 0.9); box-shadow: 0 0 10px rgba(232, 168, 99, 0.35);
+    }
+    :where(.sd-waypoint-pin.escort) {
+      border-color: #7ea88e; color: #cbead6;
+      background: rgba(20, 34, 28, 0.9); box-shadow: 0 0 10px rgba(126, 168, 142, 0.35);
+    }
     :where(.sd-waypoint-pin.cargo) { border-color: #7ea88e; color: #b5dfc4; }
     :where(.sd-waypoint-pin.pin) { border-color: #88b7c4; color: #bce2ec; }
     :where(.sd-waypoint-pin.signal) {
       border-color: #88b7c4; border-style: dashed; color: #ccebf4;
-      background: rgba(18, 30, 42, 0.9); box-shadow: 0 0 12px rgba(136, 183, 196, 0.42);
+      background: rgba(18, 30, 42, 0.9); box-shadow: 0 0 10px rgba(136, 183, 196, 0.35);
     }
     :where(.sd-enemy-edge-pin) {
       position: absolute; top: 0; left: 0; pointer-events: none;
@@ -472,7 +474,7 @@ function injectUiStyles(): void {
     }
     :where(.sd-toast.fade-out) { opacity: 0; transform: translateY(-6px); }
     :where(.sd-toast.kind-alert), :where(.sd-toast.kind-combat) { border-left-color: #d46b54; }
-    :where(.sd-toast.kind-quest), :where(.sd-toast.kind-colony) { border-left-color: #7ea88e; }
+    :where(.sd-toast.kind-event), :where(.sd-toast.kind-colony) { border-left-color: #7ea88e; }
     :where(.sd-toast.kind-warp) { border-left-color: #88b7c4; }
     :where(.sd-icon-preset) {
       display: flex; flex-direction: column; align-items: center; justify-content: center;
@@ -550,11 +552,11 @@ export class HudView {
   private lastBadgesSig = '';
 
   private activeOrbit: OrbitTarget | null = null;
-  private secondaryActionMode: 'none' | 'probe' | 'extract' = 'none';
+  private activeEscortEventId: string | null = null;
+  private secondaryActionMode: 'none' | 'probe' | 'extract' | 'escort_event' = 'none';
   private depositActionMode: 'none' | 'deposit' | 'sell_all' = 'none';
   private latestState: GameState | null = null;
   private trackedLocationId: string | null = null;
-  private activeSignalPlanetId: string | null = null;
   private directiveCollapsed = false;
   private customFactionName = 'Solar Vanguard';
   private selectedStartIcon: FactionIconId = 'sunburst';
@@ -624,8 +626,17 @@ export class HudView {
 
     this.btnSecondary?.addEventListener('click', () => {
       const state = this.latestState;
+      if (!state) return;
+      if (this.secondaryActionMode === 'escort_event' && this.activeEscortEventId) {
+        this.transport.sendCommand({
+          type: 'start_escort',
+          playerId: state.localPlayerId,
+          eventId: this.activeEscortEventId,
+        });
+        return;
+      }
       const orbit = this.activeOrbit;
-      if (!state || !orbit || orbit.kind !== 'planet' || !orbit.inDockRange) return;
+      if (!orbit || orbit.kind !== 'planet' || !orbit.inDockRange) return;
       if (this.secondaryActionMode === 'probe') {
         this.transport.sendCommand({
           type: 'launch_probe',
@@ -700,9 +711,6 @@ export class HudView {
       if (directiveEl) {
         const action = directiveEl.dataset.directiveAction;
         const locId = directiveEl.dataset.directiveTarget;
-        const ringNum = directiveEl.dataset.directiveRing
-          ? Number(directiveEl.dataset.directiveRing)
-          : undefined;
         const state = this.latestState;
         if (action === 'waypoint' && locId && state) {
           if (this.activeOrbit?.id === locId && this.activeOrbit.inDockRange) {
@@ -715,18 +723,18 @@ export class HudView {
                 id: `wp-${Date.now()}`,
                 time: state.elapsed,
                 kind: 'info',
-                text: `Waypoint locked: ${loc.name}`,
+                text: loc.discovered
+                  ? `Waypoint locked: ${loc.name}`
+                  : `Waypoint locked: ? Uncharted Ring ${loc.ring}`,
               });
             }
           }
-        } else if (action === 'ping_ring' && state) {
-          this.pingUnchartedRing(state, ringNum);
         } else if (action === 'open_routes') {
           this.callbacks.onOpenSheet?.('map', 'routes');
         } else if (action === 'open_tech') {
           this.callbacks.onOpenSheet?.('map', 'tech');
-        } else if (action === 'open_quests') {
-          this.callbacks.onOpenSheet?.('map', 'quests');
+        } else if (action === 'open_events') {
+          this.callbacks.onOpenSheet?.('map', 'events');
         } else {
           this.callbacks.onOpenSheet?.('map', 'starmap');
         }
@@ -768,42 +776,8 @@ export class HudView {
     return this.trackedLocationId;
   }
 
-  pingUnchartedRing(
-    state: GameState,
-    preferredRing?: number,
-  ): { planetId: string; ring: number } | null {
-    const player = state.players[state.localPlayerId];
-    const bearing = getNearestUnchartedBearing(state, player, preferredRing);
-    if (!bearing) {
-      this.activeSignalPlanetId = null;
-      this.showToast({
-        id: `ping-none-${Date.now()}`,
-        time: state.elapsed,
-        kind: 'info',
-        text: 'All frontier worlds are already charted on your Star Map.',
-      });
-      return null;
-    }
-
-    this.activeSignalPlanetId = bearing.planetId;
-    this.lastBannerSig = '';
-    this.showToast({
-      id: `ping-${Date.now()}`,
-      time: state.elapsed,
-      kind: 'warp',
-      text: `Deep-Space Ping locked: uncharted Ring ${bearing.ring} signal bearing active.`,
-    });
-    return { planetId: bearing.planetId, ring: bearing.ring };
-  }
-
-  getActiveSignalRing(state: GameState): number | null {
-    if (!this.activeSignalPlanetId) return null;
-    const p = state.planets.find((pl) => pl.id === this.activeSignalPlanetId);
-    if (!p || p.discovered) {
-      this.activeSignalPlanetId = null;
-      return null;
-    }
-    return p.ring;
+  getActiveEscortEventId(): string | null {
+    return this.activeEscortEventId;
   }
 
   getNearestOrbitLocation(state: GameState): OrbitTarget | null {
@@ -965,17 +939,38 @@ export class HudView {
       (r) => !this.dismissedRaidRoutes.has(r.id),
     );
 
-    const trackedQuest = state.quests.find(
-      (q) => (q.status === 'active' || q.status === 'ready_to_turn_in') && q.tracked,
+    const liveEvents = (state.worldEvents ?? []).filter(
+      (ev) => ev.phase === 'uninvestigated' || ev.phase === 'active',
     );
-    const guide = trackedQuest ? null : getCampaignGuide(state);
-    const activeSignalRing = this.getActiveSignalRing(state);
+    const activeEscort = liveEvents.find(
+      (ev) => ev.phase === 'active' && ev.kind === 'escort_convoy' && ev.escortStarted,
+    );
+    const trackedEvent = activeEscort ?? liveEvents.find((ev) => ev.tracked);
+    const guide = trackedEvent ? null : getCampaignGuide(state);
+
+    let eventProgKey = '';
+    if (trackedEvent) {
+      if (trackedEvent.kind === 'escort_convoy' && trackedEvent.escortStarted) {
+        const dest = trackedEvent.destLocationId
+          ? getLocationById(state, trackedEvent.destLocationId)
+          : undefined;
+        const ship = trackedEvent.escortShipId
+          ? state.enemies.find((e) => e.id === trackedEvent.escortShipId)
+          : undefined;
+        const startDist = Math.max(1, trackedEvent.escortStartDist ?? 1);
+        const remDist = dest && ship ? Math.hypot(dest.x - ship.x, dest.y - ship.y) : startDist;
+        const pct = clamp(Math.round((1 - remDist / startDist) * 100), 0, 100);
+        eventProgKey = `esc:${pct}`;
+      } else if (trackedEvent.kind === 'debris_field') {
+        eventProgKey = `sal:${Math.round((trackedEvent.salvageProgress ?? 0) * 100)}`;
+      }
+    }
 
     const dirSig = this.directiveCollapsed
-      ? `collapsed:${activeSignalRing ?? ''}`
-      : trackedQuest
-        ? `q:${trackedQuest.id}:${trackedQuest.status}:${trackedQuest.objectiveDone ? 1 : 0}`
-        : `d:${guide!.nextDirective.id}:${guide!.nextDirective.headline}:${guide!.nextDirective.ctaLabel}:${activeSignalRing ?? ''}`;
+      ? 'collapsed'
+      : trackedEvent
+        ? `ev:${trackedEvent.id}:${trackedEvent.phase}:${eventProgKey}`
+        : `d:${guide!.nextDirective.id}:${guide!.nextDirective.headline}:${guide!.nextDirective.ctaLabel}`;
 
     const sig = `${visibleRaids.map((r) => r.id).join(',')}||${dirSig}`;
     if (sig === this.lastBannerSig) return;
@@ -1002,25 +997,38 @@ export class HudView {
     if (this.directiveCollapsed) {
       chips.push(
         `<button type="button" class="hud-banner-chip directive-mini" data-toggle-directive="1" title="Show Campaign Objective">` +
-          `<span>✦ ${activeSignalRing ? `PING R${activeSignalRing} · ` : ''}GUIDE ▸</span>` +
+          `<span>✦ GUIDE ▸</span>` +
         `</button>`,
       );
-    } else if (trackedQuest) {
-      const giverName = getLocationById(state, trackedQuest.planetId)?.name ?? 'Planet';
-      const isReady = trackedQuest.status === 'ready_to_turn_in';
-      const headline = isReady
-        ? `★ CLAIM · ${trackedQuest.title} → ${giverName}`
-        : `⚑ ${trackedQuest.title}`;
-      const actionAttr = isReady
-        ? `data-directive-action="waypoint" data-directive-target="${esc(trackedQuest.planetId)}"`
-        : `data-directive-action="open_quests"`;
+    } else if (trackedEvent) {
+      let headline = `? INVESTIGATE · Ring ${trackedEvent.ring}`;
+      let chipClass = 'event';
+      if (trackedEvent.phase === 'active') {
+        if (trackedEvent.kind === 'escort_convoy') {
+          chipClass = 'escort';
+          const destName = trackedEvent.destLocationId
+            ? (getLocationById(state, trackedEvent.destLocationId)?.name ?? 'Port')
+            : 'Port';
+          if (trackedEvent.escortStarted) {
+            const pctStr = eventProgKey.startsWith('esc:') ? ` · ${eventProgKey.slice(4)}%` : '';
+            headline = `⛨ ESCORT · ${trackedEvent.escortShipName ?? 'Convoy'} → ${destName}${pctStr}`;
+          } else {
+            headline = `⛨ DISTRESS · ${trackedEvent.escortShipName ?? 'Convoy'} (Fly Close & ESCORT)`;
+          }
+        } else if (trackedEvent.kind === 'named_raider') {
+          headline = `☠ BOUNTY · ${trackedEvent.raiderName ?? trackedEvent.title}`;
+        } else {
+          const pct = Math.round((trackedEvent.salvageProgress ?? 0) * 100);
+          headline = `◈ SALVAGE · ${trackedEvent.title}${pct > 0 ? ` (${pct}%)` : ''}`;
+        }
+      }
       chips.push(
-        `<div class="hud-banner-chip quest" role="button" tabindex="0" ${actionAttr}>` +
+        `<div class="hud-banner-chip ${chipClass}" role="button" tabindex="0" data-directive-action="open_events">` +
           `<div style="display:flex;align-items:center;gap:6px;min-width:0;flex:1;overflow:hidden;">` +
             `<span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(headline)}</span>` +
           `</div>` +
           `<div style="display:inline-flex;align-items:center;gap:6px;flex-shrink:0;">` +
-            `<span style="font-size:10px;opacity:0.9;">${isReady ? 'RETURN ▸' : 'QUESTS ▸'}</span>` +
+            `<span style="font-size:10px;opacity:0.9;">EVENTS ▸</span>` +
             `<button type="button" class="sd-banner-dismiss" data-toggle-directive="1" aria-label="Minimize objective" title="Minimize">−</button>` +
           `</div>` +
         `</div>`,
@@ -1032,10 +1040,6 @@ export class HudView {
         ? ` data-directive-target="${esc(dir.targetLocationId)}"`
         : '';
       const ringAttr = dir.targetRing !== undefined ? ` data-directive-ring="${dir.targetRing}"` : '';
-      const ctaText =
-        dir.actionKind === 'ping_ring' && activeSignalRing === dir.targetRing
-          ? `SIGNAL R${activeSignalRing}`
-          : `${dir.ctaLabel} ▸`;
       chips.push(
         `<div class="hud-banner-chip directive" role="button" tabindex="0" data-directive-action="${esc(dir.actionKind)}"${targetAttr}${ringAttr}>` +
           `<div style="display:flex;align-items:center;gap:6px;min-width:0;flex:1;overflow:hidden;">` +
@@ -1043,7 +1047,7 @@ export class HudView {
             `<span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(dir.headline)}</span>` +
           `</div>` +
           `<div style="display:inline-flex;align-items:center;gap:6px;flex-shrink:0;">` +
-            `<span style="font-size:10px;color:#e8a863;">${esc(ctaText)}</span>` +
+            `<span style="font-size:10px;color:#e8a863;">${esc(dir.ctaLabel)} ▸</span>` +
             `<button type="button" class="sd-banner-dismiss" data-toggle-directive="1" aria-label="Minimize objective" title="Minimize">−</button>` +
           `</div>` +
         `</div>`,
@@ -1060,6 +1064,84 @@ export class HudView {
     cargoCapacity: number,
   ): void {
     if (!orbit) {
+      const nearbyEv = getNearbyInteractableEvent(state, player);
+      if (nearbyEv && nearbyEv.inInteractRange) {
+        const ev = nearbyEv.event;
+        if (ev.kind === 'escort_convoy' && !ev.escortStarted) {
+          const destName = ev.destLocationId
+            ? (getLocationById(state, ev.destLocationId)?.name ?? 'Port')
+            : 'Port';
+          const relicTxt = ev.rewardRelics > 0 ? ` +${ev.rewardRelics} QRL` : '';
+          const subHtml = `Escort to <strong>${esc(destName)}</strong> · <span style="color:#e8a863;">+${ev.rewardCredits} CR${relicTxt}</span>`;
+          const evOrbitSig = `ev_esc:${ev.id}:${destName}`;
+          if (evOrbitSig !== this.lastOrbitSig) {
+            this.orbitPill?.classList.remove('hidden');
+            this.orbitPill?.classList.remove('dockable');
+            if (this.orbitName) {
+              this.orbitName.innerHTML = `<span style="display:inline-flex;align-items:center;gap:5px;color:#9bc4aa;"><span>⛨</span><span>${esc(ev.escortShipName ?? 'Stranded Convoy')}</span></span>`;
+            }
+            if (this.orbitTag) this.orbitTag.textContent = `DISTRESS · RING ${ev.ring}`;
+            if (this.orbitSub) this.orbitSub.innerHTML = subHtml;
+            this.extractWrap?.classList.add('hidden');
+            this.lastOrbitSig = evOrbitSig;
+          }
+
+          const ctxSig = `ev_esc:${ev.id}`;
+          this.activeEscortEventId = ev.id;
+          if (ctxSig !== this.lastContextSig) {
+            this.secondaryActionMode = 'escort_event';
+            this.depositActionMode = 'none';
+            this.btnPrimary?.classList.add('hidden');
+            this.btnDeposit?.classList.add('hidden');
+            this.btnSecondary?.classList.remove('hidden');
+            if (this.icoSecondary) this.icoSecondary.textContent = '⛨';
+            if (this.lblSecondary) this.lblSecondary.textContent = 'ESCORT';
+            this.lastContextSig = ctxSig;
+          }
+          return;
+        }
+
+        if (ev.kind === 'debris_field') {
+          const pct = clamp(Math.round((ev.salvageProgress ?? 0) * 100), 0, 100);
+          const subHtml = ev.trapTriggered
+            ? `<span style="color:#f0957f;font-weight:600;">Scavenger Ambush!</span> Stay inside ring to finish salvage`
+            : `Salvage beam locked · Hold orbit (${pct}%)`;
+          const evOrbitSig = `ev_deb:${ev.id}:${pct}:${ev.trapTriggered ? 1 : 0}`;
+          if (evOrbitSig !== this.lastOrbitSig) {
+            this.orbitPill?.classList.remove('hidden');
+            this.orbitPill?.classList.remove('dockable');
+            if (this.orbitName) {
+              this.orbitName.innerHTML = `<span style="display:inline-flex;align-items:center;gap:5px;color:#e8a863;"><span>◈</span><span>${esc(ev.title)}</span></span>`;
+            }
+            if (this.orbitTag) this.orbitTag.textContent = `SALVAGING · ${pct}%`;
+            if (this.orbitSub) this.orbitSub.innerHTML = subHtml;
+            this.extractWrap?.classList.remove('hidden');
+            this.lastOrbitSig = evOrbitSig;
+          }
+          if (this.extractBar) {
+            if (pct !== this.lastExtractPct) {
+              this.extractBar.style.width = `${pct}%`;
+              this.lastExtractPct = pct;
+            }
+            if (this.lastExtractColor !== '#e8a863') {
+              this.extractBar.style.background = '#e8a863';
+              this.lastExtractColor = '#e8a863';
+            }
+          }
+          this.activeEscortEventId = null;
+          if (this.lastContextSig !== 'none') {
+            this.btnPrimary?.classList.add('hidden');
+            this.btnSecondary?.classList.add('hidden');
+            this.btnDeposit?.classList.add('hidden');
+            this.secondaryActionMode = 'none';
+            this.depositActionMode = 'none';
+            this.lastContextSig = 'none';
+          }
+          return;
+        }
+      }
+
+      this.activeEscortEventId = null;
       if (this.lastOrbitSig !== 'none') {
         this.orbitPill?.classList.add('hidden');
         this.orbitPill?.classList.remove('dockable');
@@ -1077,6 +1159,8 @@ export class HudView {
       return;
     }
 
+    this.activeEscortEventId = null;
+
     if (orbit.kind === 'planet' && orbit.planet) {
       const p = orbit.planet;
       const isBanditSiege = p.owner === 'bandit' && p.defenseHp > 0;
@@ -1087,10 +1171,6 @@ export class HudView {
       const isExtracting = player.extractingPlanetId === p.id;
       const isDepositing = player.depositingPlanetId === p.id;
       const depositableCount = getDepositableCargoCount(player);
-      const curQuest = getCurrentPlanetQuest(state, p.id);
-      const hasQuestDot =
-        Boolean(curQuest) &&
-        (curQuest!.status === 'available' || curQuest!.status === 'ready_to_turn_in');
 
       const tagText = p.probed
         ? p.owner === 'player'
@@ -1164,18 +1244,15 @@ export class HudView {
         subHtml = `<div class="orbit-res-row"><span class="orbit-res-chip">${getResourceIconSvg(primary, 12)}<span>${Math.round(bestDep.probability * 100)}%</span><span style="color:${esc(qMeta.color)};">Max ${esc(qMeta.short)}</span></span><span>Dock to colonize</span></div>`;
       }
 
-      const orbitSig = `p:${p.id}:${tagText}:${p.focus}:${subHtml}:${isBanditSiege ? 1 : 0}:${stockTotal}:${storageCap}:${p.owner}:${isExtracting ? 1 : 0}:${isDepositing ? 1 : 0}:${orbit.inDockRange ? 1 : 0}:${hasQuestDot ? curQuest!.status : 'none'}`;
+      const orbitSig = `p:${p.id}:${tagText}:${p.focus}:${subHtml}:${isBanditSiege ? 1 : 0}:${stockTotal}:${storageCap}:${p.owner}:${isExtracting ? 1 : 0}:${isDepositing ? 1 : 0}:${orbit.inDockRange ? 1 : 0}`;
       if (orbitSig !== this.lastOrbitSig) {
         this.orbitPill?.classList.remove('hidden');
         this.orbitPill?.classList.toggle('dockable', orbit.inDockRange);
         if (this.orbitName) {
-          const questDot = hasQuestDot
-            ? `<span class="sd-quest-dot ${curQuest!.status === 'ready_to_turn_in' ? 'ready' : ''}" title="Quest Available"></span>`
-            : '';
           this.orbitName.innerHTML =
             p.owner === 'player'
-              ? `<span style="display:inline-flex;align-items:center;gap:5px;">${getFactionIconSvg(state.playerFaction.iconId, state.playerFaction.color, 14)}<span>${esc(p.name)}</span>${questDot}</span>`
-              : `<span style="display:inline-flex;align-items:center;gap:5px;"><span>${esc(p.name)}</span>${questDot}</span>`;
+              ? `<span style="display:inline-flex;align-items:center;gap:5px;">${getFactionIconSvg(state.playerFaction.iconId, state.playerFaction.color, 14)}<span>${esc(p.name)}</span></span>`
+              : `<span style="display:inline-flex;align-items:center;gap:5px;"><span>${esc(p.name)}</span></span>`;
         }
         if (this.orbitTag) this.orbitTag.innerHTML = tagHtml;
         if (this.orbitSub) this.orbitSub.innerHTML = subHtml;
@@ -1358,15 +1435,13 @@ export class HudView {
     const raided = state.routes.filter(
       (r) => r.ownerId === player.id && r.disrupted,
     ).length;
-    const readyQuests = state.quests.filter(
-      (q) => q.status === 'ready_to_turn_in',
-    ).length;
-    const activeQuests = state.quests.filter(
-      (q) => q.status === 'active' || q.status === 'ready_to_turn_in',
-    ).length;
+    const liveEvents = (state.worldEvents ?? []).filter(
+      (ev) => ev.phase === 'uninvestigated' || ev.phase === 'active',
+    );
+    const activeEvents = liveEvents.filter((ev) => ev.phase === 'active').length;
     const unseenInvCount = this.getUnseenInventoryCount(state);
 
-    const sig = `${raided}:${readyQuests}:${activeQuests}:${unseenInvCount}`;
+    const sig = `${raided}:${liveEvents.length}:${activeEvents}:${unseenInvCount}`;
     if (sig === this.lastBadgesSig) return;
     this.lastBadgesSig = sig;
 
@@ -1376,8 +1451,8 @@ export class HudView {
         this.badgeNavTotal.style.background = '#d46b54';
         this.badgeNavTotal.style.color = '#141722';
         this.badgeNavTotal.classList.remove('hidden');
-      } else if (readyQuests > 0) {
-        this.badgeNavTotal.textContent = String(readyQuests);
+      } else if (activeEvents > 0) {
+        this.badgeNavTotal.textContent = String(liveEvents.length);
         this.badgeNavTotal.style.background = '#7ea88e';
         this.badgeNavTotal.style.color = '#141722';
         this.badgeNavTotal.classList.remove('hidden');
@@ -1386,8 +1461,8 @@ export class HudView {
         this.badgeNavTotal.style.background = '#e8a863';
         this.badgeNavTotal.style.color = '#141722';
         this.badgeNavTotal.classList.remove('hidden');
-      } else if (activeQuests > 0) {
-        this.badgeNavTotal.textContent = String(activeQuests);
+      } else if (liveEvents.length > 0) {
+        this.badgeNavTotal.textContent = String(liveEvents.length);
         this.badgeNavTotal.style.background = '#e8a863';
         this.badgeNavTotal.style.color = '#141722';
         this.badgeNavTotal.classList.remove('hidden');
@@ -1407,50 +1482,86 @@ export class HudView {
     if (!this.waypointLayer) return;
 
     const items: WaypointItem[] = [];
-    const pinnedOrQuestPlanetIds = new Set<string>();
+    const pinnedPlanetIds = new Set<string>();
 
-    // 1. Tracked planet quest target (or Return-to-Planet turn-in!)
-    const tracked = state.quests.find(
-      (q) => (q.status === 'active' || q.status === 'ready_to_turn_in') && q.tracked,
-    );
-    if (tracked) {
-      let tx: number | undefined;
-      let ty: number | undefined;
-      let label = tracked.title;
+    // 1. Live Frontier Random Events (tracked events always + up to 2 nearby within 1800u)
+    const liveEvents = (state.worldEvents ?? [])
+      .filter((ev) => ev.phase === 'uninvestigated' || ev.phase === 'active')
+      .map((ev) => {
+        let tx = ev.x;
+        let ty = ev.y;
+        if (ev.phase === 'active' && (ev.escortShipId || ev.raiderShipId)) {
+          const ship = state.enemies.find(
+            (e) => e.id === (ev.escortShipId ?? ev.raiderShipId) && e.hp > 0,
+          );
+          if (ship) {
+            tx = ship.x;
+            ty = ship.y;
+          }
+        }
+        return { ev, tx, ty, dist: Math.hypot(tx - player.x, ty - player.y) };
+      })
+      .sort((a, b) => {
+        if (a.ev.tracked !== b.ev.tracked) return a.ev.tracked ? -1 : 1;
+        return a.dist - b.dist;
+      });
 
-      if (tracked.status === 'ready_to_turn_in') {
-        const giver = state.planets.find((p) => p.id === tracked.planetId);
-        if (giver) {
-          tx = giver.x;
-          ty = giver.y;
-          label = `RETURN · ${giver.name}`;
-          pinnedOrQuestPlanetIds.add(giver.id);
-        }
-      } else if (tracked.kind === 'bounty') {
-        const enemy = state.enemies.find((e) => e.bountyQuestId === tracked.id);
-        if (enemy) {
-          tx = enemy.x;
-          ty = enemy.y;
-          label = enemy.name;
-        }
-      }
+    let nonTrackedShown = 0;
+    for (const { ev, tx, ty, dist } of liveEvents) {
+      const show = ev.tracked || (ev.phase === 'active' && ev.escortStarted) || (dist <= 1800 && nonTrackedShown < 2);
+      if (!show) continue;
+      if (!ev.tracked) nonTrackedShown += 1;
 
-      if (tx === undefined || ty === undefined) {
-        const p = state.planets.find((pl) => pl.id === tracked.targetPlanetId);
-        const s = state.stations.find((st) => st.id === tracked.targetPlanetId);
-        if (p) {
-          tx = p.x;
-          ty = p.y;
-          label = p.name;
-          pinnedOrQuestPlanetIds.add(p.id);
-        } else if (s) {
-          tx = s.x;
-          ty = s.y;
-          label = s.name;
+      if (ev.phase === 'uninvestigated') {
+        items.push({
+          key: `ev-${ev.id}`,
+          x: tx,
+          y: ty,
+          label: `INVESTIGATE R${ev.ring}`,
+          glyph: '?',
+          kind: 'event',
+        });
+      } else if (ev.kind === 'named_raider') {
+        items.push({
+          key: `ev-${ev.id}`,
+          x: tx,
+          y: ty,
+          label: ev.raiderName ?? 'RAIDER',
+          glyph: '☠',
+          kind: 'raid',
+        });
+      } else if (ev.kind === 'debris_field') {
+        items.push({
+          key: `ev-${ev.id}`,
+          x: tx,
+          y: ty,
+          label: 'SALVAGE',
+          glyph: '◈',
+          kind: 'event',
+        });
+      } else if (ev.kind === 'escort_convoy') {
+        items.push({
+          key: `ev-${ev.id}`,
+          x: tx,
+          y: ty,
+          label: ev.escortStarted ? (ev.escortShipName ?? 'CONVOY') : 'ESCORT',
+          glyph: '⛨',
+          kind: 'escort',
+        });
+        if (ev.escortStarted && ev.destLocationId) {
+          const dest = getLocationById(state, ev.destLocationId);
+          if (dest) {
+            if ('biome' in dest) pinnedPlanetIds.add(dest.id);
+            items.push({
+              key: `ev-dest-${ev.id}`,
+              x: dest.x,
+              y: dest.y,
+              label: `DEST · ${dest.name}`,
+              glyph: '⛨',
+              kind: 'escort',
+            });
+          }
         }
-      }
-      if (tx !== undefined && ty !== undefined) {
-        items.push({ key: 'quest', x: tx, y: ty, label, glyph: '⚑', kind: 'quest' });
       }
     }
 
@@ -1520,34 +1631,36 @@ export class HudView {
         this.trackedLocationId = null;
       } else {
         if ('biome' in loc) {
-          pinnedOrQuestPlanetIds.add(loc.id);
+          pinnedPlanetIds.add(loc.id);
         }
         items.push({
           key: 'pin',
           x: loc.x,
           y: loc.y,
-          label: loc.name,
-          glyph: '◎',
-          kind: 'pin',
+          label: loc.discovered ? loc.name : `UNCHARTED · R${loc.ring}`,
+          glyph: loc.discovered ? '◎' : '?',
+          kind: loc.discovered ? 'pin' : 'signal',
         });
       }
     }
 
-    // 4b. Active Deep-Space Ping signal bearing — auto-clears once discovered
-    if (this.activeSignalPlanetId) {
-      const signalPlanet = state.planets.find((p) => p.id === this.activeSignalPlanetId);
-      if (!signalPlanet || signalPlanet.discovered) {
-        this.activeSignalPlanetId = null;
-      } else {
-        items.push({
-          key: 'signal',
-          x: signalPlanet.x,
-          y: signalPlanet.y,
-          label: `SIGNAL · R${signalPlanet.ring}`,
-          glyph: '◎',
-          kind: 'signal',
-        });
-      }
+    // 4b. Nearby undiscovered planets (? mystery edge tags within 1400u)
+    const nearbyUncharted = state.planets
+      .filter((p) => !p.discovered && !pinnedPlanetIds.has(p.id))
+      .map((p) => ({ p, dist: Math.hypot(p.x - player.x, p.y - player.y) }))
+      .filter((e) => e.dist >= 260 && e.dist <= 1400)
+      .sort((a, b) => a.dist - b.dist)
+      .slice(0, 2);
+
+    for (const { p } of nearbyUncharted) {
+      items.push({
+        key: `unk-${p.id}`,
+        x: p.x,
+        y: p.y,
+        label: `R${p.ring}`,
+        glyph: '?',
+        kind: 'signal',
+      });
     }
 
     const w = this.waypointLayer.clientWidth || 390;
@@ -1568,9 +1681,10 @@ export class HudView {
 
       activeKeys.add(item.key);
       let el = this.waypointPool.get(item.key);
+      const pinClass = `sd-waypoint-pin ${item.kind}`;
       if (!el) {
         el = document.createElement('div');
-        el.className = `sd-waypoint-pin ${item.kind}`;
+        el.className = pinClass;
         const arrow = document.createElement('span');
         arrow.className = 'sd-wp-arrow';
         arrow.style.display = 'inline-block';
@@ -1581,6 +1695,8 @@ export class HudView {
         el.appendChild(text);
         this.waypointLayer.appendChild(el);
         this.waypointPool.set(item.key, el);
+      } else if (el.className !== pinClass) {
+        el.className = pinClass;
       }
 
       const ux = dx / dist;
@@ -1709,7 +1825,7 @@ export class HudView {
       player,
       w,
       h,
-      pinnedOrQuestPlanetIds,
+      pinnedPlanetIds,
       PLANET_APPROACH_MAX_DIST,
       2,
     );

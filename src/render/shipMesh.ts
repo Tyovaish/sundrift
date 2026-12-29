@@ -383,6 +383,66 @@ export function buildEnemyShipGroup(enemy: EnemyShip, playerAccentHex = 0xe8a863
     const friendlyRing = new THREE.Mesh(friendlyGeo, friendlyMat);
     friendlyRing.position.z = -0.2;
     group.add(friendlyRing);
+  } else if (enemy.kind === 'escort_npc') {
+    // Civilian frontier convoy transport in warm cream & sage with glowing amber cargo bays
+    group.scale.setScalar(1.12);
+
+    // Wide twin-hull freighter frame
+    group.add(
+      makeShapeMesh(
+        [
+          [16, 0],
+          [11, 6.2],
+          [-10, 8.8],
+          [-14.5, 6.5],
+          [-14.5, -6.5],
+          [-10, -8.8],
+          [11, -6.2],
+        ],
+        0x2e3b40,
+        0
+      )
+    );
+    // Warm cream main fuselage
+    group.add(
+      makeShapeMesh(
+        [
+          [14.5, 0],
+          [9.5, 4.4],
+          [-11, 5.2],
+          [-13, 3.0],
+          [-13, -3.0],
+          [-11, -5.2],
+          [9.5, -4.4],
+        ],
+        0xf2e7d3,
+        0.14
+      )
+    );
+    // Sage convoy identification stripes & cockpit
+    group.add(makeRectMesh(12.5, 2.2, 0x7ea88e, -2.0, 6.2, 0.2));
+    group.add(makeRectMesh(12.5, 2.2, 0x7ea88e, -2.0, -6.2, 0.2));
+    group.add(makeRectMesh(4.6, 5.2, 0xe8a863, -4.5, 0, 0.22));
+    group.add(makeRectMesh(3.4, 5.2, 0x7ea88e, 1.5, 0, 0.22));
+    group.add(makeRectMesh(3.8, 2.4, 0x88b7c4, 9.2, 0, 0.26));
+
+    // Soft twin thruster plumes
+    group.add(createThrusterFlame(-14.6, 3.8, 0.72));
+    group.add(createThrusterFlame(-14.6, -3.8, 0.72));
+
+    // Soft sage escort halo
+    const escortHalo = new THREE.Mesh(
+      new THREE.RingGeometry(18.5, 20.4, 36),
+      new THREE.MeshBasicMaterial({
+        color: 0x7ea88e,
+        transparent: true,
+        opacity: 0.62,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      })
+    );
+    escortHalo.position.z = -0.2;
+    group.add(escortHalo);
   } else if (enemy.enemyClass === 'scout') {
     // Compact, sharp dart/needle silhouette (~0.75x size) in dark rust + bright amber nose + fast thruster flame
     group.add(
@@ -1186,6 +1246,89 @@ export function buildMineGroup(mine: SpaceMine, isFriendly: boolean): THREE.Grou
   group.userData.coreMesh = coreMesh;
   group.userData.blastWarning = blastWarning;
   group.userData.fuseRing = fuseRing;
+  return group;
+}
+
+/**
+ * Builds a drifting derelict wreckage cluster for Debris Salvage Field events.
+ */
+export function buildDebrisFieldGroup(ring: number): THREE.Group {
+  const group = new THREE.Group();
+  const accent = ring >= 3 ? 0xd46b54 : 0xe8a863;
+
+  // Inner salvageable derelict core (cracked freighter section)
+  const coreGroup = new THREE.Group();
+  coreGroup.add(
+    makeShapeMesh(
+      [
+        [18, 4],
+        [9, 13],
+        [-14, 11],
+        [-19, -2],
+        [-8, -14],
+        [12, -10],
+      ],
+      0x343a4c,
+      0
+    )
+  );
+  coreGroup.add(
+    makeShapeMesh(
+      [
+        [14, 2],
+        [6, 9],
+        [-10, 7],
+        [-13, -3],
+        [-4, -9],
+        [9, -6],
+      ],
+      0x585e72,
+      0.08
+    )
+  );
+  // Broken solar strut & hull rib
+  coreGroup.add(makeRectMesh(26, 3.2, 0x262b3d, 3, -4, 0.14));
+  coreGroup.add(makeRectMesh(3.4, 22, 0xc9a27e, -5, 2, 0.16));
+
+  // Glowing salvage core beacon
+  const beaconCore = new THREE.Mesh(
+    new THREE.CircleGeometry(5.8, 16),
+    new THREE.MeshBasicMaterial({
+      color: accent,
+      transparent: true,
+      opacity: 0.9,
+      depthWrite: false,
+    })
+  );
+  beaconCore.position.set(1, 0, 0.24);
+  coreGroup.add(beaconCore);
+  group.add(coreGroup);
+
+  // Orbiting debris shards & cargo containers
+  const shardsGroup = new THREE.Group();
+  const shardSpecs: { x: number; y: number; rot: number; w: number; h: number; color: number }[] = [
+    { x: 46, y: 22, rot: 0.4, w: 15, h: 7, color: 0x454c61 },
+    { x: -48, y: 34, rot: -0.7, w: 13, h: 6, color: 0xd8cdb8 },
+    { x: 34, y: -44, rot: 1.1, w: 12, h: 8, color: accent },
+    { x: -38, y: -40, rot: 0.25, w: 16, h: 6, color: 0x3b4359 },
+    { x: 66, y: -14, rot: -0.5, w: 10, h: 5, color: 0x7ea88e },
+    { x: -64, y: -6, rot: 0.85, w: 11, h: 5, color: 0xc9a27e },
+    { x: 6, y: 58, rot: -0.2, w: 14, h: 5, color: 0x4d546a },
+    { x: -10, y: -62, rot: 0.65, w: 11, h: 6, color: 0xe8a863 },
+  ];
+  for (const s of shardSpecs) {
+    const piece = new THREE.Group();
+    piece.position.set(s.x, s.y, 0.05);
+    piece.rotation.z = s.rot;
+    piece.add(makeRectMesh(s.w, s.h, 0x242938, 0, 0, 0));
+    piece.add(makeRectMesh(s.w * 0.72, s.h * 0.62, s.color, 0.5, 0, 0.05));
+    shardsGroup.add(piece);
+  }
+  group.add(shardsGroup);
+
+  group.userData.coreGroup = coreGroup;
+  group.userData.shardsGroup = shardsGroup;
+  group.userData.beaconCore = beaconCore;
   return group;
 }
 

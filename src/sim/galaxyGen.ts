@@ -37,7 +37,7 @@ import {
   createStarterLoadout,
   generateShipPart,
 } from './lootGen';
-import { generatePlanetQuestChains } from './quests';
+import { spawnInitialWorldEvent } from './worldEvents';
 
 const PLANET_NAMES = [
   'Solace Prime',
@@ -819,7 +819,8 @@ export function createInitialGameState(
     probes: [],
     routes: [],
     routeRoundRobin: {},
-    quests: [],
+    worldEvents: [],
+    eventSpawnCooldown: 24,
     unlockedTechs: [],
     techProgress: {},
     fogRevealPoints: [],
@@ -845,7 +846,7 @@ export function createInitialGameState(
   revealFogAt(state, stations[0].x, stations[0].y, 380);
   revealFogAt(state, localPlayer.x, localPlayer.y, 480);
 
-  generatePlanetQuestChains(state, rng, seqNextId);
+  spawnInitialWorldEvent(state, rng, seqNextId);
 
   return state;
 }

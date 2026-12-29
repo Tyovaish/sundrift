@@ -3,9 +3,7 @@ import { addCargo, createPlayerFaction } from '../src/core/constants';
 import {
   getCampaignGuide,
   getColonyAlerts,
-  getNearestUnchartedBearing,
   getRingProgress,
-  getUnchartedSignalArcs,
 } from '../src/sim/campaignGuide';
 import { GameEngine } from '../src/sim/engine';
 import { createInitialGameState } from '../src/sim/galaxyGen';
@@ -153,31 +151,23 @@ describe('Research-Gated Trade Routes & Campaign Direction', () => {
     expect(winGuide.nextDirective.id).toBe('victory_endless');
   });
 
-  it('produces deterministic Uncharted Signal Arcs covering true planet angles and clears bearings once discovered', () => {
+  it('directs players to ? uncharted worlds on the Star Map when discovered Ring 1 worlds are already colonized', () => {
     const state = createInitialGameState(makeFaction(), 7070);
-    const player = state.players[state.localPlayerId];
-
-    // Ring 1 has 2 undiscovered planets initially -> arcs should exist and cover true planet angles
-    const arcs = getUnchartedSignalArcs(state);
-    expect(arcs.length).toBeGreaterThan(0);
-    for (const arc of arcs) {
-      const planet = state.planets.find((p) => p.id === arc.planetId)!;
-      expect(planet.discovered).toBe(false);
-      const trueAngle = Math.atan2(planet.y, planet.x);
-      let diff = Math.abs(arc.centerAngle - trueAngle);
-      if (diff > Math.PI) diff = Math.PI * 2 - diff;
-      expect(diff).toBeLessThanOrEqual(arc.arcSpan * 0.5);
-    }
-
-    const bearing = getNearestUnchartedBearing(state, player, 1);
-    expect(bearing).not.toBeNull();
-    expect(bearing!.ring).toBe(1);
-
-    // Discovering all planets removes all arcs and returns null bearing
+    // Own every discovered Ring 1 planet while leaving undiscovered Ring 1 planets uncharted
     for (const p of state.planets) {
-      p.discovered = true;
+      if (p.ring === 1 && p.discovered) {
+        p.owner = 'player';
+        p.probed = true;
+        p.focus = 'harvesting';
+        p.harvestResources = ['silica'];
+      }
     }
-    expect(getUnchartedSignalArcs(state)).toHaveLength(0);
-    expect(getNearestUnchartedBearing(state, player)).toBeNull();
+    const rings = getRingProgress(state);
+    expect(rings[0].undiscoveredCount).toBeGreaterThan(0);
+
+    const guide = getCampaignGuide(state);
+    expect(guide.nextDirective.id).toBe('explore_ring_1');
+    expect(guide.nextDirective.actionKind).toBe('open_map');
+    expect(guide.nextDirective.headline).toContain('?');
   });
 });

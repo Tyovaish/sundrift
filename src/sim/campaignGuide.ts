@@ -3,10 +3,10 @@ import {
   getResourceCount,
   TECH_TREE,
 } from '../core/constants';
-import type { GameState, Planet, PlayerShip } from '../core/types';
+import type { GameState, PlayerShip } from '../core/types';
 import { getColonizeCost, getColonyStorageCap, getProbeCost } from './colonies';
 import { areRoutesUnlocked, getMaxRoutes } from './routes';
-import { getAvailableBranchTechs, getTechProgress, hasTech } from './techTree';
+import { getAvailableBranchTechs, getTechProgress } from './techTree';
 
 export interface RingProgress {
   ring: number;
@@ -39,8 +39,7 @@ export type DirectiveActionKind =
   | 'open_map'
   | 'open_routes'
   | 'open_tech'
-  | 'open_quests'
-  | 'ping_ring';
+  | 'open_events';
 
 export interface CampaignDirective {
   id: string;
@@ -51,21 +50,6 @@ export interface CampaignDirective {
   actionKind: DirectiveActionKind;
   targetLocationId?: string;
   targetRing?: number;
-}
-
-export interface UnchartedSignalArc {
-  planetId: string;
-  ring: number;
-  centerAngle: number;
-  arcSpan: number;
-}
-
-export interface UnchartedBearing {
-  planetId: string;
-  ring: number;
-  x: number;
-  y: number;
-  dist: number;
 }
 
 export interface CampaignGuideSummary {
@@ -98,15 +82,6 @@ const ACT_META: Record<number, { title: string; subtitle: string }> = {
     subtitle: 'Locate and conquer the final outer worlds to unify all 18 planets.',
   },
 };
-
-function hashSeed(seed: number, str: string): number {
-  let h = (2166136261 ^ seed) >>> 0;
-  for (let i = 0; i < str.length; i++) {
-    h ^= str.charCodeAt(i);
-    h = Math.imul(h, 16777619) >>> 0;
-  }
-  return h;
-}
 
 function getLocalPlayer(state: GameState): PlayerShip | undefined {
   return state.players[state.localPlayerId] ?? Object.values(state.players)[0];
@@ -216,69 +191,6 @@ export function getColonyAlerts(state: GameState): ColonyAlert[] {
   return alerts;
 }
 
-export function getUnchartedSignalArcs(state: GameState): UnchartedSignalArc[] {
-  const rings = getRingProgress(state);
-  const lowestIncomplete = rings.find((r) => !r.complete)?.ring ?? 4;
-  const hasSensors = hasTech(state, 'rel_sensors');
-
-  const arcs: UnchartedSignalArc[] = [];
-  for (const planet of state.planets) {
-    if (planet.discovered) continue;
-    const ringInfo = rings[planet.ring - 1];
-    const eligible =
-      hasSensors ||
-      planet.ring <= lowestIncomplete ||
-      (ringInfo && ringInfo.discovered > 0);
-    if (!eligible) continue;
-
-    const trueAngle = Math.atan2(planet.y, planet.x);
-    const h = hashSeed(state.seed, planet.id);
-    // Deterministic jitter within +/- 0.20 rad (~11.5 deg) inside a 0.48 rad (~27.5 deg) arc,
-    // so the true planet angle always lies within the displayed sensor arc without revealing exact coords.
-    const normalized = ((h % 1000) / 1000) * 2 - 1;
-    const jitter = normalized * 0.2;
-    arcs.push({
-      planetId: planet.id,
-      ring: planet.ring,
-      centerAngle: trueAngle + jitter,
-      arcSpan: 0.48,
-    });
-  }
-  return arcs;
-}
-
-export function getNearestUnchartedBearing(
-  state: GameState,
-  player?: Pick<PlayerShip, 'x' | 'y'>,
-  preferredRing?: number,
-): UnchartedBearing | null {
-  const refX = player?.x ?? 0;
-  const refY = player?.y ?? 0;
-
-  let pool: Planet[] = [];
-  if (preferredRing !== undefined) {
-    pool = state.planets.filter((p) => !p.discovered && p.ring === preferredRing);
-  }
-  if (pool.length === 0) {
-    const rings = getRingProgress(state);
-    const targetRing = rings.find((r) => r.undiscoveredCount > 0)?.ring;
-    if (targetRing !== undefined) {
-      pool = state.planets.filter((p) => !p.discovered && p.ring === targetRing);
-    }
-  }
-  if (pool.length === 0) return null;
-
-  const chosen = nearestTo(pool, refX, refY);
-  if (!chosen) return null;
-  return {
-    planetId: chosen.id,
-    ring: chosen.ring,
-    x: chosen.x,
-    y: chosen.y,
-    dist: Math.hypot(chosen.x - refX, chosen.y - refY),
-  };
-}
-
 function getRingExpansionDirective(
   state: GameState,
   player: PlayerShip | undefined,
@@ -349,9 +261,9 @@ function getRingExpansionDirective(
         id: `earn_cr_${nearestNeutral.id}`,
         act,
         headline: `Earn ${colCost.credits} CR to colonize ${nearestNeutral.name}`,
-        detail: `Extract colony ore and sell at ${station?.name ?? 'a Trade Station'}, or complete a Planet Quest.`,
-        ctaLabel: station ? 'Track Station' : 'Quests',
-        actionKind: station ? 'waypoint' : 'open_quests',
+        detail: `Extract colony ore and sell at ${station?.name ?? 'a Trade Station'}, or investigate a Frontier Event.`,
+        ctaLabel: station ? 'Track Station' : 'Events',
+        actionKind: station ? 'waypoint' : 'open_events',
         targetLocationId: station?.id,
         targetRing: ring,
       };
@@ -392,16 +304,16 @@ function getRingExpansionDirective(
     };
   }
 
-  // 3. Undiscovered worlds in this ring -> Deep-Space Ping!
+  // 3. Undiscovered worlds in this ring -> explore ? markers
   const undiscovered = inRing.filter((p) => !p.discovered);
   if (undiscovered.length > 0) {
     return {
-      id: `ping_ring_${ring}`,
+      id: `explore_ring_${ring}`,
       act,
-      headline: `Scan Ring ${ring} (${undiscovered.length} uncharted world${undiscovered.length > 1 ? 's' : ''})`,
-      detail: `Use Deep-Space Ping to lock a long-range sensor bearing toward an undiscovered Ring ${ring} planet.`,
-      ctaLabel: `Ping R${ring}`,
-      actionKind: 'ping_ring',
+      headline: `Explore Ring ${ring} (${undiscovered.length} ? uncharted world${undiscovered.length > 1 ? 's' : ''})`,
+      detail: `Investigate ? markers in Ring ${ring} on your Star Map or screen edge to uncover undiscovered worlds.`,
+      ctaLabel: 'Open Map',
+      actionKind: 'open_map',
       targetRing: ring,
     };
   }
@@ -427,7 +339,7 @@ export function getCampaignGuide(state: GameState): CampaignGuideSummary {
     return {
       currentAct: 4,
       actTitle: 'Sector Unified',
-      actSubtitle: 'All 18 frontier worlds fly your banner. Continue exploring or completing remaining quests.',
+      actSubtitle: 'All 18 frontier worlds fly your banner. Continue exploring or investigating Frontier Events.',
       ownedCount,
       totalCount,
       discoveredCount,
@@ -437,42 +349,14 @@ export function getCampaignGuide(state: GameState): CampaignGuideSummary {
         id: 'victory_endless',
         act: 4,
         headline: `Sector Unified (${ownedCount}/${totalCount})`,
-        detail: 'All worlds conquered — continue endless drift, finish tech, or start a new campaign.',
+        detail: 'All worlds conquered — continue endless drift, finish tech, or investigate Frontier Events.',
         ctaLabel: 'Star Map',
         actionKind: 'open_map',
       },
     };
   }
 
-  // Priority 1: Ready-to-claim planet quest
-  const readyQuest = state.quests.find((q) => q.status === 'ready_to_turn_in');
-  if (readyQuest) {
-    const giver = state.planets.find((p) => p.id === readyQuest.planetId);
-    if (giver) {
-      return {
-        currentAct,
-        actTitle: actMeta.title,
-        actSubtitle: actMeta.subtitle,
-        ownedCount,
-        totalCount,
-        discoveredCount,
-        rings,
-        alerts,
-        nextDirective: {
-          id: `turnin_${readyQuest.id}`,
-          act: currentAct,
-          headline: `Claim Quest at ${giver.name}`,
-          detail: `${readyQuest.title} is complete — fly back and dock to collect your payout.`,
-          ctaLabel: 'Track',
-          actionKind: 'waypoint',
-          targetLocationId: giver.id,
-          targetRing: giver.ring,
-        },
-      };
-    }
-  }
-
-  // Priority 2: Stalled colony configuration alerts (no harvest ore / no science branch or target)
+  // Priority 1: Stalled colony configuration alerts (no harvest ore / no science branch or target)
   const criticalAlert = alerts.find((a) => a.kind !== 'vault_full');
   if (criticalAlert) {
     return {
@@ -584,7 +468,7 @@ export function getCampaignGuide(state: GameState): CampaignGuideSummary {
         act: 1,
         headline: `Research Automated Logistics (${logisticsProg}/${logisticsCost} QRL)`,
         detail: sciColony
-          ? `Deliver ores + alloys (or QRL from Planet Quests) to ${sciColony.name} to unlock your first 3 Trade Routes.`
+          ? `Deliver ores + alloys (or QRL from Frontier Events) to ${sciColony.name} to unlock your first 3 Trade Routes.`
           : 'Research Automated Logistics in the Extraction tech tree to unlock automated Trade Routes.',
         ctaLabel: sciColony ? 'Track Lab' : 'Tech Tree',
         actionKind: sciColony ? 'waypoint' : 'open_tech',

@@ -115,8 +115,10 @@ describe('SUNDRIFT V4 Core Simulation', () => {
       expect(homeworld.focus).toBe('harvesting');
       expect(homeworld.harvestResources.length).toBeGreaterThan(0);
 
-      // Every planet has a 3-step quest chain (18 * 3 = 54 quests)
-      expect(state.quests.length).toBe(PLANET_COUNT * 3);
+      // Campaign starts with an immediate Ring 1 uninvestigated Frontier Signal
+      expect(state.worldEvents.length).toBeGreaterThanOrEqual(1);
+      expect(state.worldEvents[0].phase).toBe('uninvestigated');
+      expect(state.worldEvents[0].ring).toBe(1);
     });
   });
 

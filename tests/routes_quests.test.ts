@@ -12,14 +12,13 @@ import {
 import { getProbeCost } from '../src/sim/colonies';
 import { GameEngine } from '../src/sim/engine';
 import { createInitialGameState } from '../src/sim/galaxyGen';
-import { getPlanetQuestChain } from '../src/sim/quests';
 import { getRouteCourierPos } from '../src/sim/routes';
 
 function makeFaction() {
   return createPlayerFaction('Helios Vanguard', 'compass');
 }
 
-describe('SUNDRIFT V4 Routes, Colonies, Tech, Planet Quest Chains & Victory', () => {
+describe('SUNDRIFT V4 Routes, Colonies, Tech & Victory', () => {
   describe('Probing, Colonization & Single-Resource Harvesting Selection', () => {
     it('probes worlds, colonizes with harvesting, lets player pick a single harvest resource, supports all 4 focuses, and upgrades tiers using Quantum Relics', () => {
       const state = createInitialGameState(makeFaction(), 2001);
@@ -541,147 +540,6 @@ describe('SUNDRIFT V4 Routes, Colonies, Tech, Planet Quest Chains & Victory', ()
       expect(Math.hypot(player.x - remotePlanet.x, player.y - remotePlanet.y)).toBeLessThanOrEqual(
         remotePlanet.orbitRadius + 1,
       );
-    });
-  });
-
-  describe('Per-Planet 3-Step Quest Chains & Return-to-Planet Turn-In', () => {
-    it('requires flying back to the quest-giver planet to claim rewards and unlocks Step 1 -> Step 2 -> Step 3 Finale with high-value rewards', () => {
-      const state = createInitialGameState(makeFaction(), 2005);
-      const engine = new GameEngine(state);
-      const player = state.players[state.localPlayerId];
-      state.enemies = [];
-
-      const homeworld = state.planets[0];
-      const chain = getPlanetQuestChain(state, homeworld.id);
-      expect(chain).toHaveLength(3);
-      expect(chain[0].status).toBe('available');
-      expect(chain[2].isFinale).toBe(true);
-
-      // Step 1: accept while orbiting homeworld
-      player.x = homeworld.x;
-      player.y = homeworld.y;
-      engine.dispatch({
-        type: 'accept_planet_quest',
-        playerId: player.id,
-        planetId: homeworld.id,
-      });
-      expect(chain[0].status).toBe('active');
-
-      // Fulfill Step 1 away from homeworld
-      const step1 = chain[0];
-      player.x = homeworld.x + 1500;
-      player.y = homeworld.y;
-      if (step1.kind === 'deliver' && step1.resourceId && step1.amountRequired) {
-        addCargo(player.cargo, step1.resourceId, step1.amountRequired, 'high');
-        engine.step(0.05);
-      } else if (step1.kind === 'probe' && step1.targetPlanetId) {
-        const scoutTarget = state.planets.find((p) => p.id === step1.targetPlanetId)!;
-        scoutTarget.probed = true;
-        engine.step(0.05);
-      } else {
-        step1.objectiveDone = true;
-        step1.status = 'ready_to_turn_in';
-      }
-
-      // Objective met -> ready_to_turn_in, NOT completed in open space
-      expect(step1.status).toBe('ready_to_turn_in');
-
-      // Attempting to claim while far from homeworld is REJECTED
-      const creditsBeforeClaim = player.credits;
-      engine.dispatch({
-        type: 'claim_planet_quest',
-        playerId: player.id,
-        planetId: homeworld.id,
-      });
-      expect(step1.status).toBe('ready_to_turn_in');
-      expect(player.credits).toBe(creditsBeforeClaim);
-
-      // Fly back to homeworld and claim Step 1 -> pays reward & advances chain to Step 2
-      player.x = homeworld.x + homeworld.orbitRadius * 0.4;
-      player.y = homeworld.y;
-      engine.dispatch({
-        type: 'claim_planet_quest',
-        playerId: player.id,
-        planetId: homeworld.id,
-      });
-      expect(step1.status).toBe('completed');
-      expect(player.credits).toBeGreaterThanOrEqual(creditsBeforeClaim + step1.rewardCredits);
-      expect(chain[1].status).toBe('available');
-
-      // Accept Step 2, complete objective, and claim -> advances chain to Step 3 Finale
-      engine.dispatch({
-        type: 'accept_planet_quest',
-        playerId: player.id,
-        planetId: homeworld.id,
-      });
-      expect(chain[1].status).toBe('active');
-      chain[1].objectiveDone = true;
-      chain[1].status = 'ready_to_turn_in';
-      if (chain[1].kind === 'deliver' && chain[1].resourceId && chain[1].amountRequired) {
-        addCargo(player.cargo, chain[1].resourceId, chain[1].amountRequired, 'high');
-      }
-      engine.dispatch({
-        type: 'claim_planet_quest',
-        playerId: player.id,
-        planetId: homeworld.id,
-      });
-      expect(chain[1].status).toBe('completed');
-      expect(chain[2].status).toBe('available');
-
-      // Accept Step 3 Finale (Bounty), spawn boss away from planet, kill boss -> ready_to_turn_in, fly back to claim high-value reward
-      const finale = chain[2];
-      expect(finale.kind).toBe('bounty');
-      expect(finale.rewardRelics).toBeGreaterThan(0);
-      expect(finale.rewardPartRarity).toBeDefined();
-
-      engine.dispatch({
-        type: 'accept_planet_quest',
-        playerId: player.id,
-        planetId: homeworld.id,
-      });
-      expect(finale.status).toBe('active');
-
-      const bountyTargetPlanet = state.planets.find((p) => p.id === finale.targetPlanetId)!;
-      player.x = bountyTargetPlanet.x + 250;
-      player.y = bountyTargetPlanet.y;
-      engine.step(0.05);
-
-      expect(finale.bountySpawned).toBe(true);
-      const boss = state.enemies.find((e) => e.bountyQuestId === finale.id)!;
-      expect(boss).toBeDefined();
-
-      boss.x = player.x + 70;
-      boss.y = player.y;
-      boss.shield = 0;
-      boss.hp = 10;
-      boss.fireCooldown = 99;
-      for (let i = 0; i < 40; i++) {
-        engine.step(0.05);
-        if (finale.status === 'ready_to_turn_in') break;
-      }
-      expect(finale.status).toBe('ready_to_turn_in');
-
-      // Fly back to homeworld to claim high-value Finale reward
-      player.x = homeworld.x;
-      player.y = homeworld.y;
-      const creditsBeforeFinale = player.credits;
-      const relicsBeforeFinale = player.cargo.relics;
-      const invBeforeFinale = player.inventory.length;
-      const bountiesBefore = player.stats.bountiesClaimed;
-
-      engine.dispatch({
-        type: 'claim_planet_quest',
-        playerId: player.id,
-        planetId: homeworld.id,
-      });
-
-      expect(finale.status).toBe('completed');
-      expect(player.stats.bountiesClaimed).toBe(bountiesBefore + 1);
-      expect(player.credits).toBeGreaterThanOrEqual(creditsBeforeFinale + finale.rewardCredits);
-      expect(player.cargo.relics).toBeGreaterThanOrEqual(
-        relicsBeforeFinale + (finale.rewardRelics ?? 0),
-      );
-      expect(player.inventory.length).toBeGreaterThan(invBeforeFinale);
     });
   });
 

@@ -20,13 +20,18 @@ import type {
   ShipDisposition,
   SpaceMine,
   Station,
+  WorldEvent,
 } from '../core/types';
-import { getCurrentPlanetQuest } from '../sim/quests';
+import {
+  DEBRIS_SALVAGE_RADIUS,
+  ESCORT_INTERACT_RADIUS,
+} from '../sim/worldEvents';
 import { createColonyFocusTexture } from './colonyIcons';
 import { createFactionEmblemTexture } from './factionIcons';
 import { createFogOverlayMaterial, createLoFiPlanetMaterial } from './shaders';
 import {
   buildCourierGroup,
+  buildDebrisFieldGroup,
   buildEnemyShipGroup,
   buildMineGroup,
   buildPlayerShipGroup,
@@ -54,11 +59,21 @@ interface PlanetVisual {
   extractRing: THREE.Mesh;
   factionBadge: THREE.Sprite;
   focusBadge: THREE.Sprite;
-  questDot: THREE.Sprite;
   spinSpeed: number;
   lastOwner: OwnerFactionId;
   lastFocus: ColonyFocus;
   lastAccentHex: number;
+}
+
+interface EventVisual {
+  group: THREE.Group;
+  kind: WorldEvent['kind'];
+  phase: WorldEvent['phase'];
+  beaconRing: THREE.LineLoop;
+  beaconCore: THREE.Mesh | null;
+  debrisGroup: THREE.Group | null;
+  interactRing: THREE.LineLoop | null;
+  interactFill: THREE.Mesh | null;
 }
 
 interface StationVisual {
@@ -196,33 +211,6 @@ function createCallsignBadge(callsign: string, color: string): THREE.Sprite {
   return sprite;
 }
 
-function createQuestDotTexture(): THREE.CanvasTexture {
-  const canvas = document.createElement('canvas');
-  canvas.width = 64;
-  canvas.height = 64;
-  const ctx = canvas.getContext('2d')!;
-  const grad = ctx.createRadialGradient(32, 32, 6, 32, 32, 30);
-  grad.addColorStop(0, 'rgba(255,255,255,1)');
-  grad.addColorStop(0.42, 'rgba(255,255,255,0.92)');
-  grad.addColorStop(0.7, 'rgba(255,255,255,0.28)');
-  grad.addColorStop(1, 'rgba(255,255,255,0)');
-  ctx.fillStyle = grad;
-  ctx.beginPath();
-  ctx.arc(32, 32, 30, 0, Math.PI * 2);
-  ctx.fill();
-
-  ctx.strokeStyle = 'rgba(20, 23, 34, 0.85)';
-  ctx.lineWidth = 3;
-  ctx.beginPath();
-  ctx.arc(32, 32, 13, 0, Math.PI * 2);
-  ctx.stroke();
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.needsUpdate = true;
-  return tex;
-}
-
 function createCargoBadgeTexture(): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
   canvas.width = 64;
@@ -289,7 +277,6 @@ export class SceneRenderer {
   private glowCreamTex: THREE.CanvasTexture;
   private starTex: THREE.CanvasTexture;
   private nebulaTex: THREE.CanvasTexture;
-  private questDotTex: THREE.CanvasTexture;
   private cargoBadgeTex: THREE.CanvasTexture;
   private factionEmblemTex: THREE.CanvasTexture | null = null;
   private factionEmblemKey = '';
@@ -313,10 +300,12 @@ export class SceneRenderer {
   private routesGroup = new THREE.Group();
   private relaysGroup = new THREE.Group();
   private tetherGroup = new THREE.Group();
+  private eventLinesGroup = new THREE.Group();
 
   // Entity visual maps
   private planetVisuals = new Map<string, PlanetVisual>();
   private stationVisuals = new Map<string, StationVisual>();
+  private eventVisuals = new Map<string, EventVisual>();
   private playerVisuals = new Map<PlayerId, PlayerVisual>();
   private enemyVisuals = new Map<string, EnemyVisual>();
   private mineVisuals = new Map<string, { group: THREE.Group; isFriendly: boolean }>();
@@ -368,7 +357,6 @@ export class SceneRenderer {
     this.glowCreamTex = createSoftGlowTexture('#f2e7d3');
     this.starTex = createStarFieldTexture();
     this.nebulaTex = createNebulaTexture();
-    this.questDotTex = createQuestDotTexture();
     this.cargoBadgeTex = createCargoBadgeTexture();
 
     this.particleGeo = new THREE.CircleGeometry(1, 10);
@@ -381,6 +369,7 @@ export class SceneRenderer {
     this.scene.add(this.ringGuidesGroup);
     this.scene.add(this.routesGroup);
     this.scene.add(this.relaysGroup);
+    this.scene.add(this.eventLinesGroup);
     this.scene.add(this.tetherGroup);
     this.scene.add(this.fxGroup);
 
@@ -873,21 +862,6 @@ export class SceneRenderer {
     focusBadge.visible = planet.discovered && planet.owner === 'player';
     group.add(focusBadge);
 
-    // Quest-available / turn-in dot indicator near planet rim
-    const questDot = new THREE.Sprite(
-      new THREE.SpriteMaterial({
-        map: this.questDotTex,
-        color: 0xe8a863,
-        transparent: true,
-        depthWrite: false,
-        opacity: 0.95,
-      }),
-    );
-    questDot.scale.set(17, 17, 1);
-    questDot.position.set(-planet.radius * 0.72, planet.radius * 0.76, 0.85);
-    questDot.visible = false;
-    group.add(questDot);
-
     this.scene.add(group);
 
     return {
@@ -902,7 +876,6 @@ export class SceneRenderer {
       extractRing,
       factionBadge,
       focusBadge,
-      questDot,
       spinSpeed: 0.045 + (planetSeed % 17) * 0.004,
       lastOwner: planet.owner,
       lastFocus: planet.focus,
@@ -968,20 +941,6 @@ export class SceneRenderer {
         const fMat = vis.focusBadge.material as THREE.SpriteMaterial;
         fMat.map = this.ensureColonyFocusTex(planet.focus);
         fMat.needsUpdate = true;
-      }
-
-      // Quest available / turn-in dot indicator
-      const curQuest = planet.discovered ? getCurrentPlanetQuest(state, planet.id) : null;
-      const showQuestDot =
-        Boolean(curQuest) &&
-        (curQuest!.status === 'available' || curQuest!.status === 'ready_to_turn_in');
-      vis.questDot.visible = showQuestDot;
-      if (showQuestDot && curQuest) {
-        const qMat = vis.questDot.material as THREE.SpriteMaterial;
-        const isReady = curQuest.status === 'ready_to_turn_in';
-        qMat.color.setHex(isReady ? 0x7ea88e : 0xe8a863);
-        const pulse = 1 + 0.18 * Math.sin(this.animTime * 4.5);
-        vis.questDot.scale.set(17 * pulse, 17 * pulse, 1);
       }
 
       // Defense turret ring when Raider Holdout or friendly defenseHp > 0
@@ -2251,6 +2210,268 @@ export class SceneRenderer {
     }
   }
 
+  private createEventVisual(ev: WorldEvent): EventVisual {
+    const group = new THREE.Group();
+    let beaconCore: THREE.Mesh | null = null;
+    let debrisGroup: THREE.Group | null = null;
+    let interactRing: THREE.LineLoop | null = null;
+    let interactFill: THREE.Mesh | null = null;
+
+    const beaconRing = new THREE.LineLoop(
+      makeCircleLoopGeometry(ev.phase === 'uninvestigated' ? 46 : 26, 48),
+      new THREE.LineBasicMaterial({
+        color: ev.phase === 'uninvestigated' ? 0xe8a863 : 0x7ea88e,
+        transparent: true,
+        opacity: ev.phase === 'uninvestigated' ? 0.72 : 0.0,
+        depthWrite: false,
+      }),
+    );
+    beaconRing.position.z = -1.2;
+    group.add(beaconRing);
+
+    if (ev.phase === 'uninvestigated') {
+      beaconCore = new THREE.Mesh(
+        new THREE.CircleGeometry(9, 16),
+        new THREE.MeshBasicMaterial({
+          color: 0xe8a863,
+          transparent: true,
+          opacity: 0.78,
+          depthWrite: false,
+        }),
+      );
+      beaconCore.position.z = -0.8;
+      group.add(beaconCore);
+    } else if (ev.kind === 'debris_field') {
+      debrisGroup = buildDebrisFieldGroup(ev.ring);
+      debrisGroup.position.z = -0.5;
+      group.add(debrisGroup);
+
+      interactRing = new THREE.LineLoop(
+        makeCircleLoopGeometry(DEBRIS_SALVAGE_RADIUS, 64),
+        new THREE.LineBasicMaterial({
+          color: 0xe8a863,
+          transparent: true,
+          opacity: 0.65,
+          depthWrite: false,
+        }),
+      );
+      interactRing.position.z = -1.4;
+      group.add(interactRing);
+
+      interactFill = new THREE.Mesh(
+        new THREE.RingGeometry(DEBRIS_SALVAGE_RADIUS - 4, DEBRIS_SALVAGE_RADIUS + 4, 64),
+        new THREE.MeshBasicMaterial({
+          color: 0xe8a863,
+          transparent: true,
+          opacity: 0.14,
+          depthWrite: false,
+          side: THREE.DoubleSide,
+        }),
+      );
+      interactFill.position.z = -1.5;
+      group.add(interactFill);
+    } else if (ev.kind === 'escort_convoy') {
+      interactRing = new THREE.LineLoop(
+        makeCircleLoopGeometry(ESCORT_INTERACT_RADIUS, 64),
+        new THREE.LineBasicMaterial({
+          color: 0x7ea88e,
+          transparent: true,
+          opacity: 0.72,
+          depthWrite: false,
+        }),
+      );
+      interactRing.position.z = -1.4;
+      group.add(interactRing);
+
+      interactFill = new THREE.Mesh(
+        new THREE.RingGeometry(ESCORT_INTERACT_RADIUS - 5, ESCORT_INTERACT_RADIUS + 3, 64),
+        new THREE.MeshBasicMaterial({
+          color: 0x7ea88e,
+          transparent: true,
+          opacity: 0.18,
+          depthWrite: false,
+          side: THREE.DoubleSide,
+        }),
+      );
+      interactFill.position.z = -1.5;
+      group.add(interactFill);
+    }
+
+    this.scene.add(group);
+    return {
+      group,
+      kind: ev.kind,
+      phase: ev.phase,
+      beaconRing,
+      beaconCore,
+      debrisGroup,
+      interactRing,
+      interactFill,
+    };
+  }
+
+  private syncWorldEvents(state: GameState, dt: number): void {
+    while (this.eventLinesGroup.children.length > 0) {
+      const child = this.eventLinesGroup.children[0];
+      this.eventLinesGroup.remove(child);
+      disposeObjectTree(child);
+    }
+
+    const activeIds = new Set<string>();
+    const localPlayer = state.players[state.localPlayerId];
+    const locById = new Map<string, { x: number; y: number }>();
+    for (const p of state.planets) locById.set(p.id, p);
+    for (const s of state.stations) locById.set(s.id, s);
+
+    for (const ev of state.worldEvents ?? []) {
+      if (ev.phase !== 'uninvestigated' && ev.phase !== 'active') continue;
+      activeIds.add(ev.id);
+
+      let vis = this.eventVisuals.get(ev.id);
+      if (vis && (vis.phase !== ev.phase || vis.kind !== ev.kind)) {
+        this.scene.remove(vis.group);
+        disposeObjectTree(vis.group);
+        this.eventVisuals.delete(ev.id);
+        vis = undefined;
+      }
+      if (!vis) {
+        vis = this.createEventVisual(ev);
+        this.eventVisuals.set(ev.id, vis);
+      }
+
+      // Track live convoy position when active
+      let ex = ev.x;
+      let ey = ev.y;
+      if (ev.phase === 'active' && ev.kind === 'escort_convoy' && ev.escortShipId) {
+        const ship = state.enemies.find((e) => e.id === ev.escortShipId && e.hp > 0);
+        if (ship) {
+          ex = ship.x;
+          ey = ship.y;
+        }
+      }
+      vis.group.position.set(ex, ey, -3);
+
+      const pulse = 0.5 + 0.5 * Math.sin(this.animTime * 3.4);
+
+      if (ev.phase === 'uninvestigated') {
+        const scale = 0.92 + pulse * 0.24;
+        vis.beaconRing.scale.setScalar(scale);
+        (vis.beaconRing.material as THREE.LineBasicMaterial).opacity = 0.35 + pulse * 0.45;
+        if (vis.beaconCore) {
+          vis.beaconCore.scale.setScalar(0.85 + pulse * 0.3);
+          (vis.beaconCore.material as THREE.MeshBasicMaterial).opacity = 0.45 + pulse * 0.45;
+        }
+      } else if (ev.kind === 'debris_field') {
+        if (vis.debrisGroup) {
+          const core = vis.debrisGroup.userData.coreGroup as THREE.Group | undefined;
+          const shards = vis.debrisGroup.userData.shardsGroup as THREE.Group | undefined;
+          if (core) core.rotation.z += dt * 0.16;
+          if (shards) shards.rotation.z -= dt * 0.22;
+        }
+        const playerInRange =
+          localPlayer?.alive &&
+          Math.hypot(localPlayer.x - ex, localPlayer.y - ey) <= DEBRIS_SALVAGE_RADIUS;
+        if (vis.interactRing) {
+          (vis.interactRing.material as THREE.LineBasicMaterial).opacity = playerInRange
+            ? 0.85
+            : 0.45 + pulse * 0.25;
+        }
+        if (vis.interactFill) {
+          (vis.interactFill.material as THREE.MeshBasicMaterial).opacity = playerInRange
+            ? 0.24 + pulse * 0.12
+            : 0.08 + pulse * 0.06;
+        }
+
+        // Draw amber salvage beam & packets while player is salvaging inside ring
+        if (playerInRange && localPlayer) {
+          const beamLine = new THREE.Line(
+            new THREE.BufferGeometry().setFromPoints([
+              new THREE.Vector3(ex, ey, 1.5),
+              new THREE.Vector3(localPlayer.x, localPlayer.y, 1.5),
+            ]),
+            new THREE.LineBasicMaterial({
+              color: 0xe8a863,
+              transparent: true,
+              opacity: 0.8,
+              depthWrite: false,
+            }),
+          );
+          this.eventLinesGroup.add(beamLine);
+
+          for (let i = 0; i < 3; i++) {
+            const t = (this.animTime * 1.1 + i / 3) % 1;
+            const px = ex + (localPlayer.x - ex) * t;
+            const py = ey + (localPlayer.y - ey) * t;
+            const packet = new THREE.Sprite(
+              new THREE.SpriteMaterial({
+                map: this.glowAmberTex,
+                color: 0xf6d89c,
+                transparent: true,
+                opacity: 0.92,
+                depthWrite: false,
+              }),
+            );
+            packet.scale.set(14, 14, 1);
+            packet.position.set(px, py, 2.2);
+            this.eventLinesGroup.add(packet);
+          }
+        }
+      } else if (ev.kind === 'escort_convoy') {
+        const awaitingStart = !ev.escortStarted;
+        const playerInRange =
+          awaitingStart &&
+          localPlayer?.alive &&
+          Math.hypot(localPlayer.x - ex, localPlayer.y - ey) <= ESCORT_INTERACT_RADIUS;
+        if (vis.interactRing) {
+          vis.interactRing.visible = awaitingStart;
+          if (awaitingStart) {
+            (vis.interactRing.material as THREE.LineBasicMaterial).opacity = playerInRange
+              ? 0.92
+              : 0.52 + pulse * 0.28;
+          }
+        }
+        if (vis.interactFill) {
+          vis.interactFill.visible = awaitingStart;
+          if (awaitingStart) {
+            (vis.interactFill.material as THREE.MeshBasicMaterial).opacity = playerInRange
+              ? 0.28 + pulse * 0.14
+              : 0.1 + pulse * 0.08;
+          }
+        }
+
+        // Draw dashed sage escort route line to destination once escort starts
+        if (ev.escortStarted && ev.destLocationId) {
+          const dest = locById.get(ev.destLocationId);
+          if (dest) {
+            const geo = new THREE.BufferGeometry().setFromPoints([
+              new THREE.Vector3(ex, ey, -1.6),
+              new THREE.Vector3(dest.x, dest.y, -1.6),
+            ]);
+            const mat = new THREE.LineDashedMaterial({
+              color: 0x7ea88e,
+              dashSize: 18,
+              gapSize: 14,
+              transparent: true,
+              opacity: 0.62,
+              depthWrite: false,
+            });
+            const guide = new THREE.Line(geo, mat);
+            guide.computeLineDistances();
+            this.eventLinesGroup.add(guide);
+          }
+        }
+      }
+    }
+
+    for (const [id, vis] of this.eventVisuals.entries()) {
+      if (!activeIds.has(id)) {
+        this.scene.remove(vis.group);
+        disposeObjectTree(vis.group);
+        this.eventVisuals.delete(id);
+      }
+    }
+  }
+
   render(state: GameState, dt: number): void {
     const safeDt = Math.max(0, Math.min(dt, 0.1));
     this.animTime += safeDt;
@@ -2260,6 +2481,7 @@ export class SceneRenderer {
     this.syncPlanets(state, safeDt);
     this.syncStations(state, safeDt);
     this.syncRoutesAndRelays(state);
+    this.syncWorldEvents(state, safeDt);
     this.syncTethersProbesCouriersLoot(state, safeDt);
     this.syncMines(state, safeDt);
     this.syncEnemies(state, safeDt);
@@ -2284,6 +2506,12 @@ export class SceneRenderer {
       disposeObjectTree(vis.group);
     }
     this.stationVisuals.clear();
+
+    for (const vis of this.eventVisuals.values()) {
+      this.scene.remove(vis.group);
+      disposeObjectTree(vis.group);
+    }
+    this.eventVisuals.clear();
 
     for (const vis of this.playerVisuals.values()) {
       this.scene.remove(vis.root);
@@ -2335,6 +2563,7 @@ export class SceneRenderer {
     disposeObjectTree(this.ringGuidesGroup);
     disposeObjectTree(this.routesGroup);
     disposeObjectTree(this.relaysGroup);
+    disposeObjectTree(this.eventLinesGroup);
     disposeObjectTree(this.tetherGroup);
     disposeObjectTree(this.fxGroup);
     disposeObjectTree(this.focusReticle);
@@ -2350,7 +2579,6 @@ export class SceneRenderer {
     this.glowCreamTex.dispose();
     this.starTex.dispose();
     this.nebulaTex.dispose();
-    this.questDotTex.dispose();
     this.cargoBadgeTex.dispose();
     this.factionEmblemTex?.dispose();
     for (const tex of this.colonyFocusTextures.values()) {

@@ -113,7 +113,7 @@ export interface CreateEnemyOptions {
   destX?: number;
   destY?: number;
   routeRaidId?: string;
-  bountyQuestId?: string;
+  eventId?: string;
   stolenCargo?: CargoEntry[];
 }
 
@@ -172,7 +172,7 @@ export function createEnemyShip(opts: CreateEnemyOptions): EnemyShip {
     destX: opts.destX,
     destY: opts.destY,
     routeRaidId: opts.routeRaidId,
-    bountyQuestId: opts.bountyQuestId,
+    eventId: opts.eventId,
     stolenCargo: opts.stolenCargo ?? [],
   };
 }

@@ -9,7 +9,7 @@ export type InputShortcutAction =
   | 'ship'
   | 'routes'
   | 'tech'
-  | 'quests'
+  | 'events'
   | 'escape';
 
 export interface InputControllerCallbacks {
@@ -32,7 +32,7 @@ const KEY_TO_SHORTCUT: Record<string, InputShortcutAction> = {
   KeyI: 'ship',
   KeyR: 'routes',
   KeyT: 'tech',
-  KeyQ: 'quests',
+  KeyQ: 'events',
   Escape: 'escape',
 };
 
