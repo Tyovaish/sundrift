@@ -23,6 +23,7 @@ import type {
   Station,
   StationMarketMod,
 } from '../core/types';
+import { getEffectiveHarvestQuality } from './colonies';
 import { computeShipStats } from './lootGen';
 
 const MARKET_RESOURCES: ResourceId[] = [
@@ -286,6 +287,7 @@ export interface HarvestConversionQuote {
   unitPrice: number;
   successChance: number;
   purity: ResourceQuality;
+  maxPurity: ResourceQuality;
   bidLabel: string;
 }
 
@@ -300,6 +302,7 @@ export function getHarvestConversionQuote(
     probability: 0.5,
     purity: 'low' as ResourceQuality,
   };
+  const effectivePurity = getEffectiveHarvestQuality(planet, resourceId);
   const bid = HARVEST_BID_TIERS[bidTier] ?? HARVEST_BID_TIERS.standard;
   const baseUnit = getResourcePrice(
     state,
@@ -307,7 +310,7 @@ export function getHarvestConversionQuote(
     resourceId,
     'buy',
     player,
-    deposit.purity,
+    effectivePurity,
   );
   const unitPrice = Math.max(5, Math.round(baseUnit * bid.priceMult));
   const successChance = Math.max(
@@ -317,7 +320,8 @@ export function getHarvestConversionQuote(
   return {
     unitPrice,
     successChance,
-    purity: deposit.purity,
+    purity: effectivePurity,
+    maxPurity: deposit.purity,
     bidLabel: bid.label,
   };
 }

@@ -307,6 +307,12 @@ export const TECH_BRANCH_META: Record<
   },
 };
 
+export const HARVESTING_MAX_QUALITY: Record<number, ResourceQuality> = {
+  1: 'low',
+  2: 'normal',
+  3: 'high',
+};
+
 export const REFINING_MAX_QUALITY: Record<number, ResourceQuality> = {
   1: 'low',
   2: 'normal',

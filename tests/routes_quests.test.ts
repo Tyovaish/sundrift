@@ -127,7 +127,7 @@ describe('SUNDRIFT V4 Routes, Colonies, Tech, Planet Quest Chains & Victory', ()
 
       const colony = state.planets[0];
 
-      // 1. Harvesting -> produces ONLY selected resource at its deposit purity
+      // 1. Harvesting -> produces ONLY selected resource, quality capped by colony level (Lv1 Low -> Lv2 Normal -> Lv3 High)
       colony.deposits.helium = { probability: 1, purity: 'high' };
       colony.deposits.silica = { probability: 1, purity: 'low' };
       engine.dispatch({
@@ -142,12 +142,29 @@ describe('SUNDRIFT V4 Routes, Colonies, Tech, Planet Quest Chains & Victory', ()
         planetId: colony.id,
         resourceId: 'helium',
       });
+
+      // Lv 1 caps high-purity planet at Low quality
+      colony.colonyTier = 1;
       colony.stockpile = emptyCargo();
       colony.productionTimer = 0;
-
       for (let i = 0; i < 120; i++) engine.step(0.05); // 6s
-      expect(getResourceCount(colony.stockpile, 'helium', 'high')).toBeGreaterThan(0);
+      expect(getResourceCount(colony.stockpile, 'helium', 'low')).toBeGreaterThan(0);
+      expect(getResourceCount(colony.stockpile, 'helium', 'high')).toBe(0);
       expect(getResourceCount(colony.stockpile, 'silica')).toBe(0);
+
+      // Lv 2 unlocks Normal quality; Lv 3 unlocks full planet max High quality
+      colony.colonyTier = 2;
+      colony.stockpile = emptyCargo();
+      colony.productionTimer = 0;
+      for (let i = 0; i < 200; i++) engine.step(0.05);
+      expect(getResourceCount(colony.stockpile, 'helium', 'normal')).toBeGreaterThan(0);
+      expect(getResourceCount(colony.stockpile, 'helium', 'high')).toBe(0);
+
+      colony.colonyTier = 3;
+      colony.stockpile = emptyCargo();
+      colony.productionTimer = 0;
+      for (let i = 0; i < 200; i++) engine.step(0.05);
+      expect(getResourceCount(colony.stockpile, 'helium', 'high')).toBeGreaterThan(0);
 
       // 2. Refining -> produces Refined Alloys in stockpile from quality base ores
       engine.dispatch({

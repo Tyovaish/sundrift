@@ -895,6 +895,79 @@ describe('SUNDRIFT Enemy & Planetary Defense Mechanics', () => {
         amount: 3,
       });
     });
+
+    it('auto-clears map waypoints upon arrival and tracks approaching discovered planets (skipping undiscovered or on-screen)', async () => {
+      const { computeApproachingDiscoveredPlanets, shouldClearTrackedWaypoint } = await import(
+        '../src/ui/HudView'
+      );
+      const state = createInitialGameState(makeFaction(), 2030);
+      const player = state.players[state.localPlayerId];
+      player.x = 0;
+      player.y = 0;
+      player.vx = 180;
+      player.vy = 0;
+      player.angle = 0;
+
+      const target = state.planets[0];
+      target.x = 500;
+      target.y = 0;
+      target.discovered = true;
+      target.owner = 'player';
+      target.focus = 'refining';
+
+      // Far away -> waypoint stays active
+      expect(shouldClearTrackedWaypoint(player, target)).toBe(false);
+      // Reaching planet orbit -> waypoint auto-clears
+      expect(shouldClearTrackedWaypoint({ x: target.x - target.orbitRadius, y: 0 }, target)).toBe(
+        true,
+      );
+
+      // Set up 3 planets: discovered ahead (500u), discovered behind (-520u), undiscovered ahead (450u)
+      const behind = state.planets[1];
+      behind.x = -520;
+      behind.y = 0;
+      behind.discovered = true;
+
+      const hidden = state.planets[2];
+      hidden.x = 450;
+      hidden.y = 0;
+      hidden.discovered = false;
+
+      // Move all other planets far away so test is isolated
+      for (let i = 3; i < state.planets.length; i++) {
+        state.planets[i].x = 9000;
+        state.planets[i].y = 9000;
+      }
+
+      const approaching = computeApproachingDiscoveredPlanets(
+        state.planets,
+        player,
+        428,
+        760,
+        new Set(),
+        1350,
+        2,
+      );
+      // Undiscovered planet must NOT appear; discovered planet ahead is prioritized first
+      expect(approaching.some((p) => p.planet.id === hidden.id)).toBe(false);
+      expect(approaching[0]?.planet.id).toBe(target.id);
+      expect(approaching[0]?.isHeadingToward).toBe(true);
+      expect(approaching[1]?.planet.id).toBe(behind.id);
+      expect(approaching[1]?.isHeadingToward).toBe(false);
+
+      // Once planet is on-screen (x = 120), edge indicator disappears
+      target.x = 120;
+      const afterOnScreen = computeApproachingDiscoveredPlanets(
+        state.planets,
+        player,
+        428,
+        760,
+        new Set(),
+        1350,
+        2,
+      );
+      expect(afterOnScreen.some((p) => p.planet.id === target.id)).toBe(false);
+    });
   });
 
   describe('Early-Game Balance & Predictive Lead Aim vs Circling Enemies', () => {

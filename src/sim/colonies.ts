@@ -7,6 +7,7 @@ import {
   getResourceCount,
   getResourceCountAtLeastQuality,
   HARVEST_SLOTS_BY_TIER,
+  HARVESTING_MAX_QUALITY,
   isRatedResource,
   MANUFACTURING_BOX_SPECS,
   MANUFACTURING_CRATE_SLOTS,
@@ -98,6 +99,19 @@ export function getColonyStorageCap(state: GameState, planet: Planet): number {
     return Math.round(base * mfgMult);
   }
   return base;
+}
+
+export function getHarvestingMaxQuality(planet: Planet): ResourceQuality {
+  return HARVESTING_MAX_QUALITY[planet.colonyTier] ?? 'low';
+}
+
+export function getEffectiveHarvestQuality(
+  planet: Planet,
+  resourceId: RawResourceId,
+): ResourceQuality {
+  const planetMax = planet.deposits[resourceId]?.purity ?? 'low';
+  const tierCap = getHarvestingMaxQuality(planet);
+  return QUALITY_RANK[planetMax] <= QUALITY_RANK[tierCap] ? planetMax : tierCap;
 }
 
 export function getRefiningMaxQuality(planet: Planet): ResourceQuality {
@@ -341,11 +355,13 @@ export function getColonyProductionSummary(
 ): ColonyProductionSummary {
   if (planet.focus === 'harvesting') {
     const activeList = (planet.harvestResources ?? []).slice(0, getMaxHarvestSlots(planet));
+    const maxHarvestQ = getHarvestingMaxQuality(planet);
     if (activeList.length === 0) {
       return {
         focus: 'harvesting',
         active: false,
         items: [],
+        maxQuality: maxHarvestQ,
         statusLabel: 'Idle — no harvest ore selected',
       };
     }
@@ -354,16 +370,22 @@ export function getColonyProductionSummary(
         probability: 0.5,
         purity: 'low' as ResourceQuality,
       };
+      const effectiveQ = getEffectiveHarvestQuality(planet, resId);
+      const cappedNote =
+        QUALITY_RANK[effectiveQ] < QUALITY_RANK[dep.purity]
+          ? ` · Max ${QUALITY_META[dep.purity].short}`
+          : '';
       return {
         resourceId: resId,
-        quality: dep.purity,
-        detail: `${Math.round(dep.probability * 100)}% yield`,
+        quality: effectiveQ,
+        detail: `${Math.round(dep.probability * 100)}% yield${cappedNote}`,
       };
     });
     return {
       focus: 'harvesting',
       active: true,
       items,
+      maxQuality: maxHarvestQ,
       statusLabel: 'Harvesting',
     };
   }
@@ -1038,13 +1060,13 @@ export function tickColonyDeposit(
 function transferSingleUnitFromColony(
   planet: Planet,
   player: PlayerShip,
-): boolean {
+): { resourceId: ResourceId; quality?: ResourceQuality } | null {
   for (const res of [...RAW_RESOURCES, 'alloys'] as const) {
     for (const q of ['high', 'normal', 'low'] as ResourceQuality[]) {
       if (getResourceCount(planet.stockpile, res, q) > 0) {
         removeCargo(planet.stockpile, res, 1, q);
         addCargo(player.cargo, res, 1, q);
-        return true;
+        return { resourceId: res, quality: q };
       }
     }
   }
@@ -1052,10 +1074,10 @@ function transferSingleUnitFromColony(
     if (getResourceCount(planet.stockpile, unrated) > 0) {
       removeCargo(planet.stockpile, unrated, 1);
       addCargo(player.cargo, unrated, 1);
-      return true;
+      return { resourceId: unrated };
     }
   }
-  return false;
+  return null;
 }
 
 export function tickColonyExtraction(
@@ -1094,6 +1116,11 @@ export function tickColonyExtraction(
     player.extractAccumulator += dt * unitsPerSec;
 
     let movedThisTick = 0;
+    const extractedBatches = new Map<
+      string,
+      { resourceId: ResourceId; quality?: ResourceQuality; amount: number }
+    >();
+
     while (player.extractAccumulator >= 1) {
       if (
         getCargoUsed(planet.stockpile) <= 0 ||
@@ -1103,16 +1130,43 @@ export function tickColonyExtraction(
         player.extractAccumulator = 0;
         break;
       }
-      if (!transferSingleUnitFromColony(planet, player)) {
+      const moved = transferSingleUnitFromColony(planet, player);
+      if (!moved) {
         player.extractingPlanetId = null;
         player.extractAccumulator = 0;
         break;
       }
       player.extractAccumulator -= 1;
       movedThisTick += 1;
+      const key = `${moved.resourceId}:${moved.quality ?? ''}`;
+      const prev = extractedBatches.get(key);
+      if (prev) {
+        prev.amount += 1;
+      } else {
+        extractedBatches.set(key, {
+          resourceId: moved.resourceId,
+          quality: moved.quality,
+          amount: 1,
+        });
+      }
     }
 
     if (movedThisTick > 0) {
+      for (const batch of extractedBatches.values()) {
+        emit({
+          kind: 'loot',
+          text: '',
+          suppressToast: true,
+          lootPopup: {
+            kind: 'resource',
+            resourceId: batch.resourceId,
+            amount: batch.amount,
+            quality: batch.quality,
+          },
+          worldX: player.x,
+          worldY: player.y,
+        });
+      }
       if ((planet.defenseLevel ?? 0) === 0) {
         player.mercenaryHeat = Math.min(
           0.75,
@@ -1411,7 +1465,8 @@ export function tickColonies(
             1,
             Math.round(1.3 * tierMult * drillsMult),
           );
-          addCargo(planet.stockpile, chosenRes, Math.min(freeSpace, rawGain), deposit.purity);
+          const harvestQuality = getEffectiveHarvestQuality(planet, chosenRes);
+          addCargo(planet.stockpile, chosenRes, Math.min(freeSpace, rawGain), harvestQuality);
         }
       }
     } else if (planet.focus === 'refining') {

@@ -49,7 +49,9 @@ import {
   getCombinedResourceTotal,
   getCombinedResourceTotalAtLeastQuality,
   getCrateIngredientCosts,
+  getEffectiveHarvestQuality,
   getFocusSwitchCost,
+  getHarvestingMaxQuality,
   getManufacturingMaxQuality,
   getMaxHarvestSlots,
   getPlanetDefenseUpgradeCost,
@@ -701,8 +703,11 @@ export class PlanetDockSheet {
       .map((resId) => {
         const meta = RESOURCES[resId];
         const deposit = planet.deposits[resId];
-        const purity = deposit.purity;
+        const purity = getEffectiveHarvestQuality(planet, resId);
+        const maxPurity = deposit.purity;
+        const isCapped = QUALITY_RANK[purity] < QUALITY_RANK[maxPurity];
         const qMeta = QUALITY_META[purity];
+        const maxQMeta = QUALITY_META[maxPurity];
         const held = getResourceCount(player.cargo, resId, purity);
 
         const stdQuote = getHarvestConversionQuote(state, planet, resId, 'standard', player);
@@ -720,12 +725,13 @@ export class PlanetDockSheet {
                 ${getResourceIconSvg(resId, 16)}
                 <span class="sd-title" style="color:${esc(meta.color)};">${esc(meta.name)}</span>
                 <span class="sd-badge ${esc(qMeta.badgeClass)}">${esc(qMeta.label)}</span>
+                ${isCapped ? `<span class="sd-badge" style="color:${esc(maxQMeta.color)};font-size:9px;">Max ${esc(maxQMeta.short)}</span>` : ''}
                 <span class="sd-badge sage">HARVESTING</span>
               </div>
               <span class="sd-mono" style="font-size:12px;">Hold: <strong>${held}</strong></span>
             </div>
             <div class="sd-sub" style="font-size:11px;margin-top:4px;">
-              Deposit Yield: <strong>${Math.round(deposit.probability * 100)}%</strong> · Failed conversion rolls still consume credits.
+              Deposit Yield: <strong>${Math.round(deposit.probability * 100)}%</strong>${isCapped ? ` · Colony Lv ${planet.colonyTier} caps harvest at <strong>${esc(qMeta.label)}</strong> (Planet Max: ${esc(maxQMeta.label)}).` : ' · Failed conversion rolls still consume credits.'}
             </div>
             <div class="sd-stack" style="gap:6px;margin-top:8px;">
               <div class="sd-between" style="padding:6px 8px;border-radius:8px;background:rgba(16,19,29,0.6);">
@@ -1061,7 +1067,10 @@ export class PlanetDockSheet {
 
     const depositsHtml = `
       <div class="sd-card" style="padding:10px 11px;">
-        <div class="sd-section-hdr" style="margin-top:0;">Planetary Deposits &amp; Purity</div>
+        <div class="sd-between">
+          <div class="sd-section-hdr" style="margin:0;">Planetary Deposits (Max Planet Quality)</div>
+          <span class="sd-sub" style="font-size:10px;">Lv1 Low · Lv2 Nrm · Lv3 High</span>
+        </div>
         <div class="sd-grid-2" style="margin-top:6px;">
           ${RAW_RESOURCES.map((r) => {
             const dep = planet.deposits[r];
@@ -1072,7 +1081,7 @@ export class PlanetDockSheet {
               <div>
                 <div class="sd-between" style="font-size:11px;">
                   <span class="sd-row" style="gap:4px;color:${esc(meta.color)};">${getResourceIconSvg(r, 13)}<span>${esc(meta.name)}</span></span>
-                  <span class="sd-mono" style="color:${esc(qMeta.color)};">${esc(qMeta.short)} ${pct}%</span>
+                  <span class="sd-mono" style="color:${esc(qMeta.color)};">Max ${esc(qMeta.short)} · ${pct}%</span>
                 </div>
                 <div class="sd-bar-track" style="margin-top:3px;">
                   <div class="sd-bar-fill" style="width:${pct}%;background:${esc(meta.color)};"></div>
@@ -1150,12 +1159,13 @@ export class PlanetDockSheet {
       }).join('');
 
       const maxHarvestSlots = getMaxHarvestSlots(planet);
+      const maxHarvestQ = getHarvestingMaxQuality(planet);
       const activeHarvests = planet.harvestResources ?? [];
       const harvestPicker =
         planet.focus === 'harvesting'
           ? `
             <div class="sd-section-hdr" style="margin-top:10px;">
-              Active Harvest Resources (${activeHarvests.length}/${maxHarvestSlots}${planet.colonyTier < 3 ? ' · Lv 3 unlocks 2' : ' · Max Dual Harvest'})
+              Active Harvest (${activeHarvests.length}/${maxHarvestSlots} · Lv${planet.colonyTier} Max: ${esc(QUALITY_META[maxHarvestQ].label)}${planet.colonyTier < 3 ? ' · Upgrade for higher quality' : ''})
             </div>
             ${
               activeHarvests.length === 0
@@ -1166,7 +1176,10 @@ export class PlanetDockSheet {
               ${RAW_RESOURCES.map((res) => {
                 const dep = planet.deposits[res];
                 const meta = RESOURCES[res];
-                const qMeta = QUALITY_META[dep.purity];
+                const effectiveQ = getEffectiveHarvestQuality(planet, res);
+                const effMeta = QUALITY_META[effectiveQ];
+                const maxMeta = QUALITY_META[dep.purity];
+                const capped = QUALITY_RANK[effectiveQ] < QUALITY_RANK[dep.purity];
                 const sel = activeHarvests.includes(res);
                 return `
                   <button type="button" class="sd-card" data-toggle-harvest="${esc(res)}" style="text-align:left;padding:8px 10px;cursor:pointer;border-color:${sel ? meta.color : 'rgba(242,231,211,0.14)'};background:${sel ? 'rgba(42,52,68,0.95)' : 'rgba(20,24,36,0.85)'};">
@@ -1175,10 +1188,10 @@ export class PlanetDockSheet {
                         ${getResourceIconSvg(res, 14)}
                         <span class="sd-title" style="font-size:12px;color:${esc(meta.color)};">${esc(meta.name)}</span>
                       </span>
-                      <span class="sd-badge ${esc(qMeta.badgeClass)}">${esc(qMeta.short)}</span>
+                      <span class="sd-badge ${esc(effMeta.badgeClass)}">${esc(effMeta.short)}</span>
                     </div>
                     <div class="sd-between" style="margin-top:4px;font-size:10px;color:#a9b0c2;">
-                      <span>Yield ${Math.round(dep.probability * 100)}%</span>
+                      <span>Yield ${Math.round(dep.probability * 100)}%${capped ? ` · Max ${esc(maxMeta.short)}` : ''}</span>
                       ${sel ? `<span style="color:#7ea88e;font-weight:700;">ACTIVE ✓</span>` : `<span>Tap to select</span>`}
                     </div>
                   </button>

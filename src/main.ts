@@ -401,6 +401,8 @@ class SundriftApp {
       ) {
         this.starMapSheet.setActiveTab(target);
       }
+    } else if (sheet === 'ship') {
+      this.hud.markShipInventoryViewed(this.transport.getState());
     }
 
     this.sheetTitle.textContent = SHEET_TITLES[sheet];
@@ -456,6 +458,7 @@ class SundriftApp {
         }
         break;
       case 'ship':
+        this.hud.markShipInventoryViewed(state);
         this.shipLoadoutSheet.render(this.sheetBody, state);
         break;
       default:

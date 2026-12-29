@@ -33,6 +33,7 @@ import { getResourceIconSvg } from '../render/resourceIcons';
 import {
   getColonyStorageCap,
   getDepositableCargoCount,
+  getEffectiveHarvestQuality,
   getProbeCost,
 } from '../sim/colonies';
 import {
@@ -44,6 +45,7 @@ import { computeShipStats } from '../sim/lootGen';
 import { getCurrentPlanetQuest } from '../sim/quests';
 
 export const ENEMY_TRACK_MAX_DIST = 750;
+export const PLANET_APPROACH_MAX_DIST = 1350;
 const HUD_VIEW_HEIGHT = 1050;
 
 export interface TrackedOffscreenEnemy {
@@ -52,6 +54,70 @@ export interface TrackedOffscreenEnemy {
   dy: number;
   dist: number;
   isScannerThreat: boolean;
+}
+
+export interface ApproachingDiscoveredPlanet {
+  planet: Planet;
+  dx: number;
+  dy: number;
+  dist: number;
+  isHeadingToward: boolean;
+}
+
+export function shouldClearTrackedWaypoint(
+  player: Pick<PlayerShip, 'x' | 'y'>,
+  location: Pick<Planet | Station, 'x' | 'y' | 'orbitRadius'>,
+): boolean {
+  const dist = Math.hypot(location.x - player.x, location.y - player.y);
+  return dist <= location.orbitRadius + 55;
+}
+
+export function computeApproachingDiscoveredPlanets(
+  planets: Planet[],
+  player: Pick<PlayerShip, 'x' | 'y' | 'vx' | 'vy' | 'angle'>,
+  viewportWidth: number,
+  viewportHeight: number,
+  excludeIds: Set<string> = new Set(),
+  maxApproachDist = PLANET_APPROACH_MAX_DIST,
+  maxIndicators = 2,
+): ApproachingDiscoveredPlanet[] {
+  const halfViewH = HUD_VIEW_HEIGHT * 0.5;
+  const halfViewW = halfViewH * (viewportWidth / Math.max(1, viewportHeight));
+  const speed = Math.hypot(player.vx, player.vy);
+  const headX = speed > 15 ? player.vx / speed : Math.cos(player.angle);
+  const headY = speed > 15 ? player.vy / speed : Math.sin(player.angle);
+
+  const candidates: Array<ApproachingDiscoveredPlanet & { score: number }> = [];
+  for (const planet of planets) {
+    if (!planet.discovered) continue;
+    if (excludeIds.has(planet.id)) continue;
+
+    const dx = planet.x - player.x;
+    const dy = planet.y - player.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist <= planet.orbitRadius + 55 || dist > maxApproachDist) continue;
+
+    const isOnScreen =
+      Math.abs(dx) <= halfViewW - 24 && Math.abs(dy) <= halfViewH - 24;
+    if (isOnScreen) continue;
+
+    const dot = (dx / dist) * headX + (dy / dist) * headY;
+    const isHeadingToward = dot >= 0.25;
+    // Prefer planets the player is flying toward, then nearest discovered planets
+    const score = dist - (isHeadingToward ? 450 : 0);
+    candidates.push({ planet, dx, dy, dist, isHeadingToward, score });
+  }
+
+  return candidates
+    .sort((a, b) => a.score - b.score)
+    .slice(0, maxIndicators)
+    .map(({ planet, dx, dy, dist, isHeadingToward }) => ({
+      planet,
+      dx,
+      dy,
+      dist,
+      isHeadingToward,
+    }));
 }
 
 export function computeTrackedOffscreenEnemies(
@@ -409,6 +475,7 @@ export class HudView {
   private readonly valCargo = document.getElementById('val-cargo');
   private readonly valConquest = document.getElementById('val-conquest');
 
+  private readonly cargoStrip = document.getElementById('hud-cargo-strip');
   private readonly bannerStack = document.getElementById('hud-banner-stack');
   private readonly orbitPill = document.getElementById('orbit-pill');
   private readonly orbitName = document.getElementById('orbit-name');
@@ -448,6 +515,7 @@ export class HudView {
   private lastCredits = '';
   private lastRelics = '';
   private lastCargo = '';
+  private lastCargoStripSig = '';
   private lastConquest = '';
   private lastBannerSig = '';
   private lastOrbitSig = '';
@@ -466,6 +534,7 @@ export class HudView {
   private waypointPool = new Map<string, HTMLDivElement>();
   private trackedEnemyIds = new Set<string>();
   private dismissedRaidRoutes = new Set<string>();
+  private seenInventoryPartIds = new Set<string>();
   private lootPopupStackCount = 0;
   private lastLootPopupTime = 0;
 
@@ -475,6 +544,22 @@ export class HudView {
   ) {
     injectUiStyles();
     this.bindEvents();
+  }
+
+  markShipInventoryViewed(state: GameState): void {
+    const player = state.players[state.localPlayerId];
+    if (!player) return;
+    let changed = false;
+    for (const part of player.inventory) {
+      if (!this.seenInventoryPartIds.has(part.id)) {
+        this.seenInventoryPartIds.add(part.id);
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.lastBadgesSig = '';
+      this.updateNavBadges(state, player);
+    }
   }
 
   private bindEvents(): void {
@@ -679,6 +764,7 @@ export class HudView {
       this.lastConquest = conquestText;
     }
 
+    this.updateCargoStrip(player);
     this.updateBanners(state, player);
 
     this.activeOrbit = this.getNearestOrbitLocation(state);
@@ -686,6 +772,39 @@ export class HudView {
 
     this.updateNavBadges(state, player);
     this.updateWaypoints(state, player, cargoUsed, stats.cargoCapacity);
+  }
+
+  private updateCargoStrip(player: PlayerShip): void {
+    if (!this.cargoStrip) return;
+    const entries = listCargoEntries(player.cargo);
+    const invCount = player.inventory.length;
+    const sig = `${entries.map((e) => `${e.id}:${e.quality ?? ''}:${e.amount}`).join('|')}|inv:${invCount}`;
+    if (sig === this.lastCargoStripSig) return;
+    this.lastCargoStripSig = sig;
+
+    if (entries.length === 0 && invCount === 0) {
+      this.cargoStrip.innerHTML = '';
+      this.cargoStrip.classList.add('hidden');
+      return;
+    }
+
+    const chips = entries.map((e) => {
+      const meta = RESOURCES[e.id];
+      const qMeta = e.quality ? QUALITY_META[e.quality] : null;
+      const qTag = qMeta
+        ? `<span class="hud-cargo-q" style="color:${esc(qMeta.color)};">${esc(qMeta.short)}</span>`
+        : '';
+      return `<span class="hud-cargo-chip" style="border-color:${esc(qMeta ? qMeta.color : meta.color)}55;">${getResourceIconSvg(e.id, 11)}<span style="color:${esc(meta.color)};">${e.amount}</span>${qTag}</span>`;
+    });
+
+    if (invCount > 0) {
+      chips.push(
+        `<span class="hud-cargo-chip" style="border-color:rgba(232,168,99,0.45);color:#f6dfc0;">★ ${invCount} Gear</span>`,
+      );
+    }
+
+    this.cargoStrip.innerHTML = chips.join('');
+    this.cargoStrip.classList.remove('hidden');
   }
 
   private updateBanners(state: GameState, player: PlayerShip): void {
@@ -811,7 +930,8 @@ export class HudView {
               ? activeList.length > 0
                 ? activeList
                     .map((r) => {
-                      const qMeta = QUALITY_META[p.deposits[r].purity];
+                      const effQ = getEffectiveHarvestQuality(p, r);
+                      const qMeta = QUALITY_META[effQ];
                       return `<span class="orbit-res-chip">${getResourceIconSvg(r, 13)}<span style="color:${esc(qMeta.color)};">${esc(qMeta.short)}</span></span>`;
                     })
                     .join('')
@@ -823,7 +943,7 @@ export class HudView {
         const primary = p.harvestResources?.[0] ?? 'silica';
         const bestDep = p.deposits[primary];
         const qMeta = QUALITY_META[bestDep.purity];
-        subHtml = `<div class="orbit-res-row"><span class="orbit-res-chip">${getResourceIconSvg(primary, 13)}<span>${Math.round(bestDep.probability * 100)}%</span><span style="color:${esc(qMeta.color)};">${esc(qMeta.short)}</span></span><span>Probed · Dock to colonize</span></div>`;
+        subHtml = `<div class="orbit-res-row"><span class="orbit-res-chip">${getResourceIconSvg(primary, 13)}<span>${Math.round(bestDep.probability * 100)}%</span><span style="color:${esc(qMeta.color)};">Max ${esc(qMeta.short)}</span></span><span>Probed · Dock to colonize</span></div>`;
       }
 
       const orbitSig = `p:${p.id}:${tagText}:${p.focus}:${subHtml}:${isBanditSiege ? 1 : 0}:${stockTotal}:${storageCap}:${p.owner}:${isExtracting ? 1 : 0}:${isDepositing ? 1 : 0}:${hasQuestDot ? curQuest!.status : 'none'}`;
@@ -1024,8 +1144,19 @@ export class HudView {
     const activeQuests = state.quests.filter(
       (q) => q.status === 'active' || q.status === 'ready_to_turn_in',
     ).length;
-    const invCount = player.inventory.length;
-    const sig = `${raided}:${readyQuests}:${activeQuests}:${invCount}`;
+
+    // Prune seen IDs for items no longer in inventory and only alert on unseen items
+    const currentPartIds = new Set(player.inventory.map((p) => p.id));
+    for (const seenId of this.seenInventoryPartIds) {
+      if (!currentPartIds.has(seenId)) {
+        this.seenInventoryPartIds.delete(seenId);
+      }
+    }
+    const unseenInvCount = player.inventory.filter(
+      (p) => !this.seenInventoryPartIds.has(p.id),
+    ).length;
+
+    const sig = `${raided}:${readyQuests}:${activeQuests}:${unseenInvCount}`;
     if (sig === this.lastBadgesSig) return;
     this.lastBadgesSig = sig;
 
@@ -1052,8 +1183,8 @@ export class HudView {
     }
 
     if (this.badgeShip) {
-      this.badgeShip.textContent = invCount > 0 ? String(invCount) : '';
-      this.badgeShip.classList.toggle('hidden', invCount <= 0);
+      this.badgeShip.textContent = unseenInvCount > 0 ? String(unseenInvCount) : '';
+      this.badgeShip.classList.toggle('hidden', unseenInvCount <= 0);
     }
   }
 
@@ -1066,6 +1197,7 @@ export class HudView {
     if (!this.waypointLayer) return;
 
     const items: WaypointItem[] = [];
+    const pinnedOrQuestPlanetIds = new Set<string>();
 
     // 1. Tracked planet quest target (or Return-to-Planet turn-in!)
     const tracked = state.quests.find(
@@ -1082,6 +1214,7 @@ export class HudView {
           tx = giver.x;
           ty = giver.y;
           label = `RETURN · ${giver.name}`;
+          pinnedOrQuestPlanetIds.add(giver.id);
         }
       } else if (tracked.kind === 'bounty') {
         const enemy = state.enemies.find((e) => e.bountyQuestId === tracked.id);
@@ -1099,6 +1232,7 @@ export class HudView {
           tx = p.x;
           ty = p.y;
           label = p.name;
+          pinnedOrQuestPlanetIds.add(p.id);
         } else if (s) {
           tx = s.x;
           ty = s.y;
@@ -1167,12 +1301,17 @@ export class HudView {
       }
     }
 
-    // 4. Optional map pin
+    // 4. Optional map pin — auto-clears once the ship reaches the waypoint
     if (this.trackedLocationId) {
       const loc =
         state.planets.find((p) => p.id === this.trackedLocationId) ??
         state.stations.find((s) => s.id === this.trackedLocationId);
-      if (loc) {
+      if (!loc || shouldClearTrackedWaypoint(player, loc)) {
+        this.trackedLocationId = null;
+      } else {
+        if ('biome' in loc) {
+          pinnedOrQuestPlanetIds.add(loc.id);
+        }
         items.push({
           key: 'pin',
           x: loc.x,
@@ -1189,7 +1328,7 @@ export class HudView {
     const cx = w * 0.5;
     const cy = h * 0.5;
     const padX = 70;
-    const padTop = 122;
+    const padTop = 136;
     const padBottom = 116;
 
     const activeKeys = new Set<string>();
@@ -1334,6 +1473,110 @@ export class HudView {
           ? 1
           : clamp(1.08 - (dist / ENEMY_TRACK_MAX_DIST) * 0.52, 0.55, 0.96);
       el.style.opacity = proximityAlpha.toFixed(2);
+      el.style.transform = `translate3d(${Math.round(px)}px, ${Math.round(py)}px, 0) translate(-50%, -50%)`;
+    }
+
+    // 6. Approaching discovered planet indicators (direction, alliance, and colony role)
+    const approachingPlanets = computeApproachingDiscoveredPlanets(
+      state.planets,
+      player,
+      w,
+      h,
+      pinnedOrQuestPlanetIds,
+      PLANET_APPROACH_MAX_DIST,
+      2,
+    );
+
+    const pPadX = 82;
+    const pPadTop = 136;
+    const pPadBottom = 114;
+    const pMaxRight = w - pPadX - cx;
+    const pMaxLeft = cx - pPadX;
+    const pMaxDown = h - pPadBottom - cy;
+    const pMaxUp = cy - pPadTop;
+    const pf = state.playerFaction;
+
+    for (const { planet, dx, dy, dist, isHeadingToward } of approachingPlanets) {
+      const key = `approach-${planet.id}`;
+      activeKeys.add(key);
+
+      const ownerCls =
+        planet.owner === 'player'
+          ? 'player'
+          : planet.owner === 'bandit'
+            ? 'bandit'
+            : 'neutral';
+      const variantClass = `sd-planet-approach-pin ${ownerCls}`;
+
+      let el = this.waypointPool.get(key);
+      if (!el) {
+        el = document.createElement('div');
+        const arrow = document.createElement('span');
+        arrow.className = 'sd-wp-arrow';
+        arrow.style.display = 'inline-block';
+        arrow.textContent = '➤';
+        const body = document.createElement('span');
+        body.className = 'sd-wp-body';
+        body.style.display = 'inline-flex';
+        body.style.alignItems = 'center';
+        body.style.gap = '4px';
+        el.appendChild(arrow);
+        el.appendChild(body);
+        this.waypointLayer.appendChild(el);
+        this.waypointPool.set(key, el);
+      }
+      if (el.className !== variantClass) {
+        el.className = variantClass;
+      }
+
+      const ux = dx / dist;
+      const screenUy = -dy / dist;
+
+      let t = Infinity;
+      if (ux > 0.001) t = Math.min(t, pMaxRight / ux);
+      else if (ux < -0.001) t = Math.min(t, -pMaxLeft / ux);
+      if (screenUy > 0.001) t = Math.min(t, pMaxDown / screenUy);
+      else if (screenUy < -0.001) t = Math.min(t, -pMaxUp / screenUy);
+
+      const px = clamp(cx + ux * t, pPadX, w - pPadX);
+      const py = clamp(cy + screenUy * t, pPadTop, h - pPadBottom);
+      const deg = (Math.atan2(screenUy, ux) * 180) / Math.PI;
+      const distLabel = dist >= 1000 ? `${(dist / 1000).toFixed(1)}k` : `${Math.round(dist)}`;
+      const shortName =
+        planet.name.length > 10 ? `${planet.name.slice(0, 9)}…` : planet.name;
+
+      const allianceHtml =
+        planet.owner === 'player'
+          ? getFactionIconSvg(pf.iconId, pf.color, 11)
+          : planet.owner === 'bandit'
+            ? `<span style="color:#f0957f;">☠</span>`
+            : `<span style="color:#a9b0c2;">○</span>`;
+
+      let roleHtml = '';
+      if (planet.owner === 'player') {
+        const focusMeta = COLONY_FOCUSES[planet.focus];
+        roleHtml = `<span class="sd-planet-approach-role" style="color:${esc(focusMeta.color)};">${getColonyFocusIconSvg(planet.focus, 10)}<span>${esc(focusMeta.short)}</span></span>`;
+      } else if (planet.owner === 'bandit') {
+        roleHtml = `<span class="sd-planet-approach-role" style="color:#f0957f;">Raider</span>`;
+      } else {
+        roleHtml = `<span class="sd-planet-approach-role" style="color:#a9b0c2;">${planet.probed ? 'Neutral' : 'Frontier'}</span>`;
+      }
+
+      const contentSig = `${planet.owner}:${planet.focus}:${planet.probed ? 1 : 0}:${shortName}:${distLabel}`;
+      const arrowEl = el.firstElementChild as HTMLElement | null;
+      const bodyEl = el.lastElementChild as HTMLElement | null;
+      if (arrowEl) {
+        arrowEl.style.transform = `rotate(${deg.toFixed(1)}deg)`;
+      }
+      if (bodyEl && el.dataset.contentSig !== contentSig) {
+        el.dataset.contentSig = contentSig;
+        bodyEl.innerHTML = `${allianceHtml}<span>${esc(shortName)}</span>${roleHtml}<span style="opacity:0.78;">${esc(distLabel)}</span>`;
+      }
+
+      const alpha = isHeadingToward
+        ? 0.96
+        : clamp(0.92 - (dist / PLANET_APPROACH_MAX_DIST) * 0.35, 0.58, 0.88);
+      el.style.opacity = alpha.toFixed(2);
       el.style.transform = `translate3d(${Math.round(px)}px, ${Math.round(py)}px, 0) translate(-50%, -50%)`;
     }
 

@@ -230,7 +230,10 @@ describe('SUNDRIFT V4 Core Simulation', () => {
       expect(player.credits).toBe(creditsBeforeRejected);
       expect(getResourceCount(player.cargo, 'helium')).toBe(0);
 
-      // Executing multiple standard bids on active resource consumes credits and yields probabilistic outcomes (some successes & some failures)
+      // Executing multiple standard bids on active resource consumes credits and yields probabilistic outcomes
+      // Colony Lv 1 caps effective harvest quality at 'low' even on a 'normal' max-purity deposit
+      expect(stdQuote.purity).toBe('low');
+      expect(stdQuote.maxPurity).toBe('normal');
       engine.dispatch({
         type: 'buy_harvest_conversion',
         playerId: player.id,
@@ -240,7 +243,7 @@ describe('SUNDRIFT V4 Core Simulation', () => {
         amount: 12,
       });
       expect(player.credits).toBe(creditsBeforeRejected - stdQuote.unitPrice * 12);
-      const yielded = getResourceCount(player.cargo, 'silica', 'normal');
+      const yielded = getResourceCount(player.cargo, 'silica', 'low');
       expect(yielded).toBeGreaterThan(0);
       expect(yielded).toBeLessThan(12);
 
@@ -251,11 +254,11 @@ describe('SUNDRIFT V4 Core Simulation', () => {
         playerId: player.id,
         locationId: homeworld.id,
         resourceId: 'silica',
-        quality: 'normal',
+        quality: 'low',
         amount: yielded,
         action: 'sell',
       });
-      expect(getResourceCount(player.cargo, 'silica', 'normal')).toBe(yielded);
+      expect(getResourceCount(player.cargo, 'silica', 'low')).toBe(yielded);
       expect(player.credits).toBe(creditsBeforeBlockedSell);
 
       // Refining planets CANNOT sell Alloys for credits (alloys only buyable at Trade Stations)
@@ -537,13 +540,22 @@ describe('SUNDRIFT V4 Core Simulation', () => {
       expect(player.extractingPlanetId).toBe(homeworld.id);
       expect(getCargoUsed(player.cargo)).toBe(0);
 
-      // Step 0.5s -> partial transfer (between 1 and 9 units)
+      // Step 0.5s -> partial transfer (between 1 and 9 units) AND near-ship extraction lootPopup events
+      const extractPopups: Array<NonNullable<ReturnType<typeof engine.step>[number]['lootPopup']>> = [];
       for (let i = 0; i < 10; i++) {
-        engine.step(0.05);
+        for (const ev of engine.step(0.05)) {
+          if (ev.lootPopup) extractPopups.push(ev.lootPopup);
+        }
       }
       const midTransfer = getResourceCount(player.cargo, 'silica', 'high');
       expect(midTransfer).toBeGreaterThan(0);
       expect(midTransfer).toBeLessThan(10);
+      expect(extractPopups.length).toBeGreaterThan(0);
+      expect(extractPopups[0]).toMatchObject({
+        kind: 'resource',
+        resourceId: 'silica',
+        quality: 'high',
+      });
       expect(player.mercenaryHeat).toBeGreaterThan(0);
 
       // Toggle extraction OFF stops beaming
@@ -1537,16 +1549,24 @@ describe('SUNDRIFT V4 Core Simulation', () => {
       expect(sellSignals.has('high')).toBe(true);
       expect(sellSignals.has('low')).toBe(true);
 
-      // 3. Colony production summary reflects active resource + quality for each focus
+      // 3. Colony production summary reflects active resource + colony-level-capped quality for each focus
       const colony = state.planets[0];
       colony.focus = 'harvesting';
+      colony.colonyTier = 1;
       colony.deposits.aether = { probability: 0.72, purity: 'high' };
       colony.harvestResources = ['aether'];
-      const harvestSummary = getColonyProductionSummary(state, colony);
-      expect(harvestSummary.active).toBe(true);
-      expect(harvestSummary.items).toHaveLength(1);
-      expect(harvestSummary.items[0].resourceId).toBe('aether');
-      expect(harvestSummary.items[0].quality).toBe('high');
+      const harvestLv1 = getColonyProductionSummary(state, colony);
+      expect(harvestLv1.active).toBe(true);
+      expect(harvestLv1.items).toHaveLength(1);
+      expect(harvestLv1.items[0].resourceId).toBe('aether');
+      expect(harvestLv1.items[0].quality).toBe('low');
+      expect(harvestLv1.items[0].detail).toContain('Max HIGH');
+
+      colony.colonyTier = 2;
+      expect(getColonyProductionSummary(state, colony).items[0].quality).toBe('normal');
+
+      colony.colonyTier = 3;
+      expect(getColonyProductionSummary(state, colony).items[0].quality).toBe('high');
 
       colony.focus = 'refining';
       colony.colonyTier = 2;

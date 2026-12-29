@@ -9,7 +9,7 @@ import type { GameState, Planet, PlayerShip, ResourceId, ResourceQuality } from 
 import type { IGameTransport } from '../net/transport';
 import { getColonyFocusIconSvg } from '../render/colonyIcons';
 import { getResourceIconSvg } from '../render/resourceIcons';
-import { getColonyProductionSummary } from '../sim/colonies';
+import { getColonyProductionSummary, getEffectiveHarvestQuality } from '../sim/colonies';
 import { getLocationById, getStationMarketSignal, type MarketPriceLevel } from '../sim/economy';
 import {
   getMaxRoutes,
@@ -68,7 +68,12 @@ function formatMarketLevelBadge(
   return `<span class="sd-badge ${cls}">${label} (${pctStr} · ${price} CR)</span>`;
 }
 
-function renderColonyProductionPreview(state: GameState, planet: Planet, title: string): string {
+function renderColonyProductionPreview(
+  state: GameState,
+  planet: Planet,
+  title: string,
+  extraFooterHtml = '',
+): string {
   const summary = getColonyProductionSummary(state, planet);
   const focusMeta = COLONY_FOCUSES[planet.focus];
 
@@ -113,6 +118,7 @@ function renderColonyProductionPreview(state: GameState, planet: Planet, title: 
         </span>
       </div>
       ${itemsHtml}
+      ${extraFooterHtml}
     </div>
   `;
 }
@@ -148,17 +154,18 @@ export class RoutesSheet {
     const match = summary.items.find((it) => it.resourceId === resourceId && it.quality);
     if (match?.quality) return match.quality;
     if (resourceId === 'silica' || resourceId === 'helium' || resourceId === 'aether' || resourceId === 'biospice') {
-      return loc.deposits[resourceId]?.purity ?? 'normal';
+      return getEffectiveHarvestQuality(loc, resourceId);
     }
     return 'normal';
   }
 
-  render(container: HTMLElement, state: GameState): void {
+  render(container: HTMLElement, state: GameState, force = false): void {
     const player = state.players[state.localPlayerId];
     if (!player) return;
 
     const activeEl = document.activeElement;
     if (
+      !force &&
       this.container === container &&
       activeEl &&
       container.contains(activeEl) &&
@@ -168,7 +175,7 @@ export class RoutesSheet {
     }
 
     const now = performance.now();
-    if (this.container === container && now - this.lastRenderMs < 400 && this.lastSig !== '') {
+    if (!force && this.container === container && now - this.lastRenderMs < 400 && this.lastSig !== '') {
       return;
     }
 
@@ -194,7 +201,7 @@ export class RoutesSheet {
       fromOptions,
       filteredTo,
     );
-    if (this.container === container && sig === this.lastSig) {
+    if (!force && this.container === container && sig === this.lastSig) {
       return;
     }
 
@@ -310,15 +317,40 @@ export class RoutesSheet {
         ? renderColonyProductionPreview(state, draftFromLoc, 'Currently Producing')
         : '';
 
+    const expectedQ = this.getExpectedSourceQuality(
+      state,
+      this.draftFromId,
+      this.draftResourceId,
+    );
+    const resMeta = RESOURCES[this.draftResourceId];
+    const expectedUnitValue = Math.max(
+      5,
+      Math.round(resMeta.basePrice * (resMeta.rated ? QUALITY_META[expectedQ].priceMult : 1.0)),
+    );
+
     let destPreviewHtml = '';
     if (draftToLoc && 'biome' in draftToLoc) {
-      destPreviewHtml = renderColonyProductionPreview(state, draftToLoc, 'Destination Colony');
-    } else if (draftToLoc && !('biome' in draftToLoc)) {
-      const expectedQ = this.getExpectedSourceQuality(
+      const qBadge = resMeta.rated
+        ? `<span class="sd-badge ${esc(QUALITY_META[expectedQ].badgeClass)}" style="padding:1px 5px;font-size:9px;">${esc(QUALITY_META[expectedQ].label)}</span>`
+        : '';
+      const haulFooter = `
+        <div class="sd-between" style="margin-top:6px;padding-top:5px;border-top:1px solid rgba(242,231,211,0.08);font-size:10px;color:#a9b0c2;">
+          <span class="sd-row" style="gap:4px;">
+            <span>Cargo:</span>
+            ${getResourceIconSvg(this.draftResourceId, 12)}
+            <strong style="color:${esc(resMeta.color)};">${esc(resMeta.name)}</strong>
+            ${qBadge}
+          </span>
+          <span class="sd-mono" style="color:#e8a863;">~${expectedUnitValue} CR/unit value</span>
+        </div>
+      `;
+      destPreviewHtml = renderColonyProductionPreview(
         state,
-        this.draftFromId,
-        this.draftResourceId,
+        draftToLoc,
+        'Destination Colony',
+        haulFooter,
       );
+    } else if (draftToLoc && !('biome' in draftToLoc)) {
       const signal = getStationMarketSignal(
         state,
         draftToLoc,
@@ -326,7 +358,6 @@ export class RoutesSheet {
         player,
         expectedQ,
       );
-      const resMeta = RESOURCES[this.draftResourceId];
       const qLabel = resMeta.rated ? ` (${QUALITY_META[expectedQ].label})` : '';
       destPreviewHtml = `
         <div style="padding:8px 10px;border-radius:10px;background:rgba(16,19,29,0.68);border:1px solid rgba(232,168,99,0.28);">
@@ -344,7 +375,7 @@ export class RoutesSheet {
             ${formatMarketLevelBadge('Selling', signal.stationSells, signal.sellPctDelta, signal.stationSellPrice)}
           </div>
           <div class="sd-sub" style="font-size:10px;margin-top:5px;">
-            Route delivers cargo to this station for <strong>${signal.stationBuyPrice} CR/unit</strong>.
+            Route delivers cargo to this station for <strong style="color:#e8a863;">${signal.stationBuyPrice} CR/unit</strong> <span class="sd-mono">(Base ${expectedUnitValue} CR)</span>.
           </div>
         </div>
       `;
@@ -423,7 +454,7 @@ export class RoutesSheet {
                 ${RESOURCE_LIST.filter((r) => r !== 'contraband')
                   .map((r) => {
                     const meta = RESOURCES[r];
-                    return `<option value="${esc(r)}" ${r === this.draftResourceId ? 'selected' : ''}>${esc(meta.name)} (${meta.basePrice} CR base)</option>`;
+                    return `<option value="${esc(r)}" ${r === this.draftResourceId ? 'selected' : ''}>${esc(meta.name)}</option>`;
                   })
                   .join('')}
               </select>
@@ -504,7 +535,7 @@ export class RoutesSheet {
     this.lastSig = '';
     this.lastRenderMs = 0;
     if (this.container) {
-      this.render(this.container, this.transport.getState() ?? state);
+      this.render(this.container, this.transport.getState() ?? state, true);
     }
   }
 
@@ -520,21 +551,21 @@ export class RoutesSheet {
       }
       this.lastSig = '';
       this.lastRenderMs = 0;
-      this.render(container, latest);
+      this.render(container, latest, true);
     });
 
     container.querySelector<HTMLSelectElement>('#route-to-sel')?.addEventListener('change', (ev) => {
       this.draftToId = (ev.target as HTMLSelectElement).value;
       this.lastSig = '';
       this.lastRenderMs = 0;
-      this.render(container, this.transport.getState());
+      this.render(container, this.transport.getState(), true);
     });
 
     container.querySelector<HTMLSelectElement>('#route-res-sel')?.addEventListener('change', (ev) => {
       this.draftResourceId = (ev.target as HTMLSelectElement).value as ResourceId;
       this.lastSig = '';
       this.lastRenderMs = 0;
-      this.render(container, this.transport.getState());
+      this.render(container, this.transport.getState(), true);
     });
 
     container.querySelector('#btn-launch-route')?.addEventListener('click', () => {

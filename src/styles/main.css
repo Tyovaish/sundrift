@@ -1539,4 +1539,95 @@ button:active {
   white-space: nowrap;
 }
 
+/* ==========================================================================
+   Top HUD Compact Cargo Breakdown Strip
+   ========================================================================== */
+
+.hud-cargo-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  pointer-events: none;
+}
+
+.hud-cargo-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: rgba(18, 22, 34, 0.86);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1px solid rgba(242, 231, 211, 0.16);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  color: var(--cream);
+  line-height: 1.15;
+}
+
+.hud-cargo-q {
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+
+/* ==========================================================================
+   Approaching Discovered Planet Edge Indicator
+   ========================================================================== */
+
+.sd-planet-approach-pin {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 7px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  background: rgba(18, 22, 34, 0.9);
+  border: 1px solid rgba(242, 231, 211, 0.34);
+  color: var(--cream);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
+  transform-origin: center center;
+}
+
+.sd-planet-approach-pin.player {
+  border-color: rgba(126, 168, 142, 0.72);
+  background: rgba(20, 31, 29, 0.9);
+}
+
+.sd-planet-approach-pin.bandit {
+  border-color: rgba(212, 107, 84, 0.72);
+  background: rgba(42, 21, 22, 0.9);
+  color: #ffd3c7;
+}
+
+.sd-planet-approach-pin.neutral {
+  border-color: rgba(242, 231, 211, 0.32);
+  color: #d7dbe6;
+}
+
+.sd-planet-approach-role {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: rgba(12, 15, 24, 0.65);
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+
+
 

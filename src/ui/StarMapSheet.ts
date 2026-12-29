@@ -835,26 +835,29 @@ export class StarMapSheet {
           : '';
 
       const depositHtml = loc.probed
-        ? `<div class="sd-grid-2" style="margin-top:8px;">
-            ${RAW_RESOURCES.map((r) => {
-              const dep = loc.deposits[r];
-              const pct = Math.round(dep.probability * 100);
-              const meta = RESOURCES[r];
-              const qMeta = QUALITY_META[dep.purity];
-              return `
-                <div>
-                  <div class="sd-between" style="font-size:11px;">
-                    <span class="sd-row" style="gap:4px;color:${esc(meta.color)};">${getResourceIconSvg(r, 13)}<span>${esc(meta.name)}</span></span>
-                    <span class="sd-mono" style="color:${esc(qMeta.color)};">${esc(qMeta.short)} ${pct}%</span>
+        ? `<div style="margin-top:8px;">
+            <div class="sd-sub" style="font-size:10px;margin-bottom:4px;">Surveyed Deposits (Max Planet Quality · Colony Lv1 Low / Lv2 Nrm / Lv3 High)</div>
+            <div class="sd-grid-2">
+              ${RAW_RESOURCES.map((r) => {
+                const dep = loc.deposits[r];
+                const pct = Math.round(dep.probability * 100);
+                const meta = RESOURCES[r];
+                const qMeta = QUALITY_META[dep.purity];
+                return `
+                  <div>
+                    <div class="sd-between" style="font-size:11px;">
+                      <span class="sd-row" style="gap:4px;color:${esc(meta.color)};">${getResourceIconSvg(r, 13)}<span>${esc(meta.name)}</span></span>
+                      <span class="sd-mono" style="color:${esc(qMeta.color)};">Max ${esc(qMeta.short)} · ${pct}%</span>
+                    </div>
+                    <div class="sd-bar-track" style="margin-top:3px;">
+                      <div class="sd-bar-fill" style="width:${pct}%;background:${esc(meta.color)};"></div>
+                    </div>
                   </div>
-                  <div class="sd-bar-track" style="margin-top:3px;">
-                    <div class="sd-bar-fill" style="width:${pct}%;background:${esc(meta.color)};"></div>
-                  </div>
-                </div>
-              `;
-            }).join('')}
+                `;
+              }).join('')}
+            </div>
           </div>`
-        : `<div class="sd-sub" style="margin-top:6px;">Surface unprobed — fly into orbit and launch a survey probe to reveal resource probabilities and purity ratings.</div>`;
+        : `<div class="sd-sub" style="margin-top:6px;">Surface unprobed — fly into orbit and launch a survey probe to reveal resource probabilities and max quality ratings.</div>`;
 
       const storageHtml =
         loc.owner === 'player'
