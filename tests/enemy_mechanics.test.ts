@@ -865,4 +865,74 @@ describe('SUNDRIFT Enemy Mechanics Overhaul', () => {
       expect(state.enemies.some((e) => e.bountyQuestId === bountyQuest.id)).toBe(true);
     });
   });
+
+  describe('Off-Screen Enemy Tracking (Seen-On-Screen + 750 Range)', () => {
+    it('only tracks hostile ships after they enter the screen and drops tracking beyond 750', async () => {
+      const { computeTrackedOffscreenEnemies, ENEMY_TRACK_MAX_DIST } = await import(
+        '../src/ui/HudView'
+      );
+      expect(ENEMY_TRACK_MAX_DIST).toBe(750);
+
+      const state = createInitialGameState('solstice', 2014);
+      const player = state.players[state.localPlayerId];
+      player.x = 0;
+      player.y = 0;
+
+      // Portrait viewport 428x760 -> halfViewH = 525, halfViewW ~= 295.6
+      const tracked = new Set<string>();
+      const raider = createEnemyShip({
+        id: 'offscreen_raider',
+        name: 'Dusk Raider',
+        kind: 'bandit',
+        faction: 'bandit',
+        disposition: 'hostile',
+        x: 500, // off-screen horizontally (> 295.6) but <= 750
+        y: 0,
+        angle: Math.PI,
+        hp: 100,
+        maxShield: 0,
+        speed: 140,
+        damage: 10,
+        range: 300,
+        fireRate: 1,
+        tier: 1,
+        homeX: 500,
+        homeY: 0,
+      });
+
+      // 1. Unseen off-screen enemy is NOT tracked
+      const beforeSeen = computeTrackedOffscreenEnemies([raider], player, 428, 760, tracked);
+      expect(beforeSeen).toHaveLength(0);
+      expect(tracked.has(raider.id)).toBe(false);
+
+      // 2. Enemy comes on screen -> gets registered as tracked (no off-screen indicator while visible)
+      raider.x = 200;
+      const whileOnScreen = computeTrackedOffscreenEnemies([raider], player, 428, 760, tracked);
+      expect(whileOnScreen).toHaveLength(0);
+      expect(tracked.has(raider.id)).toBe(true);
+
+      // 3. Enemy leaves screen but stays within 750 -> tracked off-screen indicator appears
+      raider.x = 620;
+      const whileTrackedOffscreen = computeTrackedOffscreenEnemies(
+        [raider],
+        player,
+        428,
+        760,
+        tracked,
+      );
+      expect(whileTrackedOffscreen).toHaveLength(1);
+      expect(whileTrackedOffscreen[0].enemy.id).toBe(raider.id);
+
+      // 4. Enemy moves past 750 -> tracking drops
+      raider.x = 760;
+      const beyondRange = computeTrackedOffscreenEnemies([raider], player, 428, 760, tracked);
+      expect(beyondRange).toHaveLength(0);
+      expect(tracked.has(raider.id)).toBe(false);
+
+      // 5. Moving back to 620 off-screen stays untracked until it comes on screen again
+      raider.x = 620;
+      const reApproachUnseen = computeTrackedOffscreenEnemies([raider], player, 428, 760, tracked);
+      expect(reApproachUnseen).toHaveLength(0);
+    });
+  });
 });

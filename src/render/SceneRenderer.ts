@@ -21,7 +21,6 @@ import type {
   SpaceMine,
   Station,
 } from '../core/types';
-import { getEffectiveVisionRadius } from '../sim/enemyFactory';
 import { createFogOverlayMaterial, createLoFiPlanetMaterial } from './shaders';
 import {
   buildCourierGroup,
@@ -79,7 +78,6 @@ interface EnemyVisual {
   hpBarGroup: THREE.Group;
   hpFill: THREE.Mesh;
   shieldFill: THREE.Mesh | null;
-  visionRing: THREE.LineSegments;
   aoeShieldGroup: THREE.Group | null;
   brokenPartIds: Set<string>;
   kind: EnemyShip['kind'];
@@ -136,18 +134,6 @@ function makeCircleLoopGeometry(radius: number, segments = 64): THREE.BufferGeom
   for (let i = 0; i < segments; i++) {
     const a = (i / segments) * Math.PI * 2;
     pts.push(new THREE.Vector3(Math.cos(a) * radius, Math.sin(a) * radius, 0));
-  }
-  return new THREE.BufferGeometry().setFromPoints(pts);
-}
-
-function makeDashedUnitCircleGeometry(segments = 48): THREE.BufferGeometry {
-  const pts: THREE.Vector3[] = [];
-  const step = (Math.PI * 2) / segments;
-  for (let i = 0; i < segments; i++) {
-    const a0 = i * step;
-    const a1 = a0 + step * 0.55;
-    pts.push(new THREE.Vector3(Math.cos(a0), Math.sin(a0), 0));
-    pts.push(new THREE.Vector3(Math.cos(a1), Math.sin(a1), 0));
   }
   return new THREE.BufferGeometry().setFromPoints(pts);
 }
@@ -1374,17 +1360,6 @@ export class SceneRenderer {
         hpBarGroup.position.set(0, barY, 0.9);
         root.add(hpBarGroup);
 
-        const visionMat = new THREE.LineBasicMaterial({
-          color: 0xd46b54,
-          transparent: true,
-          opacity: 0.26,
-          depthWrite: false,
-        });
-        const visionRing = new THREE.LineSegments(makeDashedUnitCircleGeometry(48), visionMat);
-        visionRing.position.z = -0.6;
-        visionRing.visible = false;
-        root.add(visionRing);
-
         let aoeShieldGroup: THREE.Group | null = null;
         if (needsAoeShield) {
           aoeShieldGroup = new THREE.Group();
@@ -1427,7 +1402,6 @@ export class SceneRenderer {
           hpBarGroup,
           hpFill,
           shieldFill,
-          visionRing,
           aoeShieldGroup,
           brokenPartIds,
           kind: enemy.kind,
@@ -1475,33 +1449,6 @@ export class SceneRenderer {
       }
 
       const distToCam = Math.hypot(enemy.x - this.camX, enemy.y - this.camY);
-
-      // Visibility circles (hidden once the enemy spots and chases the player)
-      const isScannerThreat =
-        enemy.disposition === 'friendly' &&
-        Boolean(enemy.contrabandScanner) &&
-        (localPlayer?.cargo.contraband ?? 0) > 0;
-      const showVision =
-        distToCam <= 1150 &&
-        Boolean(localPlayer) &&
-        enemy.aiState !== 'chasing' &&
-        (enemy.disposition === 'hostile' || isScannerThreat);
-      vis.visionRing.visible = showVision;
-      if (showVision && localPlayer) {
-        const effectiveR = getEffectiveVisionRadius(enemy, localPlayer, state.unlockedTechs);
-        vis.visionRing.scale.setScalar(effectiveR);
-        const vMat = vis.visionRing.material as THREE.LineBasicMaterial;
-        if (isScannerThreat) {
-          vMat.color.setHex(0xe8a863);
-          vMat.opacity = 0.38;
-        } else if (enemy.aiState === 'returning') {
-          vMat.color.setHex(0x8a93ab);
-          vMat.opacity = 0.15;
-        } else {
-          vMat.color.setHex(0xd46b54);
-          vMat.opacity = 0.26;
-        }
-      }
 
       // AoE damage shield aura
       if (vis.aoeShieldGroup) {

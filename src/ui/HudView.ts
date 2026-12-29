@@ -6,6 +6,7 @@ import {
   RESOURCE_LIST,
 } from '../core/constants';
 import type {
+  EnemyShip,
   FactionId,
   GameEvent,
   GameState,
@@ -19,6 +20,76 @@ import type {
 import type { IGameTransport } from '../net/transport';
 import { getProbeCost } from '../sim/colonies';
 import { computeShipStats, getCargoUsed } from '../sim/lootGen';
+
+export const ENEMY_TRACK_MAX_DIST = 750;
+const HUD_VIEW_HEIGHT = 1050;
+
+export interface TrackedOffscreenEnemy {
+  enemy: EnemyShip;
+  dx: number;
+  dy: number;
+  dist: number;
+  isScannerThreat: boolean;
+}
+
+/**
+ * Tracks enemy ships ONLY after they have entered the visible screen, and keeps
+ * showing off-screen edge indicators for them up to `maxTrackDist` (default 750).
+ * Once an enemy moves past `maxTrackDist` or is destroyed/no longer hostile,
+ * tracking drops until it comes back on screen.
+ */
+export function computeTrackedOffscreenEnemies(
+  enemies: EnemyShip[],
+  player: PlayerShip,
+  viewportWidth: number,
+  viewportHeight: number,
+  trackedEnemyIds: Set<string>,
+  maxTrackDist = ENEMY_TRACK_MAX_DIST,
+  maxIndicators = 6,
+): TrackedOffscreenEnemy[] {
+  const halfViewH = HUD_VIEW_HEIGHT * 0.5;
+  const halfViewW = halfViewH * (viewportWidth / Math.max(1, viewportHeight));
+  const hasContraband = (player.cargo.contraband ?? 0) > 0;
+
+  const eligibleIds = new Set<string>();
+  const offscreenTracked: TrackedOffscreenEnemy[] = [];
+
+  for (const enemy of enemies) {
+    if (enemy.hp <= 0) continue;
+    const isScannerThreat =
+      enemy.disposition === 'friendly' && Boolean(enemy.contrabandScanner) && hasContraband;
+    if (enemy.disposition !== 'hostile' && !isScannerThreat) continue;
+
+    eligibleIds.add(enemy.id);
+
+    const dx = enemy.x - player.x;
+    const dy = enemy.y - player.y;
+    const dist = Math.hypot(dx, dy);
+
+    if (dist > maxTrackDist) {
+      trackedEnemyIds.delete(enemy.id);
+      continue;
+    }
+
+    const isOnScreen = Math.abs(dx) <= halfViewW && Math.abs(dy) <= halfViewH;
+    if (isOnScreen) {
+      trackedEnemyIds.add(enemy.id);
+      continue;
+    }
+
+    if (dist > 1 && trackedEnemyIds.has(enemy.id)) {
+      offscreenTracked.push({ enemy, dx, dy, dist, isScannerThreat });
+    }
+  }
+
+  for (const id of trackedEnemyIds) {
+    if (!eligibleIds.has(id)) {
+      trackedEnemyIds.delete(id);
+    }
+  }
+
+  return offscreenTracked.sort((a, b) => a.dist - b.dist).slice(0, maxIndicators);
+}
 
 export type SheetId = 'map' | 'ship' | 'routes' | 'tech' | 'quests' | 'dock';
 
@@ -333,6 +404,7 @@ export class HudView {
   private trackedLocationId: string | null = null;
   private selectedStartFaction: FactionId = 'solstice';
   private waypointPool = new Map<string, HTMLDivElement>();
+  private trackedEnemyIds = new Set<string>();
 
   constructor(
     private readonly transport: IGameTransport,
@@ -838,34 +910,16 @@ export class HudView {
       el.style.transform = `translate3d(${Math.round(px)}px, ${Math.round(py)}px, 0) translate(-50%, -50%)`;
     }
 
-    // 5. Nearby off-screen enemy threat indicators (for tactical approach awareness)
-    const VIEW_HEIGHT = 1050;
-    const ENEMY_EDGE_MAX_DIST = 1150;
-    const halfViewH = VIEW_HEIGHT * 0.5;
-    const halfViewW = halfViewH * (w / Math.max(1, h));
-    const hasContraband = (player.cargo.contraband ?? 0) > 0;
-
-    const nearbyOffscreenEnemies = state.enemies
-      .map((enemy) => {
-        if (enemy.hp <= 0) return null;
-        const isScannerThreat =
-          enemy.disposition === 'friendly' && Boolean(enemy.contrabandScanner) && hasContraband;
-        if (enemy.disposition !== 'hostile' && !isScannerThreat) return null;
-
-        const dx = enemy.x - player.x;
-        const dy = enemy.y - player.y;
-        const dist = Math.hypot(dx, dy);
-        if (dist <= 1 || dist > ENEMY_EDGE_MAX_DIST) return null;
-
-        const isOffscreen =
-          Math.abs(dx) > halfViewW - 14 || Math.abs(dy) > halfViewH - 14;
-        if (!isOffscreen) return null;
-
-        return { enemy, dx, dy, dist, isScannerThreat };
-      })
-      .filter((entry): entry is NonNullable<typeof entry> => entry !== null)
-      .sort((a, b) => a.dist - b.dist)
-      .slice(0, 6);
+    // 5. Off-screen enemy threat indicators (only tracked after coming on screen, up to 750)
+    const nearbyOffscreenEnemies = computeTrackedOffscreenEnemies(
+      state.enemies,
+      player,
+      w,
+      h,
+      this.trackedEnemyIds,
+      ENEMY_TRACK_MAX_DIST,
+      6,
+    );
 
     const ePadX = 34;
     const ePadTop = 104;
@@ -918,7 +972,7 @@ export class HudView {
       const px = clamp(cx + ux * t, ePadX, w - ePadX);
       const py = clamp(cy + screenUy * t, ePadTop, h - ePadBottom);
       const deg = (Math.atan2(screenUy, ux) * 180) / Math.PI;
-      const distLabel = dist >= 1000 ? `${(dist / 1000).toFixed(1)}k` : `${Math.round(dist)}`;
+      const distLabel = `${Math.round(dist)}`;
       const glyph = isScannerThreat
         ? '◈'
         : isHeavy
@@ -941,7 +995,7 @@ export class HudView {
       const proximityAlpha =
         enemy.aiState === 'chasing'
           ? 1
-          : clamp(1.08 - (dist / ENEMY_EDGE_MAX_DIST) * 0.52, 0.55, 0.96);
+          : clamp(1.08 - (dist / ENEMY_TRACK_MAX_DIST) * 0.52, 0.55, 0.96);
       el.style.opacity = proximityAlpha.toFixed(2);
       el.style.transform = `translate3d(${Math.round(px)}px, ${Math.round(py)}px, 0) translate(-50%, -50%)`;
     }
