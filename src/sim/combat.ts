@@ -1,15 +1,18 @@
 import {
+  addCargo,
+  cloneCargo,
   emptyCargo,
-  FACTIONS,
+  getCargoUsed,
+  listCargoEntries,
   MINE_DEFAULTS,
   PLANET_DEFENSE_LEVELS,
-  RESOURCE_LIST,
+  QUALITY_META,
+  RESOURCES,
   WEAPON_ARCHETYPES,
 } from '../core/constants';
 import type { SeededRng } from '../core/rng';
 import type {
   EnemyShip,
-  FactionId,
   GameEvent,
   GameState,
   LootDrop,
@@ -26,6 +29,7 @@ import {
   createPackSquad,
   createScoutShip,
   getEffectiveVisionRadius,
+  qualityForRing,
   spawnPlanetMines,
 } from './enemyFactory';
 import { revealFogAt } from './galaxyGen';
@@ -33,7 +37,6 @@ import {
   computeShipStats,
   createStarterLoadout,
   generateShipPart,
-  getCargoUsed,
 } from './lootGen';
 import { onEnemyKilledForQuest } from './quests';
 
@@ -80,24 +83,21 @@ function handlePlayerDeath(
   const deathX = player.x;
   const deathY = player.y;
 
-  // Check if any non-zero cargo was lost
-  let hasCargo = false;
-  for (const resId of RESOURCE_LIST) {
-    if ((player.cargo[resId] ?? 0) > 0) {
-      hasCargo = true;
-      break;
-    }
-  }
+  const entries = listCargoEntries(player.cargo);
+  const hasCargo = entries.length > 0;
 
   if (hasCargo) {
-    player.lastDeathLostCargo = { ...player.cargo };
-    for (const resId of RESOURCE_LIST) {
-      const qty = player.cargo[resId] ?? 0;
+    player.lastDeathLostCargo = cloneCargo(player.cargo);
+    for (const entry of entries) {
+      const qty = entry.amount;
       if (qty <= 0) continue;
 
       if (killerEnemy) {
-        killerEnemy.stolenCargo[resId] =
-          (killerEnemy.stolenCargo[resId] ?? 0) + Math.ceil(qty * 0.5);
+        killerEnemy.stolenCargo.push({
+          id: entry.id,
+          quality: entry.quality,
+          amount: Math.ceil(qty * 0.5),
+        });
       }
 
       const dropAmt = killerEnemy ? Math.floor(qty * 0.5) : qty;
@@ -111,7 +111,7 @@ function handlePlayerDeath(
           vx: Math.cos(a) * spd,
           vy: Math.sin(a) * spd,
           ttl: 90,
-          resource: { id: resId, amount: dropAmt },
+          resource: { id: entry.id, quality: entry.quality, amount: dropAmt },
         });
       }
     }
@@ -119,10 +119,8 @@ function handlePlayerDeath(
     player.lastDeathLostCargo = null;
   }
 
-  // Wipe 100% of player cargo to zeros
   player.cargo = emptyCargo();
 
-  // Collect all non-starter equipped modules and all inventory parts into lastDeathLostEquipment
   const lostEquipment: ShipPart[] = [];
   for (const arr of Object.values(player.loadout)) {
     for (const part of arr) {
@@ -137,7 +135,7 @@ function handlePlayerDeath(
   player.lastDeathLostEquipment = lostEquipment;
   player.inventory = [];
 
-  player.loadout = createStarterLoadout(player.faction);
+  player.loadout = createStarterLoadout();
   const stats = computeShipStats(player, state.unlockedTechs);
   while (player.loadout.weapon.length < stats.weaponSlots) {
     player.loadout.weapon.push(null);
@@ -157,12 +155,11 @@ function handlePlayerDeath(
   player.extractAccumulator = 0;
   player.mercenaryHeat = 0;
 
-  // Compute respawn position (nearest friendly planet or station) BEFORE despawning
   let respawnLoc: { x: number; y: number; orbitRadius: number; name: string } | null =
     null;
   let bestDist = Infinity;
   for (const p of state.planets) {
-    if (p.owner === player.faction) {
+    if (p.owner === 'player') {
       const d = Math.hypot(p.x - deathX, p.y - deathY);
       if (d < bestDist) {
         bestDist = d;
@@ -171,10 +168,7 @@ function handlePlayerDeath(
     }
   }
   if (!respawnLoc) {
-    const fallbackStation = state.stations[0];
-    if (fallbackStation) {
-      respawnLoc = fallbackStation;
-    }
+    respawnLoc = state.stations[0] ?? null;
   }
 
   const respawnX = respawnLoc ? respawnLoc.x + respawnLoc.orbitRadius * 0.85 : 500;
@@ -189,8 +183,8 @@ function handlePlayerDeath(
   player.shieldCooldown = 0;
   player.alive = true;
 
-  // Despawn mercenaries, chasing/provoked ships, and hostiles near death or respawn
   state.enemies = state.enemies.filter((e) => {
+    if (e.kind === 'defense_ship') return true;
     const nearDeath = Math.hypot(e.x - deathX, e.y - deathY) <= 1100;
     const nearRespawn = Math.hypot(e.x - respawnX, e.y - respawnY) <= 1100;
     const shouldRemove =
@@ -202,7 +196,7 @@ function handlePlayerDeath(
     if (shouldRemove) {
       if (e.kind === 'bounty' && e.bountyQuestId) {
         const quest = state.quests.find((q) => q.id === e.bountyQuestId);
-        if (quest) {
+        if (quest && !quest.objectiveDone) {
           quest.bountySpawned = false;
         }
       }
@@ -211,10 +205,11 @@ function handlePlayerDeath(
     return true;
   });
 
-  // Clear hostile projectiles, disarm armed mines near respawn, and pause ambient spawns
-  state.projectiles = state.projectiles.filter((p) => p.fromPlayer);
+  state.projectiles = state.projectiles.filter(
+    (p) => p.fromPlayer || p.fromFriendlyPlanet,
+  );
   for (const m of state.mines ?? []) {
-    if (m.armed && Math.hypot(m.x - respawnX, m.y - respawnY) <= 550) {
+    if (m.owner !== 'player' && m.armed && Math.hypot(m.x - respawnX, m.y - respawnY) <= 550) {
       m.armed = false;
       m.fuseTimer = m.maxFuse;
     }
@@ -236,15 +231,13 @@ function handlePlayerDeath(
 function spawnEnemyDrops(
   state: GameState,
   enemy: EnemyShip,
-  killer: PlayerShip,
   rng: SeededRng,
   nextId: (p: string) => string,
 ): void {
-  const faction = FACTIONS[killer.faction];
   const baseCredits =
     enemy.kind === 'bounty'
-      ? Math.round((85 + enemy.tier * 45) * faction.bountyRewardMult)
-      : Math.round(22 + enemy.tier * 18);
+      ? Math.round(90 + enemy.tier * 48)
+      : Math.round(24 + enemy.tier * 18);
 
   const a1 = rng.range(0, Math.PI * 2);
   state.lootDrops.push({
@@ -257,26 +250,26 @@ function spawnEnemyDrops(
     credits: baseCredits,
   });
 
-  // Cargo / stolen cargo drops
   let droppedCargo = false;
-  for (const resId of RESOURCE_LIST) {
-    const qty = enemy.stolenCargo[resId] ?? 0;
-    if (qty > 0) {
-      droppedCargo = true;
-      const a = rng.range(0, Math.PI * 2);
-      state.lootDrops.push({
-        id: nextId('loot'),
-        x: enemy.x,
-        y: enemy.y,
-        vx: Math.cos(a) * 55,
-        vy: Math.sin(a) * 55,
-        ttl: 70,
-        resource: { id: resId, amount: qty },
-      });
-    }
+  for (const entry of enemy.stolenCargo ?? []) {
+    if (entry.amount <= 0) continue;
+    droppedCargo = true;
+    const a = rng.range(0, Math.PI * 2);
+    state.lootDrops.push({
+      id: nextId('loot'),
+      x: enemy.x,
+      y: enemy.y,
+      vx: Math.cos(a) * 55,
+      vy: Math.sin(a) * 55,
+      ttl: 70,
+      resource: {
+        id: entry.id,
+        quality: entry.quality ?? qualityForRing(enemy.tier),
+        amount: entry.amount,
+      },
+    });
   }
 
-  // Random cargo drop from smugglers/bandits if none carried
   if (enemy.kind === 'smuggler' && rng.next() < 0.65) {
     const a = rng.range(0, Math.PI * 2);
     state.lootDrops.push({
@@ -288,7 +281,7 @@ function spawnEnemyDrops(
       ttl: 65,
       resource: { id: 'contraband', amount: rng.int(1, 2) },
     });
-  } else if (!droppedCargo && rng.next() < 0.4) {
+  } else if (!droppedCargo && rng.next() < 0.42) {
     const res: ResourceId = rng.pick(['silica', 'helium', 'alloys']);
     const a = rng.range(0, Math.PI * 2);
     state.lootDrops.push({
@@ -298,11 +291,10 @@ function spawnEnemyDrops(
       vx: Math.cos(a) * 45,
       vy: Math.sin(a) * 45,
       ttl: 65,
-      resource: { id: res, amount: rng.int(1, 2) },
+      resource: { id: res, quality: qualityForRing(enemy.tier), amount: rng.int(1, 2) },
     });
   }
 
-  // Ship part drop chance
   const partChance =
     enemy.kind === 'bounty'
       ? 0.9
@@ -316,7 +308,7 @@ function spawnEnemyDrops(
       rng,
       nextId('part'),
       enemy.tier,
-      faction.lootRarityBonus + (enemy.kind === 'bounty' ? 0.25 : 0),
+      enemy.kind === 'bounty' ? 0.28 : 0.05,
     );
     const a = rng.range(0, Math.PI * 2);
     state.lootDrops.push({
@@ -353,7 +345,7 @@ function tickMercenaryHeat(
   for (const player of Object.values(state.players)) {
     if (!player.alive) continue;
 
-    if (!player.extractingPlanetId && player.mercenaryHeat > 0) {
+    if (player.mercenaryHeat > 0) {
       player.mercenaryHeat = Math.max(0, player.mercenaryHeat - 0.04 * dt);
     }
 
@@ -362,7 +354,7 @@ function tickMercenaryHeat(
 
     const nearDefendedColony = state.planets.some(
       (p) =>
-        p.owner === player.faction &&
+        p.owner === 'player' &&
         (p.defenseLevel ?? 0) >= 1 &&
         Math.hypot(player.x - p.x, player.y - p.y) <= p.orbitRadius * 1.4,
     );
@@ -418,7 +410,7 @@ function tickMercenaryHeat(
             tier,
             homeX: player.x,
             homeY: player.y,
-            stolenCargo: { alloys: rng.int(1, 2) },
+            stolenCargo: [{ id: 'alloys', quality: qualityForRing(tier), amount: rng.int(1, 2) }],
           }),
         );
       }
@@ -442,29 +434,27 @@ function maintainAmbientEnemies(
   rng: SeededRng,
   nextId: (p: string) => string,
 ): void {
-  if (state.enemies.length >= 24) return;
+  const nonDefenseCount = state.enemies.filter((e) => e.kind !== 'defense_ship').length;
+  if (nonDefenseCount >= 22) return;
   state.patrolSpawnCooldown -= dt;
   if (state.patrolSpawnCooldown > 0) return;
 
-  state.patrolSpawnCooldown = state.enemies.length < 18 ? 5 : 9;
+  state.patrolSpawnCooldown = nonDefenseCount < 16 ? 5 : 9;
 
-  // Occasionally reinforce an unguarded rival planet
-  const rivalPlanets = state.planets.filter((p) => {
-    if (p.owner === 'neutral' || p.owner === 'bandit') return false;
-    const isPlayerFaction = Object.values(state.players).some(
-      (pl) => pl.faction === p.owner,
-    );
-    if (isPlayerFaction || p.defenseHp <= 0) return false;
+  // Occasionally reinforce an unguarded Raider Holdout planet
+  const holdoutPlanets = state.planets.filter((p) => {
+    if (p.owner !== 'bandit' || p.defenseHp <= 0) return false;
     const nearPatrol = state.enemies.some(
       (e) =>
         e.kind === 'patrol' &&
+        e.faction === 'bandit' &&
         Math.hypot(e.homeX - p.x, e.homeY - p.y) < 200,
     );
     return !nearPatrol;
   });
 
-  if (rivalPlanets.length > 0 && rng.next() < 0.35) {
-    const p = rng.pick(rivalPlanets);
+  if (holdoutPlanets.length > 0 && rng.next() < 0.35) {
+    const p = rng.pick(holdoutPlanets);
     const nearPl = findNearestPlayer(state, p.x, p.y);
     if (!nearPl || nearPl.dist > 600) {
       const a = rng.range(0, Math.PI * 2);
@@ -473,9 +463,9 @@ function maintainAmbientEnemies(
       state.enemies.push(
         createEnemyShip({
           id: nextId('enemy'),
-          name: `${FACTIONS[p.owner as FactionId].name.split(' ')[0]} Patrol`,
+          name: 'Raider Garrison',
           kind: 'patrol',
-          faction: p.owner,
+          faction: 'bandit',
           disposition: 'hostile',
           provoked: false,
           x: p.x + Math.cos(a) * (p.orbitRadius + 55),
@@ -491,16 +481,16 @@ function maintainAmbientEnemies(
           tier: p.ring,
           homeX: p.x,
           homeY: p.y,
-          stolenCargo: { alloys: rng.int(1, 2) },
+          stolenCargo: [{ id: 'alloys', quality: qualityForRing(p.ring), amount: rng.int(1, 2) }],
         }),
       );
       return;
     }
   }
 
-  const localPlayer = state.players[state.localPlayerId];
-  const playerFaction = localPlayer?.faction ?? 'solstice';
-  const friendlyCount = state.enemies.filter((e) => e.disposition === 'friendly').length;
+  const friendlyCount = state.enemies.filter(
+    (e) => e.disposition === 'friendly' && e.kind !== 'defense_ship',
+  ).length;
   const neutralCount = state.enemies.filter((e) => e.disposition === 'neutral').length;
 
   const ring = rng.int(1, 4);
@@ -514,10 +504,10 @@ function maintainAmbientEnemies(
   const nearPl = findNearestPlayer(state, x, y);
   if (nearPl && nearPl.dist < 620) return;
 
-  if (friendlyCount < 4) {
+  if (friendlyCount < 3) {
     const isPatrol = rng.next() < 0.45;
     const dest = pickRandomPort(state, rng);
-    const factionShort = FACTIONS[playerFaction].name.split(' ')[0];
+    const factionShort = state.playerFaction.name.split(' ')[0] || 'Frontier';
     const hp = isPatrol ? 95 + ring * 20 : 80 + ring * 18;
     const maxShield = isPatrol ? 30 + ring * 8 : 20 + ring * 5;
     state.enemies.push(
@@ -525,7 +515,7 @@ function maintainAmbientEnemies(
         id: nextId('enemy'),
         name: isPatrol ? `${factionShort} Cruiser` : `${factionShort} Freighter`,
         kind: isPatrol ? 'patrol' : 'trader',
-        faction: playerFaction,
+        faction: 'player',
         disposition: 'friendly',
         provoked: false,
         contrabandScanner: isPatrol ? true : rng.next() < 0.35,
@@ -544,9 +534,13 @@ function maintainAmbientEnemies(
         homeY: y,
         destX: dest.x,
         destY: dest.y,
-        stolenCargo: {
-          [rng.pick(['silica', 'helium', 'alloys'] as const)]: rng.int(2, 4),
-        },
+        stolenCargo: [
+          {
+            id: rng.pick(['silica', 'helium', 'alloys'] as const),
+            quality: qualityForRing(ring),
+            amount: rng.int(2, 4),
+          },
+        ],
       }),
     );
     return;
@@ -579,9 +573,13 @@ function maintainAmbientEnemies(
         homeY: y,
         destX: dest.x,
         destY: dest.y,
-        stolenCargo: {
-          [rng.pick(['silica', 'helium', 'biospice', 'aether', 'alloys'] as const)]: rng.int(2, 4),
-        },
+        stolenCargo: [
+          {
+            id: rng.pick(['silica', 'helium', 'biospice', 'aether', 'alloys'] as const),
+            quality: qualityForRing(ring),
+            amount: rng.int(2, 4),
+          },
+        ],
       }),
     );
     return;
@@ -598,7 +596,7 @@ function maintainAmbientEnemies(
     return;
   }
 
-  if (classRoll < 0.34 && state.enemies.length <= 21) {
+  if (classRoll < 0.34 && nonDefenseCount <= 19) {
     state.enemies.push(...createPackSquad(rng, nextId, ring, x, y, dest, 3));
     return;
   }
@@ -645,8 +643,14 @@ function maintainAmbientEnemies(
       destX: dest.x,
       destY: dest.y,
       stolenCargo: isSmuggler
-        ? { contraband: rng.int(1, 2) }
-        : { [rng.pick(['silica', 'helium', 'alloys'] as const)]: rng.int(1, 3) },
+        ? [{ id: 'contraband', amount: rng.int(1, 2) }]
+        : [
+            {
+              id: rng.pick(['silica', 'helium', 'alloys'] as const),
+              quality: qualityForRing(ring),
+              amount: rng.int(1, 3),
+            },
+          ],
     }),
   );
 }
@@ -683,15 +687,11 @@ function checkBreakableParts(
     const scatterAngle = rng.range(0, Math.PI * 2);
 
     if (rng.next() < 0.38) {
-      const localPlayer = state.players[state.localPlayerId];
-      const factionBonus = localPlayer
-        ? FACTIONS[localPlayer.faction].lootRarityBonus
-        : 0;
       const salvagePart = generateShipPart(
         rng,
         nextId('part'),
         enemy.tier,
-        factionBonus + 0.15,
+        0.15,
         undefined,
         rng.next() < 0.5 ? 'rare' : undefined,
       );
@@ -712,7 +712,7 @@ function checkBreakableParts(
         vx: Math.cos(scatterAngle) * 52,
         vy: Math.sin(scatterAngle) * 52,
         ttl: 70,
-        resource: { id: 'alloys', amount: rng.int(1, 2) },
+        resource: { id: 'alloys', quality: 'high', amount: rng.int(1, 2) },
       });
     }
 
@@ -734,7 +734,7 @@ function detonateMine(
   emit: (ev: Omit<GameEvent, 'id' | 'time'>) => void,
 ): void {
   const players = Object.values(state.players);
-  const isFriendly = players.some((pl) => pl.faction === mine.owner);
+  const isFriendly = mine.owner === 'player';
 
   emit({
     kind: 'alert',
@@ -745,9 +745,7 @@ function detonateMine(
   });
 
   if (isFriendly) {
-    const ownerPlayer =
-      players.find((pl) => pl.faction === mine.owner) ??
-      state.players[state.localPlayerId];
+    const ownerPlayer = state.players[state.localPlayerId] ?? players[0];
     for (const enemy of state.enemies) {
       if (enemy.hp <= 0 || enemy.disposition !== 'hostile') continue;
       if (Math.hypot(enemy.x - mine.x, enemy.y - mine.y) <= mine.blastRadius) {
@@ -765,8 +763,8 @@ function detonateMine(
         if (enemy.hp <= 0) {
           if (ownerPlayer) {
             ownerPlayer.stats.enemiesDestroyed += 1;
-            spawnEnemyDrops(state, enemy, ownerPlayer, rng, nextId);
-            onEnemyKilledForQuest(state, enemy, ownerPlayer, rng, nextId, emit);
+            spawnEnemyDrops(state, enemy, rng, nextId);
+            onEnemyKilledForQuest(state, enemy, emit);
           }
           emit({
             kind: 'combat',
@@ -816,10 +814,8 @@ function tickMines(
     const planet = planetById.get(mine.planetId);
     if (!planet) continue;
 
-    const isFriendly = players.some((pl) => pl.faction === mine.owner);
-
-    // If a hostile/hazard mine's parent planet is now owned by a player faction, remove it
-    if (!isFriendly && players.some((pl) => pl.faction === planet.owner)) {
+    const isFriendly = mine.owner === 'player';
+    if (!isFriendly && planet.owner === 'player') {
       continue;
     }
 
@@ -866,10 +862,9 @@ function tickMines(
 
   state.mines = remainingMines;
 
-  // Slowly replenish mines on rival planets (defenseHp > 0) and Level 3 friendly colonies (defenseLevel >= 3)
   for (const planet of state.planets) {
-    if (planet.owner === 'neutral' || planet.owner === 'bandit') continue;
-    const isPlayerOwned = players.some((pl) => pl.faction === planet.owner);
+    if (planet.owner === 'neutral') continue;
+    const isPlayerOwned = planet.owner === 'player';
     const eligible = isPlayerOwned
       ? (planet.defenseLevel ?? 0) >= 3 && planet.defenseHp > 0
       : planet.defenseHp > 0;
@@ -897,6 +892,79 @@ function tickMines(
   }
 }
 
+function findDefenseShipTarget(
+  state: GameState,
+  ship: EnemyShip,
+  homePlanet: Planet | undefined,
+): EnemyShip | null {
+  const hx = homePlanet ? homePlanet.x : ship.homeX;
+  const hy = homePlanet ? homePlanet.y : ship.homeY;
+  const isHeavy = (homePlanet?.defenseLevel ?? 0) >= 4;
+  const routeAssistRange = isHeavy ? 2400 : 1650;
+
+  // Priority 1: Route raiders on routes connected to homePlanet (or within routeAssistRange)
+  const connectedDisruptedRouteIds = new Set<string>();
+  for (const r of state.routes) {
+    if (!r.active || !r.disrupted) continue;
+    if (
+      r.fromPlanetId === ship.homePlanetId ||
+      r.toPlanetId === ship.homePlanetId
+    ) {
+      connectedDisruptedRouteIds.add(r.id);
+    }
+  }
+
+  let bestRaider: EnemyShip | null = null;
+  let bestRaiderDist = Infinity;
+  for (const e of state.enemies) {
+    if (e.hp <= 0 || e.disposition !== 'hostile' || !e.routeRaidId) continue;
+    const isConnected = connectedDisruptedRouteIds.has(e.routeRaidId);
+    const distFromHome = Math.hypot(e.x - hx, e.y - hy);
+    if (isConnected || distFromHome <= routeAssistRange) {
+      const d = Math.hypot(e.x - ship.x, e.y - ship.y);
+      const priorityScore = isConnected ? d * 0.5 : d;
+      if (priorityScore < bestRaiderDist) {
+        bestRaiderDist = priorityScore;
+        bestRaider = e;
+      }
+    }
+  }
+  if (bestRaider) return bestRaider;
+
+  // Priority 2: Hostiles threatening the local player near this colony
+  const localPlayer = state.players[state.localPlayerId];
+  if (localPlayer && localPlayer.alive) {
+    const playerDistFromHome = Math.hypot(localPlayer.x - hx, localPlayer.y - hy);
+    if (playerDistFromHome <= (isHeavy ? 1350 : 950)) {
+      let nearestToPlayer: EnemyShip | null = null;
+      let bestP = 520;
+      for (const e of state.enemies) {
+        if (e.hp <= 0 || e.disposition !== 'hostile') continue;
+        const d = Math.hypot(e.x - localPlayer.x, e.y - localPlayer.y);
+        if (d < bestP) {
+          bestP = d;
+          nearestToPlayer = e;
+        }
+      }
+      if (nearestToPlayer) return nearestToPlayer;
+    }
+  }
+
+  // Priority 3: Any hostile approaching the colony
+  const patrolRadius = (homePlanet?.orbitRadius ?? 120) * (isHeavy ? 4.2 : 3.4);
+  let nearestThreat: EnemyShip | null = null;
+  let bestThreatDist = patrolRadius;
+  for (const e of state.enemies) {
+    if (e.hp <= 0 || e.disposition !== 'hostile') continue;
+    const dHome = Math.hypot(e.x - hx, e.y - hy);
+    if (dHome <= bestThreatDist) {
+      bestThreatDist = dHome;
+      nearestThreat = e;
+    }
+  }
+  return nearestThreat;
+}
+
 export function tickCombat(
   state: GameState,
   dt: number,
@@ -905,13 +973,13 @@ export function tickCombat(
   emit: (ev: Omit<GameEvent, 'id' | 'time'>) => void,
 ): void {
   const players = Object.values(state.players);
+  const planetById = new Map(state.planets.map((p) => [p.id, p]));
 
   // 1. Player movement, regen, and smart auto-fire
   for (const player of players) {
     if (!player.alive) continue;
 
     const stats = computeShipStats(player, state.unlockedTechs);
-    const faction = FACTIONS[player.faction];
 
     player.hp = Math.min(stats.maxHp, player.hp);
     player.shield = Math.min(stats.maxShield, player.shield);
@@ -949,7 +1017,6 @@ export function tickCombat(
       player.angle = lerpAngle(player.angle, desiredAngle, 12 * dt);
     }
 
-    // Soft world boundary clamp
     const distFromOrigin = Math.hypot(player.x, player.y);
     if (distFromOrigin > state.worldRadius) {
       const scale = state.worldRadius / distFromOrigin;
@@ -964,10 +1031,8 @@ export function tickCombat(
       }
     }
 
-    // Reveal fog-of-war around player
     revealFogAt(state, player.x, player.y, stats.scanRadius);
 
-    // Shield & hull regeneration
     player.shieldCooldown = Math.max(0, player.shieldCooldown - dt);
     if (player.shieldCooldown <= 0 && player.shield < stats.maxShield) {
       player.shield = Math.min(stats.maxShield, player.shield + 8 * dt);
@@ -976,7 +1041,6 @@ export function tickCombat(
       player.hp = Math.min(stats.maxHp, player.hp + stats.hullRegen * dt);
     }
 
-    // Smart Auto-Fire
     while (player.weaponCooldowns.length < stats.weapons.length) {
       player.weaponCooldowns.push(0);
     }
@@ -991,18 +1055,23 @@ export function tickCombat(
       const range = weapon.stats.range ?? arch.range;
       const fireRate = weapon.stats.fireRate ?? arch.baseRate;
       const projSpeed = weapon.stats.projectileSpeed ?? arch.speed;
-      const dmg = (weapon.stats.damage ?? arch.baseDamage) * faction.weaponDamageMult;
+      const dmg = weapon.stats.damage ?? arch.baseDamage;
 
-      // Pick target: focused enemy first, then nearest enemy, then hostile planet turret
       let targetX: number | null = null;
       let targetY: number | null = null;
       let targetId: string | undefined;
 
       if (player.input.focusEnemyId) {
         const focused = state.enemies.find(
-          (e) => e.id === player.input.focusEnemyId && e.hp > 0,
+          (e) =>
+            e.id === player.input.focusEnemyId &&
+            e.hp > 0 &&
+            e.kind !== 'defense_ship',
         );
-        if (focused && Math.hypot(focused.x - player.x, focused.y - player.y) <= range * 1.15) {
+        if (
+          focused &&
+          Math.hypot(focused.x - player.x, focused.y - player.y) <= range * 1.15
+        ) {
           targetX = focused.x;
           targetY = focused.y;
           targetId = focused.id;
@@ -1013,7 +1082,7 @@ export function tickCombat(
         let nearestEnemy: EnemyShip | null = null;
         let nearestDist = range;
         for (const e of state.enemies) {
-          if (e.hp <= 0) continue;
+          if (e.hp <= 0 || e.kind === 'defense_ship') continue;
           if (
             e.disposition !== 'hostile' &&
             !e.provoked &&
@@ -1038,7 +1107,7 @@ export function tickCombat(
         let nearestPlanet: Planet | null = null;
         let nearestDist = range + 45;
         for (const p of state.planets) {
-          if (p.owner === 'neutral' || p.owner === player.faction || p.defenseHp <= 0) {
+          if (p.owner !== 'bandit' || p.defenseHp <= 0) {
             continue;
           }
           const d = Math.hypot(p.x - player.x, p.y - player.y) - p.radius;
@@ -1065,7 +1134,7 @@ export function tickCombat(
               id: nextId('proj'),
               ownerId: player.id,
               fromPlayer: true,
-              faction: player.faction,
+              faction: 'player',
               archetype: 'flak',
               x: player.x + Math.cos(a) * 16,
               y: player.y + Math.sin(a) * 16,
@@ -1080,7 +1149,7 @@ export function tickCombat(
             id: nextId('proj'),
             ownerId: player.id,
             fromPlayer: true,
-            faction: player.faction,
+            faction: 'player',
             archetype: archKey,
             x: player.x + Math.cos(aim) * 16,
             y: player.y + Math.sin(aim) * 16,
@@ -1106,17 +1175,16 @@ export function tickCombat(
     }
   }
 
-  // 2. Rival & friendly planet orbital defense turrets
+  // 2. Raider Holdout & friendly planet orbital defense turrets
   for (const planet of state.planets) {
-    if (planet.owner === 'neutral' || planet.owner === 'bandit' || planet.defenseHp <= 0) {
+    if (planet.owner === 'neutral' || planet.defenseHp <= 0) {
       continue;
     }
     planet.turretCooldown = Math.max(0, planet.turretCooldown - dt);
     if (planet.turretCooldown > 0) continue;
 
-    const isPlayerOwned = players.some((pl) => pl.faction === planet.owner);
-    if (!isPlayerOwned) {
-      const target = findNearestPlayer(state, planet.x, planet.y, planet.owner);
+    if (planet.owner === 'bandit') {
+      const target = findNearestPlayer(state, planet.x, planet.y, 'bandit');
       if (target && target.dist <= planet.orbitRadius * 1.45) {
         const aim = Math.atan2(
           target.player.y - planet.y,
@@ -1127,7 +1195,7 @@ export function tickCombat(
           id: nextId('proj'),
           ownerId: planet.id,
           fromPlayer: false,
-          faction: planet.owner,
+          faction: 'bandit',
           archetype: 'pulse',
           x: planet.x + Math.cos(aim) * (planet.radius + 6),
           y: planet.y + Math.sin(aim) * (planet.radius + 6),
@@ -1138,7 +1206,7 @@ export function tickCombat(
         });
         planet.turretCooldown = 1.15;
       }
-    } else if ((planet.defenseLevel ?? 0) > 0) {
+    } else if (planet.owner === 'player' && (planet.defenseLevel ?? 0) > 0) {
       const spec = PLANET_DEFENSE_LEVELS[planet.defenseLevel];
       if (!spec || spec.bolts <= 0) continue;
       const hasColDef = state.unlockedTechs.includes('col_defense');
@@ -1172,7 +1240,7 @@ export function tickCombat(
             ownerId: planet.id,
             fromPlayer: false,
             fromFriendlyPlanet: true,
-            faction: planet.owner,
+            faction: 'player',
             archetype: 'pulse',
             x: planet.x + Math.cos(a) * (planet.radius + 8),
             y: planet.y + Math.sin(a) * (planet.radius + 8),
@@ -1191,7 +1259,7 @@ export function tickCombat(
     players.reduce((sum, p) => sum + p.stats.deaths, 0);
   const enemyLoopStartDeaths = getTotalDeaths();
 
-  // 3. Ship AI (contraband scan, visibility/lose-interest, pack cohesion, AoE shields)
+  // 3. Ship AI (friendly defense ships, ambient ships, hostiles)
   for (const enemy of state.enemies) {
     if (enemy.hp <= 0) continue;
     if (getTotalDeaths() > enemyLoopStartDeaths && !state.enemies.includes(enemy)) {
@@ -1212,7 +1280,85 @@ export function tickCombat(
       );
     }
 
-    // Contraband detection for friendly scanners
+    // 3A. Friendly Planetary Defense Spaceship AI (protects routes, player, and colony)
+    if (enemy.kind === 'defense_ship') {
+      const homePlanet = enemy.homePlanetId
+        ? planetById.get(enemy.homePlanetId)
+        : undefined;
+      const target = findDefenseShipTarget(state, enemy, homePlanet);
+      let desiredVx = 0;
+      let desiredVy = 0;
+
+      if (target) {
+        const dx = target.x - enemy.x;
+        const dy = target.y - enemy.y;
+        const d = Math.max(1, Math.hypot(dx, dy));
+        const aimAngle = Math.atan2(dy, dx);
+        enemy.angle = lerpAngle(enemy.angle, aimAngle, 9 * dt);
+        enemy.aiState = 'chasing';
+
+        const idealDist = enemy.range * 0.68;
+        if (d > idealDist + 20) {
+          desiredVx = (dx / d) * enemy.speed;
+          desiredVy = (dy / d) * enemy.speed;
+        } else if (d < idealDist - 35) {
+          desiredVx = -(dx / d) * enemy.speed * 0.55;
+          desiredVy = -(dy / d) * enemy.speed * 0.55;
+        } else {
+          desiredVx = (-dy / d) * enemy.speed * 0.7;
+          desiredVy = (dx / d) * enemy.speed * 0.7;
+        }
+
+        if (d <= enemy.range && enemy.fireCooldown <= 0) {
+          const arch = enemy.weaponArchetype ?? 'pulse';
+          const pSpeed = arch === 'missile' ? 420 : arch === 'rail' ? 820 : 580;
+          state.projectiles.push({
+            id: nextId('proj'),
+            ownerId: enemy.id,
+            fromPlayer: false,
+            fromFriendlyPlanet: true,
+            faction: 'player',
+            archetype: arch,
+            x: enemy.x + Math.cos(aimAngle) * 14,
+            y: enemy.y + Math.sin(aimAngle) * 14,
+            vx: Math.cos(aimAngle) * pSpeed,
+            vy: Math.sin(aimAngle) * pSpeed,
+            damage: enemy.damage,
+            ttl: (enemy.range * 1.25) / pSpeed,
+            targetId: arch === 'missile' ? target.id : undefined,
+          });
+          enemy.fireCooldown = 1 / Math.max(0.4, enemy.fireRate);
+        }
+      } else {
+        // Patrol smoothly around home colony
+        enemy.aiState = 'patrol';
+        const hx = homePlanet ? homePlanet.x : enemy.homeX;
+        const hy = homePlanet ? homePlanet.y : enemy.homeY;
+        const patrolR = (homePlanet?.orbitRadius ?? 110) + 42;
+        const dx = enemy.x - hx;
+        const dy = enemy.y - hy;
+        const dist = Math.hypot(dx, dy);
+        if (dist > patrolR + 65) {
+          const toHome = Math.atan2(hy - enemy.y, hx - enemy.x);
+          desiredVx = Math.cos(toHome) * enemy.speed * 0.75;
+          desiredVy = Math.sin(toHome) * enemy.speed * 0.75;
+          enemy.angle = lerpAngle(enemy.angle, toHome, 5 * dt);
+        } else {
+          const orbitAngle = Math.atan2(dy, dx) + Math.PI * 0.5;
+          desiredVx = Math.cos(orbitAngle) * enemy.speed * 0.5;
+          desiredVy = Math.sin(orbitAngle) * enemy.speed * 0.5;
+          enemy.angle = lerpAngle(enemy.angle, orbitAngle, 5 * dt);
+        }
+      }
+
+      enemy.vx += (desiredVx - enemy.vx) * Math.min(1, 6 * dt);
+      enemy.vy += (desiredVy - enemy.vy) * Math.min(1, 6 * dt);
+      enemy.x += enemy.vx * dt;
+      enemy.y += enemy.vy * dt;
+      continue;
+    }
+
+    // 3B. Contraband detection for friendly scanners
     if (
       enemy.disposition === 'friendly' &&
       enemy.contrabandScanner &&
@@ -1243,7 +1389,6 @@ export function tickCombat(
     let desiredVy = 0;
 
     if (enemy.disposition !== 'hostile' && !enemy.provoked) {
-      // Friendly / neutral vessels meander peacefully between ports and never shoot player
       if (
         enemy.destX === undefined ||
         enemy.destY === undefined ||
@@ -1266,6 +1411,16 @@ export function tickCombat(
         enemy.y,
         enemy.kind === 'patrol' && !enemy.provoked ? enemy.faction : undefined,
       );
+
+      // Also check if a friendly defense ship is engaging this hostile
+      let nearestDefenseShip: { ship: EnemyShip; dist: number } | null = null;
+      for (const other of state.enemies) {
+        if (other.kind !== 'defense_ship' || other.hp <= 0) continue;
+        const dd = Math.hypot(other.x - enemy.x, other.y - enemy.y);
+        if (dd <= enemy.range * 1.15 && (!nearestDefenseShip || dd < nearestDefenseShip.dist)) {
+          nearestDefenseShip = { ship: other, dist: dd };
+        }
+      }
 
       const visionR = nearest
         ? getEffectiveVisionRadius(enemy, nearest.player, state.unlockedTechs)
@@ -1328,6 +1483,32 @@ export function tickCombat(
                 mate.loseInterestTimer = 0;
               }
             }
+          }
+        } else if (nearestDefenseShip) {
+          // Return fire at nearby defense ship
+          const dx = nearestDefenseShip.ship.x - enemy.x;
+          const dy = nearestDefenseShip.ship.y - enemy.y;
+          const d = Math.max(1, nearestDefenseShip.dist);
+          const aimAngle = Math.atan2(dy, dx);
+          enemy.angle = lerpAngle(enemy.angle, aimAngle, 6 * dt);
+          desiredVx = (-dy / d) * enemy.speed * 0.55;
+          desiredVy = (dx / d) * enemy.speed * 0.55;
+          if (d <= enemy.range && enemy.fireCooldown <= 0) {
+            const pSpeed = 480 + enemy.tier * 20;
+            state.projectiles.push({
+              id: nextId('proj'),
+              ownerId: enemy.id,
+              fromPlayer: false,
+              faction: enemy.faction,
+              archetype: 'pulse',
+              x: enemy.x + Math.cos(aimAngle) * 14,
+              y: enemy.y + Math.sin(aimAngle) * 14,
+              vx: Math.cos(aimAngle) * pSpeed,
+              vy: Math.sin(aimAngle) * pSpeed,
+              damage: enemy.damage,
+              ttl: (enemy.range * 1.15) / pSpeed,
+            });
+            enemy.fireCooldown = 1 / Math.max(0.3, enemy.fireRate);
           }
         } else {
           if (enemy.destX !== undefined && enemy.destY !== undefined) {
@@ -1550,12 +1731,11 @@ export function tickCombat(
   let clearedHostileOnDeath = false;
   const activeProjectiles: Projectile[] = [];
   for (const proj of state.projectiles) {
-    if (clearedHostileOnDeath && !proj.fromPlayer) continue;
+    if (clearedHostileOnDeath && !proj.fromPlayer && !proj.fromFriendlyPlanet) continue;
 
     proj.ttl -= dt;
     if (proj.ttl <= 0) continue;
 
-    // Homing for missiles (player/friendly-planet -> enemy; enemy -> player)
     if (proj.archetype === 'missile' && proj.targetId) {
       let targetPos: { x: number; y: number } | undefined;
       let turnRate = 6.5 * dt;
@@ -1589,7 +1769,7 @@ export function tickCombat(
     if (proj.fromPlayer || proj.fromFriendlyPlanet) {
       const shooterPlayer = proj.fromPlayer ? state.players[proj.ownerId] : undefined;
       for (const enemy of state.enemies) {
-        if (enemy.hp <= 0) continue;
+        if (enemy.hp <= 0 || enemy.kind === 'defense_ship') continue;
         if (
           enemy.disposition !== 'hostile' &&
           !(
@@ -1638,12 +1818,11 @@ export function tickCombat(
           if (enemy.hp <= 0) {
             const killer = proj.fromPlayer
               ? (state.players[proj.ownerId] ?? state.players[state.localPlayerId])
-              : (players.find((pl) => pl.faction === proj.faction) ??
-                state.players[state.localPlayerId]);
+              : state.players[state.localPlayerId];
             if (killer) {
               killer.stats.enemiesDestroyed += 1;
-              spawnEnemyDrops(state, enemy, killer, rng, nextId);
-              onEnemyKilledForQuest(state, enemy, killer, rng, nextId, emit);
+              spawnEnemyDrops(state, enemy, rng, nextId);
+              onEnemyKilledForQuest(state, enemy, emit);
             }
             emit({
               kind: 'combat',
@@ -1668,8 +1847,7 @@ export function tickCombat(
       if (!consumed && proj.fromPlayer && state.mines) {
         for (let mi = state.mines.length - 1; mi >= 0; mi--) {
           const mine = state.mines[mi];
-          const isFriendlyMine = players.some((pl) => pl.faction === mine.owner);
-          if (isFriendlyMine) continue;
+          if (mine.owner === 'player') continue;
           if (Math.hypot(proj.x - mine.x, proj.y - mine.y) <= 18) {
             consumed = true;
             mine.hp -= proj.damage;
@@ -1692,11 +1870,7 @@ export function tickCombat(
 
       if (!consumed && proj.fromPlayer) {
         for (const planet of state.planets) {
-          if (
-            planet.owner === 'neutral' ||
-            planet.owner === proj.faction ||
-            planet.defenseHp <= 0
-          ) {
+          if (planet.owner !== 'bandit' || planet.defenseHp <= 0) {
             continue;
           }
           if (Math.hypot(proj.x - planet.x, proj.y - planet.y) <= planet.radius + 8) {
@@ -1705,7 +1879,7 @@ export function tickCombat(
             if (planet.defenseHp <= 0) {
               emit({
                 kind: 'colony',
-                text: `${planet.name} orbital defenses neutralized! Ready for colonization.`,
+                text: `${planet.name} raider defenses neutralized! Ready for colonization.`,
                 sfx: 'explode',
                 worldX: planet.x,
                 worldY: planet.y,
@@ -1716,7 +1890,7 @@ export function tickCombat(
         }
       }
     } else {
-      // Enemy or rival turret projectile
+      // Hostile projectile -> check players AND friendly planetary defense ships
       const shooter = state.enemies.find((e) => e.id === proj.ownerId);
       for (const player of players) {
         if (!player.alive) continue;
@@ -1749,17 +1923,46 @@ export function tickCombat(
           break;
         }
       }
+
+      if (!consumed) {
+        for (const defShip of state.enemies) {
+          if (defShip.kind !== 'defense_ship' || defShip.hp <= 0) continue;
+          if (Math.hypot(proj.x - defShip.x, proj.y - defShip.y) <= 18) {
+            consumed = true;
+            defShip.shieldCooldown = 4.0;
+            let rem = proj.damage;
+            if (defShip.shield > 0) {
+              const absorbed = Math.min(defShip.shield, rem);
+              defShip.shield -= absorbed;
+              rem -= absorbed;
+            }
+            if (rem > 0) {
+              defShip.hp -= rem;
+            }
+            if (defShip.hp <= 0) {
+              emit({
+                kind: 'alert',
+                text: `${defShip.name} destroyed! Colony hangar preparing replacement.`,
+                sfx: 'explode',
+                worldX: defShip.x,
+                worldY: defShip.y,
+              });
+            }
+            break;
+          }
+        }
+      }
     }
 
     if (getTotalDeaths() > prevProjDeaths) {
       prevProjDeaths = getTotalDeaths();
       clearedHostileOnDeath = true;
       for (let ai = activeProjectiles.length - 1; ai >= 0; ai--) {
-        if (!activeProjectiles[ai].fromPlayer) {
+        if (!activeProjectiles[ai].fromPlayer && !activeProjectiles[ai].fromFriendlyPlanet) {
           activeProjectiles.splice(ai, 1);
         }
       }
-      if (!proj.fromPlayer) continue;
+      if (!proj.fromPlayer && !proj.fromFriendlyPlanet) continue;
     }
 
     if (!consumed) {
@@ -1771,10 +1974,10 @@ export function tickCombat(
   // 5. Orbital proximity mines
   tickMines(state, dt, rng, nextId, emit);
 
-  // Prune destroyed enemies
+  // Prune destroyed ships
   state.enemies = state.enemies.filter((e) => e.hp > 0);
 
-  // 5. Loot drops: magnetic pull & collection
+  // 6. Loot drops: magnetic pull & collection
   const remainingLoot: LootDrop[] = [];
   for (const drop of state.lootDrops) {
     drop.ttl -= dt;
@@ -1821,15 +2024,18 @@ export function tickCombat(
         const stats = computeShipStats(pl, state.unlockedTechs);
         const space = Math.max(0, stats.cargoCapacity - getCargoUsed(pl.cargo));
         if (space <= 0) {
-          // Leave drop in space if cargo full
           remainingLoot.push(drop);
           continue;
         }
         const take = Math.min(drop.resource.amount, space);
-        pl.cargo[drop.resource.id] = (pl.cargo[drop.resource.id] ?? 0) + take;
+        const q = drop.resource.quality ?? 'normal';
+        addCargo(pl.cargo, drop.resource.id, take, q);
+        const qTag = RESOURCES[drop.resource.id].rated
+          ? ` [${QUALITY_META[q].short}]`
+          : '';
         emit({
           kind: 'loot',
-          text: `Collected +${take} ${drop.resource.id.toUpperCase()}.`,
+          text: `Collected +${take} ${RESOURCES[drop.resource.id].short}${qTag}.`,
           sfx: 'loot',
           worldX: drop.x,
           worldY: drop.y,
@@ -1842,7 +2048,7 @@ export function tickCombat(
   }
   state.lootDrops = remainingLoot;
 
-  // 6. Mercenary ambush system & ambient ship spawning
+  // 7. Mercenary ambush system & ambient ship spawning
   tickMercenaryHeat(state, dt, rng, nextId, emit);
   maintainAmbientEnemies(state, dt, rng, nextId);
 }

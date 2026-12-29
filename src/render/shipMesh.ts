@@ -1,8 +1,6 @@
 import * as THREE from 'three';
-import { FACTIONS } from '../core/constants';
 import type {
   EnemyShip,
-  FactionId,
   PlayerShip,
   RouteKind,
   ShipPart,
@@ -60,13 +58,13 @@ function makeRectMesh(
   return mesh;
 }
 
-export function getLoadoutSignature(player: PlayerShip): string {
+export function getLoadoutSignature(player: PlayerShip, accentHex = 0xe8a863): string {
   const slotSig = (parts: (ShipPart | null)[]): string =>
     parts
       .map((p) => (p ? `${p.id}:${p.weaponArchetype ?? ''}:${p.tier}:${p.rarity}` : '-'))
       .join('|');
   return [
-    player.faction,
+    accentHex.toString(16),
     slotSig(player.loadout.weapon),
     slotSig(player.loadout.storage),
     slotSig(player.loadout.thruster),
@@ -122,11 +120,11 @@ function createThrusterFlame(x: number, y: number, scale = 1): THREE.Mesh {
 
 /**
  * Builds a crisp lo-fi top-down player ship oriented along +X (matching Math.atan2(vy, vx)).
- * Visually reflects faction accent + equipped weapon, storage, thruster, hull, and utility parts.
+ * Visually reflects custom faction accent + equipped weapon, storage, thruster, hull, and utility parts.
  */
-export function buildPlayerShipGroup(player: PlayerShip): THREE.Group {
+export function buildPlayerShipGroup(player: PlayerShip, accentHex = 0xe8a863): THREE.Group {
   const group = new THREE.Group();
-  const factionHex = FACTIONS[player.faction].accentHex;
+  const factionHex = accentHex;
   const cream = 0xf2e7d3;
   const slateDark = 0x262b3d;
   const slateMid = 0x3b4359;
@@ -317,19 +315,76 @@ export function buildPlayerShipGroup(player: PlayerShip): THREE.Group {
     group.add(dish);
   }
 
-  group.userData.loadoutSignature = getLoadoutSignature(player);
+  group.userData.loadoutSignature = getLoadoutSignature(player, accentHex);
   group.userData.thrusterFlames = thrusterFlames;
   group.userData.shieldRing = shieldRing;
   return group;
 }
 
 /**
- * Builds distinct readable enemy silhouettes oriented along +X.
+ * Builds distinct readable enemy & allied defense ship silhouettes oriented along +X.
  */
-export function buildEnemyShipGroup(enemy: EnemyShip): THREE.Group {
+export function buildEnemyShipGroup(enemy: EnemyShip, playerAccentHex = 0xe8a863): THREE.Group {
   const group = new THREE.Group();
 
-  if (enemy.enemyClass === 'scout') {
+  if (enemy.kind === 'defense_ship') {
+    // Sleek allied planetary defense interceptor / escort frigate in player's custom faction color
+    const isHeavy = enemy.tier >= 3;
+    const scale = isHeavy ? 1.16 : 0.96;
+    group.scale.setScalar(scale);
+
+    group.add(
+      makeShapeMesh(
+        [
+          [16, 0],
+          [6, 6.5],
+          [-3, 13.5],
+          [-11, 11.5],
+          [-8, 3.5],
+          [-12, 0],
+          [-8, -3.5],
+          [-11, -11.5],
+          [-3, -13.5],
+          [6, -6.5],
+        ],
+        0x2a3347,
+        0
+      )
+    );
+    group.add(
+      makeShapeMesh(
+        [
+          [14, 0],
+          [5, 4.0],
+          [-8, 4.5],
+          [-9, 0],
+          [-8, -4.5],
+          [5, -4.0],
+        ],
+        0xf2e7d3,
+        0.15
+      )
+    );
+    // Custom faction wing stripes & nose trim
+    group.add(makeRectMesh(8.5, 2.8, playerAccentHex, -2.5, 8.6, 0.22));
+    group.add(makeRectMesh(8.5, 2.8, playerAccentHex, -2.5, -8.6, 0.22));
+    group.add(makeRectMesh(6.0, 2.4, playerAccentHex, 6.8, 0, 0.24));
+    group.add(makeRectMesh(3.4, 2.0, 0x88b7c4, 1.5, 0, 0.28));
+    group.add(createThrusterFlame(-11.8, 3.4, 0.78));
+    group.add(createThrusterFlame(-11.8, -3.4, 0.78));
+
+    const friendlyGeo = new THREE.RingGeometry(16.6, 18.2, 32);
+    const friendlyMat = new THREE.MeshBasicMaterial({
+      color: playerAccentHex,
+      transparent: true,
+      opacity: 0.52,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const friendlyRing = new THREE.Mesh(friendlyGeo, friendlyMat);
+    friendlyRing.position.z = -0.2;
+    group.add(friendlyRing);
+  } else if (enemy.enemyClass === 'scout') {
     // Compact, sharp dart/needle silhouette (~0.75x size) in dark rust + bright amber nose + fast thruster flame
     group.add(
       makeShapeMesh(
@@ -618,10 +673,13 @@ export function buildEnemyShipGroup(enemy: EnemyShip): THREE.Group {
     group.add(makeRectMesh(6.5, 3.2, 0xf2e7d3, 1.5, 0, 0.25));
     group.add(createThrusterFlame(-8.5, 0, 0.7));
   } else if (enemy.kind === 'patrol') {
-    // Angular faction corvette
-    const isValidFaction =
-      enemy.faction === 'solstice' || enemy.faction === 'meridian' || enemy.faction === 'vesper';
-    const accent = isValidFaction ? FACTIONS[enemy.faction as FactionId].accentHex : 0x88b7c4;
+    // Angular corvette
+    const accent =
+      enemy.faction === 'player'
+        ? playerAccentHex
+        : enemy.faction === 'bandit'
+          ? 0xd46b54
+          : 0x88b7c4;
 
     group.add(
       makeShapeMesh(

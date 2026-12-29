@@ -1,8 +1,9 @@
 import './styles/main.css';
 
 import { LoFiAudio } from './audio/LoFiAudio';
+import { createPlayerFaction } from './core/constants';
 import { clearGameState, hasSavedGame, loadGameState, saveGameState } from './core/storage';
-import type { FactionId, GameEvent, GameState } from './core/types';
+import type { GameEvent, GameState, PlayerFaction } from './core/types';
 import { InputController } from './input/InputController';
 import { LocalTransport } from './net/LocalTransport';
 import { SceneRenderer } from './render/SceneRenderer';
@@ -27,7 +28,7 @@ const SHEET_TITLES: Record<SheetId, string> = {
   ship: 'Ship Loadout & Loot',
   routes: 'Trade & Supply Routes',
   tech: 'Technology Trees',
-  quests: 'Quests & Bounties',
+  quests: 'Active Quest Log',
   dock: 'Port & Colony Control',
 };
 
@@ -93,7 +94,10 @@ class SundriftApp {
     this.renderer = new SceneRenderer(canvasHost);
 
     // Initialize an idle background galaxy so the start screen floats over live warm dusk space
-    const previewState = createInitialGameState('solstice', 4219);
+    const previewState = createInitialGameState(
+      createPlayerFaction('Solar Vanguard', 'sunburst'),
+      4219,
+    );
     previewState.paused = true;
     this.transport = new LocalTransport(previewState);
 
@@ -120,6 +124,17 @@ class SundriftApp {
           if (orbit && orbit.kind === 'planet') {
             this.transport.sendCommand({
               type: 'launch_probe',
+              playerId: this.transport.localPlayerId,
+              planetId: orbit.id,
+            });
+          }
+          return;
+        }
+        if (action === 'extract') {
+          const orbit = this.hud.getNearestOrbitLocation(this.transport.getState());
+          if (orbit && orbit.kind === 'planet' && orbit.planet?.owner === 'player') {
+            this.transport.sendCommand({
+              type: 'extract_colony_cargo',
               playerId: this.transport.localPlayerId,
               planetId: orbit.id,
             });
@@ -257,7 +272,7 @@ class SundriftApp {
     this.transport.setPaused(true);
 
     this.hud.showStartScreen(hasSavedGame(), {
-      onNewGame: (faction: FactionId) => this.startNewCampaign(faction),
+      onNewGame: (playerFaction: PlayerFaction) => this.startNewCampaign(playerFaction),
       onContinue: () => this.continueSavedCampaign(),
       canInstallPwa: this.deferredPwaPrompt !== null,
       onInstallPwa: () => {
@@ -266,11 +281,11 @@ class SundriftApp {
     });
   }
 
-  private startNewCampaign(faction: FactionId): void {
+  private startNewCampaign(playerFaction: PlayerFaction): void {
     this.audio.unlock();
     clearGameState();
     const seed = Math.floor(Date.now() % 1_000_000) || 1337;
-    const state = createInitialGameState(faction, seed);
+    const state = createInitialGameState(playerFaction, seed);
     state.paused = false;
 
     this.deathModalShown = false;
@@ -289,7 +304,7 @@ class SundriftApp {
     this.audio.unlock();
     const saved = loadGameState();
     if (!saved) {
-      this.startNewCampaign('solstice');
+      this.startNewCampaign(createPlayerFaction('Solar Vanguard', 'sunburst'));
       return;
     }
     saved.paused = false;
@@ -346,7 +361,9 @@ class SundriftApp {
     this.activeSheet = sheet;
     if (sheet === 'dock') {
       this.dockLocationId =
-        locationId ?? this.hud.getNearestOrbitLocation(this.transport.getState())?.id ?? null;
+        locationId ??
+        this.hud.getNearestOrbitLocation(this.transport.getState())?.id ??
+        null;
       if (!this.dockLocationId) {
         this.activeSheet = null;
         return;
@@ -435,10 +452,11 @@ class SundriftApp {
     const worldPos = this.renderer.screenToWorld(clientX, clientY);
     const state = this.transport.getState();
 
-    // 1. Tap any ship within 68 world units
+    // 1. Tap any non-defense ship within 68 world units
     let pickedShip: (typeof state.enemies)[number] | null = null;
     let bestShipDist = 68;
     for (const ship of state.enemies) {
+      if (ship.kind === 'defense_ship') continue;
       const d = Math.hypot(ship.x - worldPos.x, ship.y - worldPos.y);
       if (d < bestShipDist) {
         bestShipDist = d;
@@ -459,7 +477,7 @@ class SundriftApp {
       return;
     }
 
-    // 2. Otherwise check active non-disrupted routes (courier within 58 or lane segment within 26)
+    // 2. Otherwise check active non-disrupted routes
     let pickedRouteId: string | null = null;
     let bestScore = Infinity;
     for (const route of state.routes) {
@@ -473,7 +491,14 @@ class SundriftApp {
       const toLoc = getLocationById(state, route.toPlanetId);
       const segDist =
         fromLoc && toLoc
-          ? distPointToSegment(worldPos.x, worldPos.y, fromLoc.x, fromLoc.y, toLoc.x, toLoc.y)
+          ? distPointToSegment(
+              worldPos.x,
+              worldPos.y,
+              fromLoc.x,
+              fromLoc.y,
+              toLoc.x,
+              toLoc.y,
+            )
           : Infinity;
 
       if (courierDist <= 58 || segDist <= 26) {
@@ -523,6 +548,8 @@ class SundriftApp {
           this.renderer.triggerHitShake(4);
         } else if (ev.sfx === 'probe') {
           this.renderer.spawnSonarRing(ev.worldX, ev.worldY, 150, 0x7ea88e);
+        } else if (ev.sfx === 'extract') {
+          this.renderer.spawnSonarRing(ev.worldX, ev.worldY, 120, 0xe8a863);
         } else if (ev.sfx === 'warp') {
           this.renderer.spawnSonarRing(ev.worldX, ev.worldY, 130, 0xe8a863);
         } else if (ev.sfx === 'loot') {
@@ -539,7 +566,11 @@ class SundriftApp {
     const player = state.players[state.localPlayerId];
     if (!player) return;
 
-    if ((player.deathModalPending || player.lastDeathLostCargo) && !this.deathModalShown && !this.modalOpen) {
+    if (
+      (player.deathModalPending || player.lastDeathLostCargo) &&
+      !this.deathModalShown &&
+      !this.modalOpen
+    ) {
       this.deathModalShown = true;
       this.closeSheet();
       this.modalOpen = true;
@@ -557,7 +588,12 @@ class SundriftApp {
       return;
     }
 
-    if (state.victoryAchieved && !state.victoryDismissed && !this.victoryModalShown && !this.modalOpen) {
+    if (
+      state.victoryAchieved &&
+      !state.victoryDismissed &&
+      !this.victoryModalShown &&
+      !this.modalOpen
+    ) {
       this.victoryModalShown = true;
       this.closeSheet();
       this.modalOpen = true;
@@ -566,6 +602,7 @@ class SundriftApp {
       const activeRoutes = state.routes.filter((r) => r.ownerId === player.id).length;
       this.hud.showVictoryModal(
         player,
+        state.playerFaction,
         state.elapsed,
         activeRoutes,
         () => {
@@ -585,7 +622,6 @@ class SundriftApp {
 
     const state = this.transport.getState();
 
-    // Clear focusEnemyId if enemy died
     if (this.focusEnemyId && !state.enemies.some((e) => e.id === this.focusEnemyId)) {
       this.focusEnemyId = null;
     }

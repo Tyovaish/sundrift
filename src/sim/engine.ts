@@ -1,6 +1,5 @@
 import { SeededRng } from '../core/rng';
 import type {
-  FactionId,
   GameCommand,
   GameEvent,
   GameState,
@@ -9,33 +8,35 @@ import type {
   PlayerShip,
 } from '../core/types';
 import {
-  assimilatePlanet,
   checkVictory,
-  collectColonyStockpile,
   colonizePlanet,
+  craftEquipmentBox,
+  depositColonyCargo,
+  extractColonyCargo,
   launchProbe,
+  payColonyDebt,
   setColonyFocus,
-  stripMinePlanet,
+  setHarvestResource,
   tickColonies,
   tickProbes,
   upgradeColony,
+  upgradeEquipmentAtColony,
   upgradePlanetDefense,
 } from './colonies';
 import { tickCombat } from './combat';
 import {
+  exchangeRelicsForRp,
   executeTrade,
   getLocationById,
   sellAllCargo,
-  tickOrbitalExtraction,
 } from './economy';
 import { createPlayerShip, revealFogAt } from './galaxyGen';
 import { canEquipPart, computeShipStats } from './lootGen';
 import {
-  acceptQuest,
-  refreshAvailableQuests,
+  acceptPlanetQuest,
+  claimPlanetQuest,
   tickQuests,
   trackQuest,
-  tryCompleteDeliveryAt,
 } from './quests';
 import {
   attackRouteCourier,
@@ -44,11 +45,7 @@ import {
   escortClearRaid,
   tickRoutes,
 } from './routes';
-import {
-  buildRelayBeacon,
-  relayWarp,
-  unlockTech,
-} from './techTree';
+import { buildRelayBeacon, relayWarp, unlockTech } from './techTree';
 
 export class GameEngine {
   private state: GameState;
@@ -81,16 +78,12 @@ export class GameEngine {
     };
   }
 
-  addRemotePlayer(
-    playerId: PlayerId,
-    callsign: string,
-    faction: FactionId,
-  ): PlayerShip {
+  addRemotePlayer(playerId: PlayerId, callsign: string): PlayerShip {
     const existing = this.state.players[playerId];
     if (existing) return existing;
 
     const home =
-      this.state.planets.find((p) => p.owner === faction) ??
+      this.state.planets.find((p) => p.owner === 'player') ??
       this.state.stations[0] ??
       this.state.planets[0];
 
@@ -105,13 +98,11 @@ export class GameEngine {
     const ship = createPlayerShip(
       playerId,
       callsign,
-      faction,
       spawnX,
       spawnY,
       this.state.unlockedTechs,
     );
 
-    // Ensure loadout slot lengths match already-unlocked techs
     const stats = computeShipStats(ship, this.state.unlockedTechs);
     while (ship.loadout.weapon.length < stats.weaponSlots) {
       ship.loadout.weapon.push(null);
@@ -150,7 +141,7 @@ export class GameEngine {
 
       case 'attack_ship': {
         const ship = this.state.enemies.find(
-          (e) => e.id === cmd.shipId && e.hp > 0,
+          (e) => e.id === cmd.shipId && e.hp > 0 && e.kind !== 'defense_ship',
         );
         if (ship) {
           ship.provoked = true;
@@ -191,12 +182,24 @@ export class GameEngine {
       }
 
       case 'colonize_planet': {
-        colonizePlanet(this.state, player, cmd.planetId, cmd.focus, emit);
+        colonizePlanet(
+          this.state,
+          player,
+          cmd.planetId,
+          cmd.focus,
+          cmd.harvestResource,
+          emit,
+        );
         break;
       }
 
       case 'set_colony_focus': {
         setColonyFocus(this.state, player, cmd.planetId, cmd.focus, emit);
+        break;
+      }
+
+      case 'set_harvest_resource': {
+        setHarvestResource(this.state, player, cmd.planetId, cmd.resourceId, emit);
         break;
       }
 
@@ -217,23 +220,50 @@ export class GameEngine {
         break;
       }
 
-      case 'strip_mine': {
-        stripMinePlanet(this.state, player, cmd.planetId, emit);
+      case 'pay_colony_debt': {
+        payColonyDebt(this.state, player, cmd.planetId, emit);
         break;
       }
 
-      case 'assimilate_planet': {
-        assimilatePlanet(this.state, player, cmd.planetId, emit);
+      case 'extract_colony_cargo': {
+        extractColonyCargo(this.state, player, cmd.planetId, emit);
         break;
       }
 
-      case 'collect_stockpile': {
-        collectColonyStockpile(this.state, player, cmd.planetId, emit);
+      case 'deposit_colony_cargo': {
+        depositColonyCargo(
+          this.state,
+          player,
+          cmd.planetId,
+          cmd.resourceId,
+          cmd.quality,
+          cmd.amount,
+          emit,
+        );
+        break;
+      }
+
+      case 'craft_equipment_box': {
+        craftEquipmentBox(
+          this.state,
+          player,
+          cmd.planetId,
+          cmd.quality,
+          cmd.useQuantumRelic,
+          this.rng,
+          this.nextId,
+          emit,
+        );
+        break;
+      }
+
+      case 'upgrade_equipment': {
+        upgradeEquipmentAtColony(this.state, player, cmd.planetId, cmd.partId, emit);
         break;
       }
 
       case 'trade_resource': {
-        const ok = executeTrade(
+        executeTrade(
           this.state,
           player,
           cmd.locationId,
@@ -241,22 +271,18 @@ export class GameEngine {
           cmd.amount,
           cmd.action,
           emit,
+          cmd.quality,
         );
-        if (ok) {
-          tryCompleteDeliveryAt(
-            this.state,
-            player,
-            cmd.locationId,
-            this.rng,
-            this.nextId,
-            emit,
-          );
-        }
         break;
       }
 
       case 'sell_all_cargo': {
         sellAllCargo(this.state, player, cmd.locationId, emit);
+        break;
+      }
+
+      case 'exchange_relics_for_rp': {
+        exchangeRelicsForRp(this.state, player, cmd.locationId, cmd.amount, emit);
         break;
       }
 
@@ -267,12 +293,7 @@ export class GameEngine {
         if (Math.hypot(player.x - loc.x, player.y - loc.y) > loc.orbitRadius + 55) {
           break;
         }
-        if (
-          'biome' in loc &&
-          loc.owner !== 'neutral' &&
-          loc.owner !== player.faction &&
-          loc.defenseHp > 0
-        ) {
+        if ('biome' in loc && loc.owner === 'bandit' && loc.defenseHp > 0) {
           break;
         }
         const stats = computeShipStats(player, this.state.unlockedTechs);
@@ -328,7 +349,6 @@ export class GameEngine {
         }
 
         const stats = computeShipStats(player, this.state.unlockedTechs);
-
         const maxSlots =
           part.slot === 'weapon'
             ? stats.weaponSlots
@@ -416,12 +436,7 @@ export class GameEngine {
         if (Math.hypot(player.x - loc.x, player.y - loc.y) > loc.orbitRadius + 55) {
           break;
         }
-        if (
-          'biome' in loc &&
-          loc.owner !== 'neutral' &&
-          loc.owner !== player.faction &&
-          loc.defenseHp > 0
-        ) {
+        if ('biome' in loc && loc.owner === 'bandit' && loc.defenseHp > 0) {
           break;
         }
         const idx = loc.shopParts.findIndex((p) => p.id === cmd.partId);
@@ -452,6 +467,7 @@ export class GameEngine {
           cmd.resourceId,
           this.nextId,
           emit,
+          cmd.quality,
         );
         break;
       }
@@ -481,22 +497,25 @@ export class GameEngine {
         break;
       }
 
-      case 'accept_quest': {
-        acceptQuest(this.state, cmd.questId, emit);
+      case 'accept_planet_quest': {
+        acceptPlanetQuest(this.state, player, cmd.planetId, emit);
+        break;
+      }
+
+      case 'claim_planet_quest': {
+        claimPlanetQuest(
+          this.state,
+          player,
+          cmd.planetId,
+          this.rng,
+          this.nextId,
+          emit,
+        );
         break;
       }
 
       case 'track_quest': {
         trackQuest(this.state, cmd.questId);
-        break;
-      }
-
-      case 'refresh_quests': {
-        refreshAvailableQuests(this.state, this.rng, this.nextId);
-        emit({
-          kind: 'quest',
-          text: 'Contract board refreshed.',
-        });
         break;
       }
 
@@ -529,11 +548,6 @@ export class GameEngine {
     this.state.elapsed += dt;
 
     tickCombat(this.state, dt, this.rng, this.nextId, emit);
-
-    for (const player of Object.values(this.state.players)) {
-      tickOrbitalExtraction(this.state, player, dt, emit);
-    }
-
     tickProbes(this.state, dt, this.nextId, this.rng, emit);
     tickColonies(this.state, dt, this.nextId, this.rng, emit);
     tickRoutes(this.state, dt, this.nextId, this.rng, emit);

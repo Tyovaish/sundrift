@@ -1,19 +1,54 @@
 export type PlayerId = string;
 
-export type FactionId = 'solstice' | 'meridian' | 'vesper';
+export type FactionIconId = 'sunburst' | 'compass' | 'anvil' | 'phoenix';
 
-export type OwnerFactionId = FactionId | 'neutral' | 'bandit';
+export interface PlayerFaction {
+  name: string;
+  iconId: FactionIconId;
+  color: string;
+  accentHex: number;
+}
 
-export type ResourceId =
-  | 'silica'
-  | 'helium'
-  | 'aether'
-  | 'biospice'
-  | 'alloys'
-  | 'relics'
-  | 'contraband';
+export type OwnerFactionId = 'player' | 'neutral' | 'bandit';
 
-export type ColonyFocus = 'extraction' | 'refining' | 'science' | 'manufacturing';
+export type ResourceQuality = 'low' | 'normal' | 'high';
+
+export type RawResourceId = 'silica' | 'helium' | 'aether' | 'biospice';
+
+export type RatedResourceId = RawResourceId | 'alloys';
+
+export type UnratedResourceId = 'relics' | 'contraband';
+
+export type ResourceId = RatedResourceId | UnratedResourceId;
+
+export interface QualityBuckets {
+  low: number;
+  normal: number;
+  high: number;
+}
+
+export interface CargoManifest {
+  silica: QualityBuckets;
+  helium: QualityBuckets;
+  aether: QualityBuckets;
+  biospice: QualityBuckets;
+  alloys: QualityBuckets;
+  relics: number;
+  contraband: number;
+}
+
+export interface CargoEntry {
+  id: ResourceId;
+  quality?: ResourceQuality;
+  amount: number;
+}
+
+export interface ResourceDeposit {
+  probability: number; // 0.25..0.95 chance to generate per harvest tick
+  purity: ResourceQuality;
+}
+
+export type ColonyFocus = 'harvesting' | 'refining' | 'science' | 'manufacturing';
 
 export type BiomeType = 'terracotta' | 'amber_gas' | 'sage_bio' | 'dusk_ice' | 'basalt';
 
@@ -100,7 +135,7 @@ export interface ComputedShipStats {
 export interface PlayerShip {
   id: PlayerId;
   callsign: string;
-  faction: FactionId;
+  faction: OwnerFactionId;
   x: number;
   y: number;
   vx: number;
@@ -112,17 +147,17 @@ export interface PlayerShip {
   fuel: number;
   credits: number;
   researchPoints: number;
-  cargo: Record<ResourceId, number>;
+  cargo: CargoManifest;
   loadout: EquippedLoadout;
   inventory: ShipPart[];
   input: ShipInputState;
   weaponCooldowns: number[];
-  extractingPlanetId: string | null; // active drive-by colony cargo pickup planet
+  extractingPlanetId: string | null;
   extractAccumulator: number;
-  mercenaryHeat: number; // 0..1 elevated by colony drive-by cargo pickups
+  mercenaryHeat: number; // 0..1 elevated by manual colony cargo pickups on undefended worlds
   alive: boolean;
   respawnTimer: number;
-  lastDeathLostCargo: Record<ResourceId, number> | null;
+  lastDeathLostCargo: CargoManifest | null;
   lastDeathLostEquipment: ShipPart[];
   deathModalPending: boolean;
   stats: {
@@ -147,20 +182,22 @@ export interface Planet {
   probed: boolean;
   owner: OwnerFactionId;
   focus: ColonyFocus;
+  harvestResource: RawResourceId;
   colonyTier: number; // 1..3
-  defenseLevel: number; // 0..3 per-planet defense investment
+  defenseLevel: number; // 0..4 per-planet defense investment (Lv 3-4 spawn defense ships)
   defenseHp: number;
   maxDefenseHp: number;
   turretCooldown: number;
   mineReplenishTimer: number;
+  defenseShipRespawnTimer: number;
   hasRelay: boolean;
-  assimilationProgress: number; // 0..100 for diplomatic conversion
-  stripMined: boolean;
-  richness: Record<'silica' | 'helium' | 'aether' | 'biospice', number>; // 0..1
-  stockpile: Record<ResourceId, number>;
+  deposits: Record<RawResourceId, ResourceDeposit>;
+  stockpile: CargoManifest;
   productionTimer: number;
-  craftTimer: number;
-  supplyBonus: number; // 0..2 boosted by Extraction->Refining->Manufacturing supply chain
+  refiningCycleCount: number;
+  upkeepTimer: number;
+  debt: number; // > 0 when colony defaulted to neutral; pay off to restart
+  supplyBonus: number; // 0..2 boosted by active inbound logistics routes
   shopParts: ShipPart[];
   hasRuins: boolean;
   ruinsClaimed: boolean;
@@ -180,7 +217,14 @@ export interface Station {
   shopParts: ShipPart[];
 }
 
-export type EnemyKind = 'bandit' | 'smuggler' | 'patrol' | 'bounty' | 'trader' | 'mercenary';
+export type EnemyKind =
+  | 'bandit'
+  | 'smuggler'
+  | 'patrol'
+  | 'bounty'
+  | 'trader'
+  | 'mercenary'
+  | 'defense_ship';
 
 export type EnemyClass = 'standard' | 'scout' | 'pack' | 'dreadnought';
 
@@ -212,6 +256,7 @@ export interface EnemyShip {
   loseInterestTimer: number;
   disengageCooldown: number;
   squadId?: string;
+  homePlanetId?: string;
   contrabandScanner?: boolean;
   contrabandAggro?: boolean;
   aoeShieldRadius?: number;
@@ -240,7 +285,7 @@ export interface EnemyShip {
   destY?: number;
   routeRaidId?: string;
   bountyQuestId?: string;
-  stolenCargo: Partial<Record<ResourceId, number>>;
+  stolenCargo: CargoEntry[];
 }
 
 export interface SpaceMine {
@@ -287,7 +332,7 @@ export interface LootDrop {
   ttl: number;
   credits?: number;
   part?: ShipPart;
-  resource?: { id: ResourceId; amount: number };
+  resource?: { id: ResourceId; quality?: ResourceQuality; amount: number };
 }
 
 export interface ProbeEntity {
@@ -310,6 +355,7 @@ export interface TradeRoute {
   fromPlanetId: string;
   toPlanetId: string;
   resourceId: ResourceId;
+  quality?: ResourceQuality;
   active: boolean;
   disrupted: boolean;
   disruptTimer: number;
@@ -318,24 +364,31 @@ export interface TradeRoute {
   totalGenerated: number;
 }
 
-export type QuestKind = 'delivery' | 'smuggle' | 'conquest' | 'bounty';
+export type PlanetQuestKind = 'deliver' | 'bounty' | 'probe' | 'smuggle' | 'clear_holdout';
+
+export type QuestStatus = 'available' | 'active' | 'ready_to_turn_in' | 'completed';
 
 export interface Quest {
   id: string;
-  kind: QuestKind;
+  planetId: string; // Quest-giver planet where you accept and fly back to claim reward
+  chainIndex: number; // 0..2
+  chainLength: number; // 3
+  isFinale: boolean;
+  kind: PlanetQuestKind;
   title: string;
   description: string;
-  targetPlanetId: string;
-  sourcePlanetId?: string;
+  targetPlanetId: string; // Objective planet (bounty spawn, probe target, or holdout to clear)
   resourceId?: ResourceId;
+  requiredQuality?: ResourceQuality;
   amountRequired?: number;
   bountyTargetName?: string;
   bountySpawned?: boolean;
+  objectiveDone: boolean;
   rewardCredits: number;
   rewardRp: number;
+  rewardRelics?: number;
   rewardPartRarity?: Rarity;
-  accepted: boolean;
-  completed: boolean;
+  status: QuestStatus;
   tracked: boolean;
 }
 
@@ -357,7 +410,17 @@ export interface GameEvent {
   time: number;
   kind: 'info' | 'loot' | 'alert' | 'quest' | 'combat' | 'colony' | 'warp';
   text: string;
-  sfx?: 'laser' | 'hit' | 'explode' | 'probe' | 'extract' | 'loot' | 'trade' | 'warp' | 'alert' | 'victory';
+  sfx?:
+    | 'laser'
+    | 'hit'
+    | 'explode'
+    | 'probe'
+    | 'extract'
+    | 'loot'
+    | 'trade'
+    | 'warp'
+    | 'alert'
+    | 'victory';
   worldX?: number;
   worldY?: number;
 }
@@ -375,6 +438,7 @@ export interface GameState {
   elapsed: number;
   paused: boolean;
   worldRadius: number;
+  playerFaction: PlayerFaction;
   localPlayerId: PlayerId;
   players: Record<PlayerId, PlayerShip>;
   planets: Planet[];
@@ -400,28 +464,67 @@ export type GameCommand =
   | { type: 'attack_ship'; playerId: PlayerId; shipId: string }
   | { type: 'attack_route'; playerId: PlayerId; routeId: string }
   | { type: 'launch_probe'; playerId: PlayerId; planetId: string }
-  | { type: 'colonize_planet'; playerId: PlayerId; planetId: string; focus: ColonyFocus }
+  | {
+      type: 'colonize_planet';
+      playerId: PlayerId;
+      planetId: string;
+      focus: ColonyFocus;
+      harvestResource?: RawResourceId;
+    }
   | { type: 'set_colony_focus'; playerId: PlayerId; planetId: string; focus: ColonyFocus }
+  | { type: 'set_harvest_resource'; playerId: PlayerId; planetId: string; resourceId: RawResourceId }
   | { type: 'upgrade_colony'; playerId: PlayerId; planetId: string }
   | { type: 'upgrade_planet_defense'; playerId: PlayerId; planetId: string }
-  | { type: 'strip_mine'; playerId: PlayerId; planetId: string }
-  | { type: 'assimilate_planet'; playerId: PlayerId; planetId: string }
-  | { type: 'collect_stockpile'; playerId: PlayerId; planetId: string }
-  | { type: 'trade_resource'; playerId: PlayerId; locationId: string; resourceId: ResourceId; amount: number; action: 'buy' | 'sell' }
+  | { type: 'pay_colony_debt'; playerId: PlayerId; planetId: string }
+  | { type: 'extract_colony_cargo'; playerId: PlayerId; planetId: string }
+  | {
+      type: 'deposit_colony_cargo';
+      playerId: PlayerId;
+      planetId: string;
+      resourceId: ResourceId;
+      quality?: ResourceQuality;
+      amount: number;
+    }
+  | {
+      type: 'craft_equipment_box';
+      playerId: PlayerId;
+      planetId: string;
+      quality: ResourceQuality;
+      useQuantumRelic: boolean;
+    }
+  | { type: 'upgrade_equipment'; playerId: PlayerId; planetId: string; partId: string }
+  | {
+      type: 'trade_resource';
+      playerId: PlayerId;
+      locationId: string;
+      resourceId: ResourceId;
+      quality?: ResourceQuality;
+      amount: number;
+      action: 'buy' | 'sell';
+    }
   | { type: 'sell_all_cargo'; playerId: PlayerId; locationId: string }
+  | { type: 'exchange_relics_for_rp'; playerId: PlayerId; locationId: string; amount: number }
   | { type: 'repair_ship'; playerId: PlayerId; locationId: string }
   | { type: 'equip_part'; playerId: PlayerId; partId: string; slotIndex?: number }
   | { type: 'unequip_part'; playerId: PlayerId; slot: PartSlotType; slotIndex: number }
   | { type: 'scrap_part'; playerId: PlayerId; partId: string }
   | { type: 'buy_shop_part'; playerId: PlayerId; locationId: string; partId: string }
-  | { type: 'create_route'; playerId: PlayerId; kind: RouteKind; fromPlanetId: string; toPlanetId: string; resourceId: ResourceId }
+  | {
+      type: 'create_route';
+      playerId: PlayerId;
+      kind: RouteKind;
+      fromPlanetId: string;
+      toPlanetId: string;
+      resourceId: ResourceId;
+      quality?: ResourceQuality;
+    }
   | { type: 'delete_route'; playerId: PlayerId; routeId: string }
   | { type: 'escort_clear_raid'; playerId: PlayerId; routeId: string }
   | { type: 'unlock_tech'; playerId: PlayerId; techId: string }
   | { type: 'build_relay'; playerId: PlayerId; planetId: string }
   | { type: 'relay_warp'; playerId: PlayerId; targetLocationId: string }
-  | { type: 'accept_quest'; playerId: PlayerId; questId: string }
+  | { type: 'accept_planet_quest'; playerId: PlayerId; planetId: string }
+  | { type: 'claim_planet_quest'; playerId: PlayerId; planetId: string }
   | { type: 'track_quest'; playerId: PlayerId; questId: string }
-  | { type: 'refresh_quests'; playerId: PlayerId }
   | { type: 'dismiss_death'; playerId: PlayerId }
   | { type: 'dismiss_victory'; playerId: PlayerId };

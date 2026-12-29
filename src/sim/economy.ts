@@ -1,6 +1,15 @@
 import {
-  FACTIONS,
-  RESOURCE_LIST,
+  addCargo,
+  getCargoUsed,
+  getResourceCount,
+  isRatedResource,
+  listCargoEntries,
+  QUALITY_META,
+  QUALITY_RANK,
+  QUANTUM_RELIC_RP_VALUE,
+  RATED_RESOURCES,
+  REFINING_MAX_QUALITY,
+  removeCargo,
   RESOURCES,
 } from '../core/constants';
 import type {
@@ -8,10 +17,12 @@ import type {
   GameState,
   Planet,
   PlayerShip,
+  RawResourceId,
   ResourceId,
+  ResourceQuality,
   Station,
 } from '../core/types';
-import { computeShipStats, getCargoUsed } from './lootGen';
+import { computeShipStats } from './lootGen';
 
 export function getLocationById(
   state: GameState,
@@ -24,8 +35,46 @@ export function getLocationById(
   return null;
 }
 
-function isPlanet(loc: Planet | Station): loc is Planet {
+export function isPlanetLocation(loc: Planet | Station): loc is Planet {
   return 'biome' in loc;
+}
+
+export function canBuyResourceAtPlanet(
+  planet: Planet,
+  resourceId: ResourceId,
+  quality: ResourceQuality = 'normal',
+): boolean {
+  const meta = RESOURCES[resourceId];
+  if (meta.contraband) return false;
+
+  if (planet.owner === 'neutral') {
+    // Neutral worlds allow buying native base resources at their designated deposit purity
+    if (!meta.raw) return false;
+    const deposit = planet.deposits[resourceId as RawResourceId];
+    return deposit ? deposit.purity === quality : false;
+  }
+
+  if (planet.owner !== 'player') return false;
+
+  switch (planet.focus) {
+    case 'harvesting': {
+      if (!meta.raw) return false;
+      const deposit = planet.deposits[resourceId as RawResourceId];
+      return deposit ? deposit.purity === quality : false;
+    }
+    case 'refining': {
+      if (resourceId !== 'alloys') return false;
+      const maxQ = REFINING_MAX_QUALITY[planet.colonyTier] ?? 'low';
+      return QUALITY_RANK[quality] <= QUALITY_RANK[maxQ];
+    }
+    case 'science': {
+      return resourceId === 'relics';
+    }
+    case 'manufacturing': {
+      // Manufacturing uses Equipment Loot Boxes & Equipment Upgrades rather than buying raw commodities
+      return false;
+    }
+  }
 }
 
 export function getResourcePrice(
@@ -34,125 +83,63 @@ export function getResourcePrice(
   resourceId: ResourceId,
   action: 'buy' | 'sell',
   player: PlayerShip,
+  quality: ResourceQuality = 'normal',
 ): number {
   const loc = getLocationById(state, locationId);
   const meta = RESOURCES[resourceId];
-  if (!loc) return meta.basePrice;
+  const qMult = meta.rated ? QUALITY_META[quality].priceMult : 1.0;
+  if (!loc) return Math.max(5, Math.round(meta.basePrice * qMult));
 
   const stats = computeShipStats(player, state.unlockedTechs);
-  const faction = FACTIONS[player.faction];
-
   let mult = 1.0;
 
-  if (!isPlanet(loc)) {
-    // Space Station pricing
+  if (!isPlanetLocation(loc)) {
+    // Space Station pricing (ONLY place to sell resources!)
     if (loc.isBlackMarket) {
       if (resourceId === 'contraband') {
-        mult = action === 'buy' ? 0.75 : 0.68;
+        mult = action === 'buy' ? 0.75 : 0.72;
       } else if (resourceId === 'relics') {
-        mult = action === 'buy' ? 1.15 : 1.08;
+        mult = action === 'buy' ? 1.2 : 1.05;
       } else if (resourceId === 'alloys') {
-        mult = action === 'buy' ? 1.12 : 1.02;
+        mult = action === 'buy' ? 1.15 : 1.0;
       } else {
-        mult = action === 'buy' ? 1.08 : 0.94;
+        mult = action === 'buy' ? 1.1 : 0.94;
       }
     } else {
-      // Legal Free Port / Trade Spire
+      // Trade Space Station
+      const ringBonus = (loc.ring - 1) * 0.05;
       if (resourceId === 'contraband') {
-        const ringBonus = 1.45 + (loc.ring - 1) * 0.14;
-        if (action === 'sell') {
-          mult = ringBonus * faction.contrabandProfitMult * (1 + stats.contrabandBonus);
-        } else {
-          // Legal ports don't subsidize contraband purchases
-          mult = ringBonus * 1.25;
-        }
-      } else if (resourceId === 'alloys' || resourceId === 'relics') {
-        mult = action === 'buy' ? 1.14 : 1.08 + (loc.ring - 1) * 0.04;
+        const base = 1.45 + (loc.ring - 1) * 0.14;
+        mult =
+          action === 'sell'
+            ? base * (1 + stats.contrabandBonus)
+            : base * 1.25;
+      } else if (resourceId === 'alloys') {
+        mult = action === 'buy' ? 1.18 : 1.08 + ringBonus;
+      } else if (resourceId === 'relics') {
+        mult = action === 'buy' ? 1.25 : 1.05 + ringBonus;
       } else {
-        mult = action === 'buy' ? 1.08 : 0.98 + (loc.ring - 1) * 0.03;
+        mult = action === 'buy' ? 1.12 : 1.0 + ringBonus;
       }
     }
   } else {
-    // Planet pricing by V2 ColonyFocus
-    const ringFactor = 1 + (loc.ring - 1) * 0.05;
-    switch (loc.focus) {
-      case 'extraction': {
-        if (meta.raw) {
-          mult = action === 'buy' ? 0.72 : 0.64;
-        } else if (resourceId === 'alloys') {
-          mult = action === 'sell' ? 1.38 * ringFactor : 1.48 * ringFactor;
-        } else if (resourceId === 'contraband') {
-          const base = 1.45 + (loc.ring - 1) * 0.12;
-          mult =
-            action === 'sell'
-              ? base * faction.contrabandProfitMult * (1 + stats.contrabandBonus)
-              : base * 1.25;
-        } else {
-          mult = action === 'buy' ? 1.12 : 1.0;
-        }
-        break;
-      }
-      case 'refining': {
-        if (meta.raw) {
-          mult = action === 'sell' ? 1.4 * ringFactor : 1.5 * ringFactor;
-        } else if (resourceId === 'alloys') {
-          mult = action === 'buy' ? 0.78 : 0.7;
-        } else if (resourceId === 'contraband') {
-          const base = 1.45 + (loc.ring - 1) * 0.12;
-          mult =
-            action === 'sell'
-              ? base * faction.contrabandProfitMult * (1 + stats.contrabandBonus)
-              : base * 1.25;
-        } else {
-          mult = action === 'buy' ? 1.1 : 0.98;
-        }
-        break;
-      }
-      case 'science': {
-        if (resourceId === 'aether') {
-          mult = action === 'sell' ? 1.44 * ringFactor : 1.54 * ringFactor;
-        } else if (resourceId === 'relics') {
-          mult = action === 'buy' ? 0.82 : 0.74;
-        } else if (resourceId === 'contraband') {
-          const base = 1.42 + (loc.ring - 1) * 0.1;
-          mult =
-            action === 'sell'
-              ? base * faction.contrabandProfitMult * (1 + stats.contrabandBonus)
-              : base * 1.25;
-        } else {
-          mult = action === 'buy' ? 1.1 : 0.98;
-        }
-        break;
-      }
-      case 'manufacturing': {
-        if (resourceId === 'alloys') {
-          mult = action === 'sell' ? 1.52 * ringFactor : 1.62 * ringFactor;
-        } else if (meta.raw) {
-          mult = action === 'sell' ? 1.15 * ringFactor : 1.24 * ringFactor;
-        } else if (resourceId === 'contraband') {
-          const base = 1.45 + (loc.ring - 1) * 0.14;
-          mult =
-            action === 'sell'
-              ? base * faction.contrabandProfitMult * (1 + stats.contrabandBonus)
-              : base * 1.25;
-        } else {
-          mult = action === 'buy' ? 1.12 : 1.02;
-        }
-        break;
-      }
-    }
-
-    // Friendly colony small trade margin bonus
-    if (loc.owner === player.faction) {
-      if (action === 'sell') {
-        mult *= 1.05;
-      } else {
-        mult *= 0.95;
-      }
+    // Planet Trade pricing (buy-only)
+    const ownedDiscount = loc.owner === 'player' ? 0.92 : 1.0;
+    if (loc.focus === 'harvesting' || loc.owner === 'neutral') {
+      mult =
+        meta.raw && loc.owner === 'player' && resourceId === loc.harvestResource
+          ? 0.8 * ownedDiscount
+          : 0.95 * ownedDiscount;
+    } else if (loc.focus === 'refining') {
+      mult = resourceId === 'alloys' ? 0.88 * ownedDiscount : 1.15;
+    } else if (loc.focus === 'science') {
+      mult = resourceId === 'relics' ? 1.15 * ownedDiscount : 1.15;
+    } else {
+      mult = 1.15;
     }
   }
 
-  return Math.max(5, Math.round(meta.basePrice * mult));
+  return Math.max(5, Math.round(meta.basePrice * qMult * mult));
 }
 
 function canDockAt(player: PlayerShip, loc: Planet | Station): boolean {
@@ -160,8 +147,8 @@ function canDockAt(player: PlayerShip, loc: Planet | Station): boolean {
   const dy = player.y - loc.y;
   const dist = Math.hypot(dx, dy);
   if (dist > loc.orbitRadius + 45) return false;
-  if (isPlanet(loc)) {
-    if (loc.owner !== 'neutral' && loc.owner !== player.faction && loc.defenseHp > 0) {
+  if (isPlanetLocation(loc)) {
+    if (loc.owner === 'bandit' && loc.defenseHp > 0) {
       return false;
     }
   }
@@ -176,6 +163,7 @@ export function executeTrade(
   amount: number,
   action: 'buy' | 'sell',
   emit: (ev: Omit<GameEvent, 'id' | 'time'>) => void,
+  quality: ResourceQuality = 'normal',
 ): boolean {
   if (!player.alive || amount <= 0) return false;
   const qty = Math.floor(amount);
@@ -184,20 +172,44 @@ export function executeTrade(
   const loc = getLocationById(state, locationId);
   if (!loc || !canDockAt(player, loc)) return false;
 
-  const unitPrice = getResourcePrice(state, locationId, resourceId, action, player);
-  const stats = computeShipStats(player, state.unlockedTechs);
+  const resolvedQuality: ResourceQuality = isRatedResource(resourceId)
+    ? quality
+    : 'normal';
 
-  if (action === 'buy') {
-    const cargoUsed = getCargoUsed(player.cargo);
-    if (cargoUsed + qty > stats.cargoCapacity) return false;
-    const totalCost = unitPrice * qty;
-    if (player.credits < totalCost) return false;
+  if (action === 'sell') {
+    // Rule: Resources can ONLY be sold at Trade Space Stations, never at planets
+    if (isPlanetLocation(loc)) return false;
 
-    player.credits -= totalCost;
-    player.cargo[resourceId] = (player.cargo[resourceId] ?? 0) + qty;
+    const held = getResourceCount(
+      player.cargo,
+      resourceId,
+      isRatedResource(resourceId) ? resolvedQuality : undefined,
+    );
+    if (held < qty) return false;
+
+    const unitPrice = getResourcePrice(
+      state,
+      locationId,
+      resourceId,
+      'sell',
+      player,
+      resolvedQuality,
+    );
+    const totalEarned = unitPrice * qty;
+    removeCargo(
+      player.cargo,
+      resourceId,
+      qty,
+      isRatedResource(resourceId) ? resolvedQuality : undefined,
+    );
+    player.credits += totalEarned;
+    player.stats.creditsEarned += totalEarned;
+    const qTag = isRatedResource(resourceId)
+      ? ` [${QUALITY_META[resolvedQuality].short}]`
+      : '';
     emit({
       kind: 'info',
-      text: `Bought ${qty} ${RESOURCES[resourceId].short} at ${loc.name} for ${totalCost} CR.`,
+      text: `Sold ${qty} ${RESOURCES[resourceId].short}${qTag} at ${loc.name} for +${totalEarned} CR.`,
       sfx: 'trade',
       worldX: loc.x,
       worldY: loc.y,
@@ -205,17 +217,41 @@ export function executeTrade(
     return true;
   }
 
-  // sell
-  const held = player.cargo[resourceId] ?? 0;
-  if (held < qty) return false;
+  // Buy
+  if (isPlanetLocation(loc)) {
+    if (!canBuyResourceAtPlanet(loc, resourceId, resolvedQuality)) {
+      return false;
+    }
+  } else {
+    // At space stations, only contraband at Black Market (or base fallback if needed)
+    if (resourceId === 'contraband' && !loc.isBlackMarket) {
+      return false;
+    }
+  }
 
-  const totalEarned = unitPrice * qty;
-  player.cargo[resourceId] = held - qty;
-  player.credits += totalEarned;
-  player.stats.creditsEarned += totalEarned;
+  const unitPrice = getResourcePrice(
+    state,
+    locationId,
+    resourceId,
+    'buy',
+    player,
+    resolvedQuality,
+  );
+  const stats = computeShipStats(player, state.unlockedTechs);
+  const cargoUsed = getCargoUsed(player.cargo);
+  if (cargoUsed + qty > stats.cargoCapacity) return false;
+
+  const totalCost = unitPrice * qty;
+  if (player.credits < totalCost) return false;
+
+  player.credits -= totalCost;
+  addCargo(player.cargo, resourceId, qty, resolvedQuality);
+  const qTag = isRatedResource(resourceId)
+    ? ` [${QUALITY_META[resolvedQuality].short}]`
+    : '';
   emit({
     kind: 'info',
-    text: `Sold ${qty} ${RESOURCES[resourceId].short} at ${loc.name} for +${totalEarned} CR.`,
+    text: `Bought ${qty} ${RESOURCES[resourceId].short}${qTag} at ${loc.name} for ${totalCost} CR.`,
     sfx: 'trade',
     worldX: loc.x,
     worldY: loc.y,
@@ -231,18 +267,30 @@ export function sellAllCargo(
 ): number {
   if (!player.alive) return 0;
   const loc = getLocationById(state, locationId);
-  if (!loc || !canDockAt(player, loc)) return 0;
+  // Rule: Selling cargo is ONLY allowed at Trade Space Stations
+  if (!loc || isPlanetLocation(loc) || !canDockAt(player, loc)) return 0;
 
   let totalEarned = 0;
   let totalUnits = 0;
 
-  for (const resId of RESOURCE_LIST) {
-    const qty = player.cargo[resId] ?? 0;
-    if (qty <= 0) continue;
-    const unitPrice = getResourcePrice(state, locationId, resId, 'sell', player);
-    totalEarned += unitPrice * qty;
-    totalUnits += qty;
-    player.cargo[resId] = 0;
+  for (const resId of RATED_RESOURCES) {
+    for (const q of ['low', 'normal', 'high'] as ResourceQuality[]) {
+      const qty = getResourceCount(player.cargo, resId, q);
+      if (qty <= 0) continue;
+      const unitPrice = getResourcePrice(state, locationId, resId, 'sell', player, q);
+      totalEarned += unitPrice * qty;
+      totalUnits += qty;
+      removeCargo(player.cargo, resId, qty, q);
+    }
+  }
+
+  // Also sell contraband (keep Quantum Relics so player can trade them for RP or colony/gear upgrades!)
+  const contrabandQty = player.cargo.contraband ?? 0;
+  if (contrabandQty > 0) {
+    const unitPrice = getResourcePrice(state, locationId, 'contraband', 'sell', player);
+    totalEarned += unitPrice * contrabandQty;
+    totalUnits += contrabandQty;
+    player.cargo.contraband = 0;
   }
 
   if (totalEarned > 0) {
@@ -260,86 +308,80 @@ export function sellAllCargo(
   return totalEarned;
 }
 
-export function tickOrbitalExtraction(
+export function exchangeRelicsForRp(
   state: GameState,
   player: PlayerShip,
-  dt: number,
+  locationId: string,
+  amount: number,
   emit: (ev: Omit<GameEvent, 'id' | 'time'>) => void,
-): void {
-  if (!player.alive) {
-    player.extractingPlanetId = null;
-    player.extractAccumulator = 0;
-    return;
+): number {
+  if (!player.alive || amount <= 0) return 0;
+  const loc = getLocationById(state, locationId);
+  if (!loc || isPlanetLocation(loc) || !canDockAt(player, loc)) return 0;
+
+  const held = player.cargo.relics ?? 0;
+  const qty = Math.min(held, Math.floor(amount));
+  if (qty <= 0) return 0;
+
+  player.cargo.relics = held - qty;
+  const rpGained = qty * QUANTUM_RELIC_RP_VALUE;
+  player.researchPoints += rpGained;
+
+  emit({
+    kind: 'colony',
+    text: `Traded ${qty} Quantum Relic${qty > 1 ? 's' : ''} at ${loc.name} for +${rpGained} RP.`,
+    sfx: 'probe',
+    worldX: loc.x,
+    worldY: loc.y,
+  });
+  return rpGained;
+}
+
+export interface StationCargoPreview {
+  totalSellValue: number;
+  relicsHeld: number;
+  relicRpValue: number;
+  items: Array<{
+    short: string;
+    qualityShort?: string;
+    qty: number;
+    unitPrice: number;
+  }>;
+}
+
+export function getStationCargoPreview(
+  state: GameState,
+  station: Station,
+  player: PlayerShip,
+): StationCargoPreview {
+  const entries = listCargoEntries(player.cargo);
+  let totalSellValue = 0;
+  const items: StationCargoPreview['items'] = [];
+
+  for (const entry of entries) {
+    if (entry.id === 'relics') continue;
+    const unitPrice = getResourcePrice(
+      state,
+      station.id,
+      entry.id,
+      'sell',
+      player,
+      entry.quality ?? 'normal',
+    );
+    totalSellValue += unitPrice * entry.amount;
+    items.push({
+      short: RESOURCES[entry.id].short,
+      qualityShort: entry.quality ? QUALITY_META[entry.quality].short : undefined,
+      qty: entry.amount,
+      unitPrice,
+    });
   }
 
-  const stats = computeShipStats(player, state.unlockedTechs);
-  const cargoUsed = getCargoUsed(player.cargo);
-  if (cargoUsed >= stats.cargoCapacity) {
-    player.extractingPlanetId = null;
-    player.extractAccumulator = 0;
-    return;
-  }
-
-  // Only owned colonies with stockpile > 0 allow drive-by cargo pickup
-  let targetPlanet: Planet | null = null;
-  for (const p of state.planets) {
-    if (p.owner !== player.faction) continue;
-    const dist = Math.hypot(player.x - p.x, player.y - p.y);
-    if (dist > p.orbitRadius * 1.18) continue;
-
-    const hasStock = RESOURCE_LIST.some((r) => (p.stockpile[r] ?? 0) > 0);
-    if (hasStock) {
-      targetPlanet = p;
-      break;
-    }
-  }
-
-  if (!targetPlanet) {
-    player.extractingPlanetId = null;
-    player.extractAccumulator = 0;
-    return;
-  }
-
-  const newlyEntered = player.extractingPlanetId !== targetPlanet.id;
-  if (newlyEntered) {
-    player.extractingPlanetId = targetPlanet.id;
-    player.extractAccumulator = 0;
-  }
-
-  player.extractAccumulator += 3.5 * dt;
-
-  if (player.extractAccumulator >= 1) {
-    const whole = Math.floor(player.extractAccumulator);
-    player.extractAccumulator -= whole;
-
-    let toTake = Math.min(whole, stats.cargoCapacity - getCargoUsed(player.cargo));
-    let transferred = 0;
-    let lastRes: ResourceId | null = null;
-
-    for (const res of RESOURCE_LIST) {
-      if (toTake <= 0) break;
-      const avail = targetPlanet.stockpile[res] ?? 0;
-      if (avail <= 0) continue;
-      const take = Math.min(avail, toTake);
-      targetPlanet.stockpile[res] = avail - take;
-      player.cargo[res] = (player.cargo[res] ?? 0) + take;
-      transferred += take;
-      toTake -= take;
-      lastRes = res;
-    }
-
-    if (transferred > 0 && lastRes) {
-      player.mercenaryHeat = Math.min(0.75, player.mercenaryHeat + 0.035);
-      emit({
-        kind: 'info',
-        text:
-          newlyEntered || state.tick % 24 === 0
-            ? `Loaded +${transferred} ${RESOURCES[lastRes].short} from ${targetPlanet.name} stockpile.`
-            : '',
-        sfx: 'extract',
-        worldX: targetPlanet.x,
-        worldY: targetPlanet.y,
-      });
-    }
-  }
+  const relicsHeld = player.cargo.relics ?? 0;
+  return {
+    totalSellValue,
+    relicsHeld,
+    relicRpValue: relicsHeld * QUANTUM_RELIC_RP_VALUE,
+    items,
+  };
 }

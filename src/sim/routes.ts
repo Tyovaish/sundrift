@@ -1,6 +1,12 @@
 import {
+  addCargo,
   BASE_MAX_ROUTES,
   ESCORT_CLEAR_COST,
+  getCargoUsed,
+  getResourceCount,
+  highestQualityAvailable,
+  isRatedResource,
+  removeCargo,
   RESOURCES,
 } from '../core/constants';
 import type { SeededRng } from '../core/rng';
@@ -11,11 +17,13 @@ import type {
   Planet,
   PlayerShip,
   ResourceId,
+  ResourceQuality,
   RouteKind,
   TradeRoute,
 } from '../core/types';
-import { getLocationById } from './economy';
-import { createEnemyShip } from './enemyFactory';
+import { getColonyStorageCap } from './colonies';
+import { getLocationById, getResourcePrice } from './economy';
+import { createEnemyShip, qualityForRing } from './enemyFactory';
 
 function hasTechLocal(state: GameState, techId: string): boolean {
   return state.unlockedTechs.includes(techId);
@@ -23,6 +31,25 @@ function hasTechLocal(state: GameState, techId: string): boolean {
 
 export function getMaxRoutes(state: GameState): number {
   return BASE_MAX_ROUTES + (hasTechLocal(state, 'col_logistics') ? 2 : 0);
+}
+
+export function isRouteProtectedByDefenseShips(
+  state: GameState,
+  route: TradeRoute,
+): boolean {
+  const fromLoc = getLocationById(state, route.fromPlanetId);
+  const toLoc = getLocationById(state, route.toPlanetId);
+  const hasFrom =
+    fromLoc &&
+    'biome' in fromLoc &&
+    fromLoc.owner === 'player' &&
+    (fromLoc.defenseLevel ?? 0) >= 3;
+  const hasTo =
+    toLoc &&
+    'biome' in toLoc &&
+    toLoc.owner === 'player' &&
+    (toLoc.defenseLevel ?? 0) >= 3;
+  return Boolean(hasFrom || hasTo);
 }
 
 export function createRoute(
@@ -34,6 +61,7 @@ export function createRoute(
   resourceId: ResourceId,
   nextId: (p: string) => string,
   emit: (ev: Omit<GameEvent, 'id' | 'time'>) => void,
+  quality?: ResourceQuality,
 ): boolean {
   if (fromPlanetId === toPlanetId) return false;
   if (state.routes.length >= getMaxRoutes(state)) return false;
@@ -43,7 +71,7 @@ export function createRoute(
   if (!fromLoc || !toLoc) return false;
 
   const isPlanet = (loc: typeof fromLoc): loc is Planet => 'biome' in loc;
-  if (isPlanet(fromLoc) && (!fromLoc.probed || fromLoc.owner !== player.faction)) {
+  if (isPlanet(fromLoc) && (!fromLoc.probed || fromLoc.owner !== 'player')) {
     return false;
   }
   if (!isPlanet(fromLoc) && (kind === 'refining' || kind === 'manufacturing')) {
@@ -51,13 +79,14 @@ export function createRoute(
   }
 
   if (kind === 'refining' || kind === 'manufacturing') {
-    if (!isPlanet(toLoc) || !toLoc.probed || toLoc.owner !== player.faction) {
+    if (!isPlanet(toLoc) || !toLoc.probed || toLoc.owner !== 'player') {
       return false;
     }
   } else {
+    // Trade routes connect an owned colony to a discovered Trade Space Station
     if (isPlanet(toLoc)) {
       if (!toLoc.probed) return false;
-      if (toLoc.owner !== player.faction && toLoc.owner !== 'neutral') {
+      if (toLoc.owner !== 'player' && toLoc.owner !== 'neutral') {
         return false;
       }
     } else if (!toLoc.discovered) {
@@ -72,6 +101,7 @@ export function createRoute(
     fromPlanetId,
     toPlanetId,
     resourceId,
+    quality,
     active: true,
     disrupted: false,
     disruptTimer: 0,
@@ -85,7 +115,7 @@ export function createRoute(
     kind === 'trade' ? 'Trade' : kind === 'refining' ? 'Refining' : 'Manufacturing';
   emit({
     kind: 'colony',
-    text: `${kindLabel} route established: ${fromLoc.name} <-> ${toLoc.name} (${RESOURCES[resourceId].short}).`,
+    text: `${kindLabel} route established: ${fromLoc.name} → ${toLoc.name} (${RESOURCES[resourceId].short}).`,
     sfx: 'trade',
     worldX: fromLoc.x,
     worldY: fromLoc.y,
@@ -102,7 +132,6 @@ export function deleteRoute(
   if (idx === -1) return false;
   state.routes.splice(idx, 1);
 
-  // Detach any route raiders so they become normal roaming bandits
   for (const enemy of state.enemies) {
     if (enemy.routeRaidId === routeId) {
       enemy.routeRaidId = undefined;
@@ -196,9 +225,13 @@ export function attackRouteCourier(
     homeX: pos.x,
     homeY: pos.y,
     routeRaidId: route.id,
-    stolenCargo: {
-      [route.resourceId]: 6 + rng.int(2, 6),
-    },
+    stolenCargo: [
+      {
+        id: route.resourceId,
+        quality: route.quality ?? qualityForRing(tier),
+        amount: 6 + rng.int(2, 6),
+      },
+    ],
   });
 
   state.enemies.push(freighter);
@@ -262,7 +295,13 @@ function spawnRouteRaid(
       homeX: pos.x,
       homeY: pos.y,
       routeRaidId: route.id,
-      stolenCargo: { [route.resourceId]: rng.int(1, 3) },
+      stolenCargo: [
+        {
+          id: route.resourceId,
+          quality: route.quality ?? qualityForRing(tier),
+          amount: rng.int(1, 3),
+        },
+      ],
     });
     state.enemies.push(raider);
   }
@@ -270,13 +309,41 @@ function spawnRouteRaid(
   route.disrupted = true;
   route.disruptTimer = 0;
 
+  const protectedMsg = isRouteProtectedByDefenseShips(state, route)
+    ? 'Colony defense ships scrambling to intercept!'
+    : 'Clear raiders, hire escort, or upgrade planet defenses to Lv 3+ for escort ships.';
+
   emit({
     kind: 'alert',
-    text: `Convoy ambushed between ${fromLoc.name} & ${toLoc.name}! Clear raiders or hire escort.`,
+    text: `Convoy ambushed between ${fromLoc.name} & ${toLoc.name}! ${protectedMsg}`,
     sfx: 'alert',
     worldX: pos.x,
     worldY: pos.y,
   });
+}
+
+function haulRatedCargoFromPlanet(
+  fromPlanet: Planet,
+  resourceId: ResourceId,
+  preferredQuality: ResourceQuality | undefined,
+  maxQty: number,
+): { qty: number; quality: ResourceQuality } {
+  if (!isRatedResource(resourceId)) {
+    const taken = removeCargo(fromPlanet.stockpile, resourceId, maxQty);
+    return { qty: taken, quality: 'normal' };
+  }
+
+  // Pick preferred quality if available, else highest available quality in stockpile
+  let chosenQ: ResourceQuality | null = null;
+  if (preferredQuality && getResourceCount(fromPlanet.stockpile, resourceId, preferredQuality) > 0) {
+    chosenQ = preferredQuality;
+  } else {
+    chosenQ = highestQualityAvailable(fromPlanet.stockpile, resourceId, 'high');
+  }
+  if (!chosenQ) return { qty: 0, quality: 'normal' };
+
+  const taken = removeCargo(fromPlanet.stockpile, resourceId, maxQty, chosenQ);
+  return { qty: taken, quality: chosenQ };
 }
 
 export function tickRoutes(
@@ -291,20 +358,23 @@ export function tickRoutes(
   const speedMult = convoyTech ? 1.5 : 1.0;
   const payoutMult = convoyTech ? 1.25 : 1.0;
 
-  // Recompute supplyBonus cleanly across active non-disrupted routes
   const computedSupplyBonus = new Map<string, number>();
   for (const route of state.routes) {
     if (!route.active || route.disrupted) continue;
     const fromLoc = getLocationById(state, route.fromPlanetId);
     const toLoc = getLocationById(state, route.toPlanetId);
     if (!fromLoc || !toLoc || !('biome' in fromLoc) || !('biome' in toLoc)) continue;
+    if (fromLoc.owner !== 'player' || toLoc.owner !== 'player') continue;
 
-    if (fromLoc.focus === 'extraction' && toLoc.focus === 'refining') {
+    if (fromLoc.focus === 'harvesting' && toLoc.focus === 'refining') {
       computedSupplyBonus.set(
         toLoc.id,
         (computedSupplyBonus.get(toLoc.id) ?? 0) + 1.0,
       );
-    } else if (fromLoc.focus === 'refining' && toLoc.focus === 'manufacturing') {
+    } else if (
+      (fromLoc.focus === 'refining' || fromLoc.focus === 'harvesting' || fromLoc.focus === 'science') &&
+      toLoc.focus === 'manufacturing'
+    ) {
       computedSupplyBonus.set(
         toLoc.id,
         (computedSupplyBonus.get(toLoc.id) ?? 0) + 1.25,
@@ -346,6 +416,14 @@ export function tickRoutes(
     const toLoc = getLocationById(state, route.toPlanetId);
     if (!fromLoc || !toLoc) continue;
 
+    // Pause route if a colony endpoint defaulted to neutral
+    const fromIsPlanet = 'biome' in fromLoc;
+    const toIsPlanet = 'biome' in toLoc;
+    if (fromIsPlanet && fromLoc.owner !== 'player') continue;
+    if ((route.kind === 'refining' || route.kind === 'manufacturing') && toIsPlanet && toLoc.owner !== 'player') {
+      continue;
+    }
+
     const dist = Math.max(220, Math.hypot(toLoc.x - fromLoc.x, toLoc.y - fromLoc.y));
     const speed = (155 * speedMult) / dist;
     route.courierProgress += route.courierDirection * speed * dt;
@@ -358,75 +436,87 @@ export function tickRoutes(
       const owner = state.players[route.ownerId] ?? state.players[state.localPlayerId];
       if (!owner) continue;
 
-      const fromIsPlanet = 'biome' in fromLoc;
-      const toIsPlanet = 'biome' in toLoc;
-      const isOptimalRefining =
-        fromIsPlanet &&
-        toIsPlanet &&
-        fromLoc.focus === 'extraction' &&
-        toLoc.focus === 'refining';
-      const isOptimalMfg =
-        fromIsPlanet &&
-        toIsPlanet &&
-        fromLoc.focus === 'refining' &&
-        toLoc.focus === 'manufacturing';
-
       const baseRes = RESOURCES[route.resourceId].basePrice;
-      const distBonus = Math.round(dist * 0.032);
-      const basePayout = baseRes * 1.45 + distBonus;
+      const distBonus = Math.round(dist * 0.028);
+      const basePayout = baseRes * 1.1 + distBonus;
 
-      if (isOptimalRefining) {
-        let hauledBonus = 1.0;
-        if (arrivedAtTarget && (fromLoc.stockpile[route.resourceId] ?? 0) >= 2) {
-          fromLoc.stockpile[route.resourceId] -= 2;
-          hauledBonus = 1.35;
-        }
-        if (arrivedAtTarget) {
-          const alloys = Math.max(1, Math.round(2 * hauledBonus * payoutMult));
-          toLoc.stockpile.alloys = (toLoc.stockpile.alloys ?? 0) + alloys;
-        }
-        const payout = Math.round(basePayout * 1.4 * payoutMult);
-        owner.credits += payout;
-        owner.stats.creditsEarned += payout;
-        route.totalGenerated += payout;
-      } else if (isOptimalMfg) {
-        let hauledBonus = 1.0;
-        const mfgRes = (fromLoc.stockpile.alloys ?? 0) >= 2 ? 'alloys' : route.resourceId;
-        if (arrivedAtTarget && (fromLoc.stockpile[mfgRes] ?? 0) >= 2) {
-          fromLoc.stockpile[mfgRes] -= 2;
-          hauledBonus = 1.25;
-        }
-        const payout = Math.round(basePayout * 1.5 * payoutMult * hauledBonus);
-        owner.credits += payout;
-        owner.stats.creditsEarned += payout;
-        route.totalGenerated += payout;
-      } else if (route.kind === 'trade') {
-        const payout = Math.round(basePayout * payoutMult);
-        owner.credits += payout;
-        owner.stats.creditsEarned += payout;
-        route.totalGenerated += payout;
-      } else {
-        // Non-optimal refining/manufacturing route still earns normal credits + modest cargo haul
-        let hauledBonus = 1.0;
-        if (arrivedAtTarget && fromIsPlanet && (fromLoc.stockpile[route.resourceId] ?? 0) >= 2) {
-          fromLoc.stockpile[route.resourceId] -= 2;
-          hauledBonus = 1.25;
-        }
-        if (arrivedAtTarget && toIsPlanet) {
-          if (toLoc.focus === 'science') {
-            const rp = Math.round(4 * payoutMult * hauledBonus);
-            owner.researchPoints += rp;
-            if (rng.next() < 0.3) {
-              toLoc.stockpile.relics = (toLoc.stockpile.relics ?? 0) + 1;
-            }
-          } else if (toLoc.focus === 'refining') {
-            toLoc.stockpile.alloys = (toLoc.stockpile.alloys ?? 0) + 1;
+      if (arrivedAtTarget && fromIsPlanet && toIsPlanet && toLoc.focus === 'manufacturing') {
+        // Sending resources to a Manufacturing planet holds ALL hauled resources in its vault!
+        const vaultCap = getColonyStorageCap(state, toLoc);
+        const freeSpace = Math.max(0, vaultCap - getCargoUsed(toLoc.stockpile));
+        if (freeSpace > 0) {
+          const haul = haulRatedCargoFromPlanet(
+            fromLoc,
+            route.resourceId,
+            route.quality,
+            Math.min(3, freeSpace),
+          );
+          if (haul.qty > 0) {
+            addCargo(toLoc.stockpile, route.resourceId, haul.qty, haul.quality);
+            route.totalGenerated += haul.qty;
           }
         }
-        const payout = Math.round(basePayout * payoutMult * hauledBonus);
-        owner.credits += payout;
-        owner.stats.creditsEarned += payout;
-        route.totalGenerated += payout;
+      } else if (arrivedAtTarget && fromIsPlanet && toIsPlanet && toLoc.focus === 'refining') {
+        // Harvesting -> Refining: physically move rated raw ores into Refining planet stockpile
+        const destCap = getColonyStorageCap(state, toLoc);
+        const freeSpace = Math.max(0, destCap - getCargoUsed(toLoc.stockpile));
+        if (freeSpace > 0) {
+          const haul = haulRatedCargoFromPlanet(
+            fromLoc,
+            route.resourceId,
+            route.quality,
+            Math.min(3, freeSpace),
+          );
+          if (haul.qty > 0) {
+            addCargo(toLoc.stockpile, route.resourceId, haul.qty, haul.quality);
+            route.totalGenerated += haul.qty;
+          }
+        }
+      } else if (route.kind === 'trade') {
+        // Trade route: haul cargo from colony to Trade Station and sell at station's rated price
+        if (arrivedAtTarget && fromIsPlanet && !toIsPlanet) {
+          const haul = haulRatedCargoFromPlanet(fromLoc, route.resourceId, route.quality, 2);
+          if (haul.qty > 0) {
+            const unitPrice = getResourcePrice(
+              state,
+              toLoc.id,
+              route.resourceId,
+              'sell',
+              owner,
+              haul.quality,
+            );
+            const payout = Math.round(unitPrice * haul.qty * payoutMult);
+            owner.credits += payout;
+            owner.stats.creditsEarned += payout;
+            route.totalGenerated += payout;
+          } else {
+            const fallback = Math.round(basePayout * 0.45 * payoutMult);
+            owner.credits += fallback;
+            owner.stats.creditsEarned += fallback;
+            route.totalGenerated += fallback;
+          }
+        } else {
+          const payout = Math.round(basePayout * 0.55 * payoutMult);
+          owner.credits += payout;
+          owner.stats.creditsEarned += payout;
+          route.totalGenerated += payout;
+        }
+      } else if (arrivedAtTarget && fromIsPlanet && toIsPlanet) {
+        // Generic colony-to-colony transfer preserving quality
+        const destCap = getColonyStorageCap(state, toLoc);
+        const freeSpace = Math.max(0, destCap - getCargoUsed(toLoc.stockpile));
+        if (freeSpace > 0) {
+          const haul = haulRatedCargoFromPlanet(
+            fromLoc,
+            route.resourceId,
+            route.quality,
+            Math.min(2, freeSpace),
+          );
+          if (haul.qty > 0) {
+            addCargo(toLoc.stockpile, route.resourceId, haul.qty, haul.quality);
+            route.totalGenerated += haul.qty;
+          }
+        }
       }
     }
   }
@@ -437,7 +527,7 @@ export function tickRoutes(
     state.raidCooldown -= dt;
     if (state.raidCooldown <= 0) {
       const scienceCount = state.planets.filter(
-        (p) => p.owner !== 'neutral' && p.owner !== 'bandit' && p.focus === 'science',
+        (p) => p.owner === 'player' && p.focus === 'science',
       ).length;
       const baseCd = 54 + scienceCount * 8;
       state.raidCooldown = baseCd * (stealthTech ? 1.8 : 1.0);

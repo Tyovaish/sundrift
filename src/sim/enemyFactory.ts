@@ -4,6 +4,7 @@ import {
 } from '../core/constants';
 import type { SeededRng } from '../core/rng';
 import type {
+  CargoEntry,
   EnemyBreakablePart,
   EnemyClass,
   EnemyKind,
@@ -12,12 +13,18 @@ import type {
   OwnerFactionId,
   Planet,
   PlayerShip,
-  ResourceId,
+  ResourceQuality,
   ShipDisposition,
   SpaceMine,
   WeaponArchetype,
 } from '../core/types';
 import { computeShipStats } from './lootGen';
+
+export function qualityForRing(ring: number): ResourceQuality {
+  if (ring >= 3) return 'high';
+  if (ring === 2) return 'normal';
+  return 'low';
+}
 
 export function getEffectiveVisionRadius(
   enemy: EnemyShip,
@@ -25,7 +32,10 @@ export function getEffectiveVisionRadius(
   unlockedTechs: string[],
 ): number {
   const stats = computeShipStats(player, unlockedTechs);
-  const base = enemy.visionRadius > 0 ? enemy.visionRadius : ENEMY_CLASS_VISION[enemy.enemyClass ?? 'standard'];
+  const base =
+    enemy.visionRadius > 0
+      ? enemy.visionRadius
+      : ENEMY_CLASS_VISION[enemy.enemyClass ?? 'standard'];
   return Math.max(90, Math.round(base * stats.stealthFactor));
 }
 
@@ -82,6 +92,7 @@ export interface CreateEnemyOptions {
   aiState?: EnemyShip['aiState'];
   visionRadius?: number;
   squadId?: string;
+  homePlanetId?: string;
   contrabandScanner?: boolean;
   aoeShieldRadius?: number;
   aoeShieldDps?: number;
@@ -103,7 +114,7 @@ export interface CreateEnemyOptions {
   destY?: number;
   routeRaidId?: string;
   bountyQuestId?: string;
-  stolenCargo?: Partial<Record<ResourceId, number>>;
+  stolenCargo?: CargoEntry[];
 }
 
 export function createEnemyShip(opts: CreateEnemyOptions): EnemyShip {
@@ -133,6 +144,7 @@ export function createEnemyShip(opts: CreateEnemyOptions): EnemyShip {
     loseInterestTimer: 0,
     disengageCooldown: 0,
     squadId: opts.squadId,
+    homePlanetId: opts.homePlanetId,
     contrabandScanner: opts.contrabandScanner,
     contrabandAggro: false,
     aoeShieldRadius: opts.aoeShieldRadius,
@@ -161,8 +173,50 @@ export function createEnemyShip(opts: CreateEnemyOptions): EnemyShip {
     destY: opts.destY,
     routeRaidId: opts.routeRaidId,
     bountyQuestId: opts.bountyQuestId,
-    stolenCargo: opts.stolenCargo ?? {},
+    stolenCargo: opts.stolenCargo ?? [],
   };
+}
+
+export function createDefenseShip(
+  planet: Planet,
+  factionName: string,
+  nextId: (p: string) => string,
+  index: number,
+  hasDefenseTech: boolean,
+): EnemyShip {
+  const isHeavy = (planet.defenseLevel ?? 0) >= 4;
+  const techMult = hasDefenseTech ? 1.3 : 1.0;
+  const angle = (index * Math.PI) + 0.6;
+  const orbitDist = planet.orbitRadius + 32;
+  const shortName = factionName.split(' ')[0] || 'Colony';
+
+  return createEnemyShip({
+    id: nextId('defship'),
+    name: isHeavy
+      ? `${shortName} Escort Frigate`
+      : `${shortName} Defense Interceptor`,
+    kind: 'defense_ship',
+    enemyClass: 'standard',
+    weaponArchetype: isHeavy ? (index === 0 ? 'missile' : 'rail') : 'pulse',
+    faction: 'player',
+    disposition: 'friendly',
+    provoked: false,
+    homePlanetId: planet.id,
+    x: Math.round(planet.x + Math.cos(angle) * orbitDist),
+    y: Math.round(planet.y + Math.sin(angle) * orbitDist),
+    angle: angle + Math.PI * 0.5,
+    hp: Math.round((isHeavy ? 190 : 130) * techMult),
+    maxShield: Math.round((isHeavy ? 85 : 55) * techMult),
+    speed: isHeavy ? 235 : 210,
+    damage: Math.round((isHeavy ? 22 : 15) * (hasDefenseTech ? 1.2 : 1.0)),
+    range: isHeavy ? 420 : 365,
+    fireRate: isHeavy ? 2.1 : 1.85,
+    fireCooldown: 0.25,
+    tier: isHeavy ? 3 : 2,
+    homeX: planet.x,
+    homeY: planet.y,
+    stolenCargo: [],
+  });
 }
 
 export function createScoutShip(
@@ -196,7 +250,13 @@ export function createScoutShip(
     homeY: y,
     destX: dest?.x,
     destY: dest?.y,
-    stolenCargo: { [rng.pick(['silica', 'helium'] as const)]: rng.int(1, 2) },
+    stolenCargo: [
+      {
+        id: rng.pick(['silica', 'helium'] as const),
+        quality: qualityForRing(tier),
+        amount: rng.int(1, 2),
+      },
+    ],
   });
 }
 
@@ -244,7 +304,13 @@ export function createPackSquad(
         homeY: centerY,
         destX: dest.x,
         destY: dest.y,
-        stolenCargo: { [rng.pick(['silica', 'helium', 'alloys'] as const)]: rng.int(1, 2) },
+        stolenCargo: [
+          {
+            id: rng.pick(['silica', 'helium', 'alloys'] as const),
+            quality: qualityForRing(tier),
+            amount: rng.int(1, 2),
+          },
+        ],
       }),
     );
   }
@@ -287,10 +353,10 @@ export function createDreadnoughtShip(
     homeY: y,
     destX: dest?.x,
     destY: dest?.y,
-    stolenCargo: {
-      alloys: rng.int(3, 5),
-      relics: rng.int(1, 2),
-    },
+    stolenCargo: [
+      { id: 'alloys', quality: 'high', amount: rng.int(3, 5) },
+      { id: 'relics', amount: rng.int(1, 2) },
+    ],
   });
 }
 

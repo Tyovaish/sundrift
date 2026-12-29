@@ -1,24 +1,24 @@
 import {
   BASE_SHIP_MAX_ENERGY,
-  FACTIONS,
+  getCargoUsed,
   MIN_STEALTH_FACTOR,
   RARITY_META,
-  RESOURCE_LIST,
   WEAPON_ARCHETYPES,
 } from '../core/constants';
 import type { SeededRng } from '../core/rng';
 import type {
   ComputedShipStats,
   EquippedLoadout,
-  FactionId,
   PartModifiers,
   PartSlotType,
   PlayerShip,
   Rarity,
-  ResourceId,
+  ResourceQuality,
   ShipPart,
   WeaponArchetype,
 } from '../core/types';
+
+export { getCargoUsed };
 
 const PART_SLOTS: PartSlotType[] = ['weapon', 'storage', 'thruster', 'hull', 'utility'];
 const WEAPON_TYPES: WeaponArchetype[] = ['pulse', 'flak', 'rail', 'missile'];
@@ -29,7 +29,7 @@ const SLOT_BASE_NAMES: Record<Exclude<PartSlotType, 'weapon'>, string[]> = {
   hull: ['Ceramic Plating', 'Composite Bulkhead', 'Aegis Frame', 'Reactive Armor'],
   utility: [
     'Deep Scanner',
-    'Core Extractor',
+    'Core Harvester',
     'Relay Booster',
     'Signal Dampener',
     'Cloak Emitter',
@@ -47,6 +47,8 @@ const AFFIX_PREFIXES = [
   'Dusk-Forged',
   'Sovereign',
 ];
+
+const RARITY_UPGRADE_CHAIN: Rarity[] = ['common', 'uncommon', 'rare', 'relic'];
 
 function clampTier(tier: number): number {
   return Math.max(1, Math.min(4, Math.round(tier)));
@@ -96,7 +98,13 @@ export function generateShipPart(
     baseName = arch.name;
     energyCost = arch.baseEnergy + (t - 1) * 2;
     stats.damage = Math.round(arch.baseDamage * mult * rng.range(0.92, 1.1));
-    stats.fireRate = Number((arch.baseRate * (1 + (rarityMeta.statMult - 1) * 0.28) * rng.range(0.95, 1.08)).toFixed(2));
+    stats.fireRate = Number(
+      (
+        arch.baseRate *
+        (1 + (rarityMeta.statMult - 1) * 0.28) *
+        rng.range(0.95, 1.08)
+      ).toFixed(2),
+    );
     stats.range = Math.round(arch.range * (1 + (t - 1) * 0.06) * rng.range(0.96, 1.06));
     stats.projectileSpeed = Math.round(arch.speed * (1 + (t - 1) * 0.05));
   } else if (slot === 'storage') {
@@ -152,14 +160,16 @@ export function generateShipPart(
       if (rng.next() < 0.35) {
         stats.contrabandBonus = Number((0.06 * rarityMeta.statMult).toFixed(2));
       }
-    } else if (focusRoll < 0.60) {
+    } else if (focusRoll < 0.6) {
       stats.miningRate = Number((0.55 * mult).toFixed(2));
       stats.scanRadius = Math.round(65 * mult);
     } else if (focusRoll < 0.82) {
       stats.scanRadius = Math.round(120 * mult);
       stats.fuelRegen = Number((1.8 * mult).toFixed(1));
     } else {
-      stats.contrabandBonus = Number((0.09 * rarityMeta.statMult * (1 + (t - 1) * 0.15)).toFixed(2));
+      stats.contrabandBonus = Number(
+        (0.09 * rarityMeta.statMult * (1 + (t - 1) * 0.15)).toFixed(2),
+      );
       stats.scanRadius = Math.round(70 * mult);
     }
     if (rng.next() < (rarity === 'common' ? 0.22 : 0.42)) {
@@ -185,24 +195,159 @@ export function generateShipPart(
   };
 }
 
-export function createStarterLoadout(faction: FactionId): EquippedLoadout {
+export function generateLootBoxPart(
+  rng: SeededRng,
+  id: string,
+  colonyTier: number,
+  boxQuality: ResourceQuality,
+  useQuantumRelic: boolean,
+  hasPrecisionMfg = false,
+): ShipPart {
+  const techShift = hasPrecisionMfg ? 0.1 : 0;
+  const roll = rng.next();
+  let rarity: Rarity = 'common';
+
+  if (boxQuality === 'low') {
+    if (useQuantumRelic) {
+      const relicOdds = 0.1 + techShift * 0.5;
+      const uncommonOdds = 0.45 + techShift * 0.5;
+      if (roll < relicOdds) rarity = 'relic';
+      else if (roll < relicOdds + uncommonOdds) rarity = 'uncommon';
+      else rarity = 'common';
+    } else {
+      const uncommonOdds = 0.35 + techShift;
+      rarity = roll < uncommonOdds ? 'uncommon' : 'common';
+    }
+  } else if (boxQuality === 'normal') {
+    if (useQuantumRelic) {
+      const relicOdds = 0.24 + techShift * 0.6;
+      const rareOdds = 0.48 + techShift * 0.4;
+      if (roll < relicOdds) rarity = 'relic';
+      else if (roll < relicOdds + rareOdds) rarity = 'rare';
+      else rarity = 'uncommon';
+    } else {
+      const rareOdds = 0.45 + techShift;
+      rarity = roll < rareOdds ? 'rare' : 'uncommon';
+    }
+  } else {
+    // high quality crate
+    const relicOdds = (useQuantumRelic ? 0.48 : 0.2) + techShift;
+    rarity = roll < relicOdds ? 'relic' : 'rare';
+  }
+
+  const baseTier =
+    boxQuality === 'high'
+      ? Math.max(3, colonyTier + 1)
+      : boxQuality === 'normal'
+        ? Math.max(2, colonyTier)
+        : Math.max(1, colonyTier);
+
+  return generateShipPart(rng, id, clampTier(baseTier), 0, undefined, rarity);
+}
+
+export interface EquipmentUpgradeSpec {
+  canUpgrade: boolean;
+  credits: number;
+  alloys: number;
+  relics: number;
+  mode: 'tier' | 'rarity' | 'maxed';
+  nextLabel: string;
+}
+
+export function getEquipmentUpgradeSpec(part: ShipPart): EquipmentUpgradeSpec {
+  if (part.tier < 4) {
+    const nextTier = part.tier + 1;
+    return {
+      canUpgrade: true,
+      credits: 100 * part.tier,
+      alloys: part.tier * 2,
+      relics: part.tier + 1,
+      mode: 'tier',
+      nextLabel: `Upgrade to Mk.${nextTier} (+25% stats)`,
+    };
+  }
+  const rIdx = RARITY_UPGRADE_CHAIN.indexOf(part.rarity);
+  if (rIdx >= 0 && rIdx < RARITY_UPGRADE_CHAIN.length - 1) {
+    const nextRarity = RARITY_UPGRADE_CHAIN[rIdx + 1];
+    return {
+      canUpgrade: true,
+      credits: 420,
+      alloys: 6,
+      relics: 4,
+      mode: 'rarity',
+      nextLabel: `Ascend to ${RARITY_META[nextRarity].name} (+25% stats)`,
+    };
+  }
+  return {
+    canUpgrade: false,
+    credits: 0,
+    alloys: 0,
+    relics: 0,
+    mode: 'maxed',
+    nextLabel: 'Maximum Tier & Rarity',
+  };
+}
+
+export function applyEquipmentUpgrade(part: ShipPart): boolean {
+  const spec = getEquipmentUpgradeSpec(part);
+  if (!spec.canUpgrade) return false;
+
+  const scale = 1.25;
+  const s = part.stats;
+  if (s.damage !== undefined) s.damage = Math.round(s.damage * scale);
+  if (s.fireRate !== undefined) s.fireRate = Number((s.fireRate * 1.1).toFixed(2));
+  if (s.range !== undefined) s.range = Math.round(s.range * 1.06);
+  if (s.projectileSpeed !== undefined) s.projectileSpeed = Math.round(s.projectileSpeed * 1.05);
+  if (s.cargoCapacity !== undefined) s.cargoCapacity = Math.round(s.cargoCapacity * scale);
+  if (s.speedBonus !== undefined) s.speedBonus = Math.round(s.speedBonus * scale);
+  if (s.boostBonus !== undefined) s.boostBonus = Math.round(s.boostBonus * scale);
+  if (s.fuelCapacity !== undefined) s.fuelCapacity = Math.round(s.fuelCapacity * scale);
+  if (s.fuelRegen !== undefined) s.fuelRegen = Number((s.fuelRegen * scale).toFixed(1));
+  if (s.maxHp !== undefined) s.maxHp = Math.round(s.maxHp * scale);
+  if (s.maxShield !== undefined) s.maxShield = Math.round(s.maxShield * scale);
+  if (s.maxEnergy !== undefined) s.maxEnergy = s.maxEnergy + 1;
+  if (s.miningRate !== undefined) s.miningRate = Number((s.miningRate * scale).toFixed(2));
+  if (s.scanRadius !== undefined) s.scanRadius = Math.round(s.scanRadius * 1.18);
+  if (s.hullRegen !== undefined) s.hullRegen = Number((s.hullRegen * scale).toFixed(1));
+  if (s.contrabandBonus !== undefined) {
+    s.contrabandBonus = Number((s.contrabandBonus * 1.2).toFixed(2));
+  }
+  if (s.stealthReduction !== undefined) {
+    s.stealthReduction = Number(Math.min(0.35, s.stealthReduction + 0.04).toFixed(2));
+  }
+
+  if (spec.mode === 'tier') {
+    part.tier += 1;
+    if (/Mk\.\d+/.test(part.name)) {
+      part.name = part.name.replace(/Mk\.\d+/, `Mk.${part.tier}`);
+    } else {
+      part.name = `${part.name} Mk.${part.tier}`;
+    }
+  } else if (spec.mode === 'rarity') {
+    const rIdx = RARITY_UPGRADE_CHAIN.indexOf(part.rarity);
+    part.rarity = RARITY_UPGRADE_CHAIN[rIdx + 1];
+    if (!part.name.startsWith('Quantum ')) {
+      part.name = `Quantum ${part.name}`;
+    }
+  }
+
+  part.value = Math.round(part.value * 1.35);
+  return true;
+}
+
+export function createStarterLoadout(): EquippedLoadout {
   const pulse = WEAPON_ARCHETYPES.pulse;
   const starterWeapon: ShipPart = {
-    id: `starter_wpn_${faction}`,
-    name:
-      faction === 'meridian'
-        ? 'Meridian Siege Pulse Mk.1'
-        : faction === 'vesper'
-          ? 'Vesper Rapid Pulse Mk.1'
-          : 'Accord Pulse Cannon Mk.1',
+    id: 'starter_wpn',
+    name: 'Frontier Pulse Cannon Mk.1',
     slot: 'weapon',
     rarity: 'common',
     tier: 1,
     energyCost: pulse.baseEnergy,
     weaponArchetype: 'pulse',
     stats: {
-      damage: faction === 'meridian' ? pulse.baseDamage + 2 : pulse.baseDamage,
-      fireRate: faction === 'vesper' ? Number((pulse.baseRate + 0.3).toFixed(2)) : pulse.baseRate,
+      damage: pulse.baseDamage,
+      fireRate: pulse.baseRate,
       range: pulse.range,
       projectileSpeed: pulse.speed,
     },
@@ -210,28 +355,28 @@ export function createStarterLoadout(faction: FactionId): EquippedLoadout {
   };
 
   const starterStorage: ShipPart = {
-    id: `starter_sto_${faction}`,
+    id: 'starter_sto',
     name: 'Standard Cargo Pod Mk.1',
     slot: 'storage',
     rarity: 'common',
     tier: 1,
     energyCost: 2,
     stats: {
-      cargoCapacity: faction === 'meridian' ? 10 : 8,
+      cargoCapacity: 10,
     },
     value: 45,
   };
 
   const starterThruster: ShipPart = {
-    id: `starter_thr_${faction}`,
+    id: 'starter_thr',
     name: 'Drift Ion Thruster Mk.1',
     slot: 'thruster',
     rarity: 'common',
     tier: 1,
     energyCost: 3,
     stats: {
-      speedBonus: faction === 'vesper' ? 18 : 12,
-      boostBonus: faction === 'vesper' ? 28 : 20,
+      speedBonus: 14,
+      boostBonus: 22,
       fuelCapacity: 12,
       fuelRegen: 1.5,
     },
@@ -239,21 +384,21 @@ export function createStarterLoadout(faction: FactionId): EquippedLoadout {
   };
 
   const starterHull: ShipPart = {
-    id: `starter_hull_${faction}`,
+    id: 'starter_hull',
     name: 'Frontier Hull Plate Mk.1',
     slot: 'hull',
     rarity: 'common',
     tier: 1,
     energyCost: 2,
     stats: {
-      maxHp: faction === 'meridian' ? 28 : 20,
-      maxShield: faction === 'solstice' ? 14 : 10,
+      maxHp: 24,
+      maxShield: 12,
     },
     value: 50,
   };
 
   const starterUtility: ShipPart = {
-    id: `starter_util_${faction}`,
+    id: 'starter_util',
     name: 'Survey Transponder Mk.1',
     slot: 'utility',
     rarity: 'common',
@@ -262,7 +407,6 @@ export function createStarterLoadout(faction: FactionId): EquippedLoadout {
     stats: {
       miningRate: 0.3,
       scanRadius: 60,
-      contrabandBonus: faction === 'vesper' ? 0.08 : 0,
     },
     value: 45,
   };
@@ -351,15 +495,6 @@ export function computeShipStats(
     }
   }
 
-  // Faction perks
-  const factionMeta = FACTIONS[player.faction];
-  speed *= factionMeta.speedMult;
-  boostSpeed *= factionMeta.speedMult;
-  miningRate *= factionMeta.extractSpeedMult;
-  if (player.faction === 'vesper') {
-    stealthReduction += 0.10;
-  }
-
   // Tech bonuses
   if (techSet.has('ship_twin_guns')) maxEnergy += 4;
   if (techSet.has('ship_hull_frame')) maxEnergy += 6;
@@ -380,7 +515,9 @@ export function computeShipStats(
     stealthReduction += 0.18;
   }
 
-  const stealthFactor = Number(Math.max(MIN_STEALTH_FACTOR, 1 - stealthReduction).toFixed(2));
+  const stealthFactor = Number(
+    Math.max(MIN_STEALTH_FACTOR, 1 - stealthReduction).toFixed(2),
+  );
 
   return {
     maxHp: Math.round(maxHp),
@@ -436,7 +573,8 @@ export function canEquipPart(
   }
 
   const replaced = arr[targetIdx] ?? null;
-  const resultingEnergy = stats.usedEnergy - (replaced?.energyCost ?? 0) + part.energyCost;
+  const resultingEnergy =
+    stats.usedEnergy - (replaced?.energyCost ?? 0) + part.energyCost;
   const newMaxEnergy =
     stats.maxEnergy - (replaced?.stats.maxEnergy ?? 0) + (part.stats.maxEnergy ?? 0);
   const ok = resultingEnergy <= newMaxEnergy;
@@ -449,14 +587,6 @@ export function canEquipPart(
       ? undefined
       : `Exceeds ship energy (${resultingEnergy}/${newMaxEnergy}⚡).`,
   };
-}
-
-export function getCargoUsed(cargo: Record<ResourceId, number>): number {
-  let total = 0;
-  for (const id of RESOURCE_LIST) {
-    total += cargo[id] ?? 0;
-  }
-  return total;
 }
 
 export function formatPartSummary(part: ShipPart): string {

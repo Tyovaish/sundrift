@@ -1,120 +1,125 @@
 import type {
   BiomeType,
+  CargoEntry,
+  CargoManifest,
   ColonyFocus,
   EnemyClass,
-  FactionId,
+  FactionIconId,
+  PlayerFaction,
+  QualityBuckets,
   Rarity,
+  RatedResourceId,
+  RawResourceId,
   ResourceId,
+  ResourceQuality,
   TechNodeDef,
   WeaponArchetype,
 } from './types';
 
-export const STATE_VERSION = 3;
+export const STATE_VERSION = 4;
 export const WORLD_RADIUS = 3800;
 export const PLANET_COUNT = 18;
 
 export const BASE_SHIP_MAX_ENERGY = 18;
 
-export interface FactionMeta {
-  id: FactionId;
-  name: string;
+export interface FactionIconPreset {
+  id: FactionIconId;
+  label: string;
   tagline: string;
-  ideology: string;
   color: string;
   accentHex: number;
-  perks: string[];
-  colonizeCostMult: number;
-  probeCostMult: number;
-  extractSpeedMult: number;
-  extractYieldMult: number;
-  weaponDamageMult: number;
-  scienceRefiningMult: number;
-  contrabandProfitMult: number;
-  bountyRewardMult: number;
-  lootRarityBonus: number;
-  speedMult: number;
-  canStripMine: boolean;
-  epilogue: string;
 }
 
-export const FACTIONS: Record<FactionId, FactionMeta> = {
-  solstice: {
-    id: 'solstice',
-    name: 'Solstice Accord',
-    tagline: 'Peaceful Progress & Science',
-    ideology: 'Unite the frontier through science, clean refining, and peaceful colonization.',
-    color: '#7ea88e',
-    accentHex: 0x7ea88e,
-    perks: [
-      '-35% planet colonization cost & -25% probe cost',
-      '+30% Science & Refining colony output',
-      'Enhanced Diplomatic Assimilation of rival worlds',
-    ],
-    colonizeCostMult: 0.65,
-    probeCostMult: 0.75,
-    extractSpeedMult: 1.0,
-    extractYieldMult: 1.0,
-    weaponDamageMult: 1.0,
-    scienceRefiningMult: 1.3,
-    contrabandProfitMult: 1.0,
-    bountyRewardMult: 1.0,
-    lootRarityBonus: 0.0,
-    speedMult: 1.0,
-    canStripMine: false,
-    epilogue:
-      'Under the quiet banner of the Solstice Accord, all eighteen worlds now share open supply chains, glowing relay towers, and a lasting golden dusk.',
-  },
-  meridian: {
-    id: 'meridian',
-    name: 'Iron Meridian',
-    tagline: 'Total Extraction & Manufacturing',
-    ideology: 'Harvest every core, ignite every refinery, and manufacture unstoppable gear.',
-    color: '#d46b54',
-    accentHex: 0xd46b54,
-    perks: [
-      '+35% colony extraction speed & +25% ore yield',
-      'Unlock Strip-Mine action on owned worlds for massive bursts',
-      '+20% weapon & planetary siege damage',
-    ],
-    colonizeCostMult: 1.0,
-    probeCostMult: 1.0,
-    extractSpeedMult: 1.35,
-    extractYieldMult: 1.25,
-    weaponDamageMult: 1.2,
-    scienceRefiningMult: 1.0,
-    contrabandProfitMult: 1.0,
-    bountyRewardMult: 1.0,
-    lootRarityBonus: 0.06,
-    speedMult: 0.96,
-    canStripMine: true,
-    epilogue:
-      'The refineries and foundries of Iron Meridian burn across every horizon. Every vein has been tapped, every supply chain linked, and the entire frontier answers to your fleet.',
-  },
-  vesper: {
-    id: 'vesper',
-    name: 'Vesper Freebooters',
-    tagline: 'Mercenary Smugglers & Bounties',
-    ideology: 'Rule the drift through black-market networks, fast hulls, and paid contracts.',
+export const FACTION_ICON_PRESETS: Record<FactionIconId, FactionIconPreset> = {
+  sunburst: {
+    id: 'sunburst',
+    label: 'Solar Crest',
+    tagline: 'Radiant Amber Star',
     color: '#e8a863',
     accentHex: 0xe8a863,
-    perks: [
-      '+35% profit on Black-Market Contraband',
-      '+40% Bounty payouts & +15% Rare/Relic loot odds',
-      '+15% Hyper-Fuel speed & stealthier smuggling runs',
-    ],
-    colonizeCostMult: 0.9,
-    probeCostMult: 0.9,
-    extractSpeedMult: 1.05,
-    extractYieldMult: 1.0,
-    weaponDamageMult: 1.08,
-    scienceRefiningMult: 0.95,
-    contrabandProfitMult: 1.35,
-    bountyRewardMult: 1.4,
-    lootRarityBonus: 0.15,
-    speedMult: 1.15,
-    canStripMine: false,
-    epilogue:
-      'Every port, relay, and shadow lane now flies the Vesper lantern. Legal freight and midnight contraband alike pay tribute to the Freebooter syndicate.',
+  },
+  compass: {
+    id: 'compass',
+    label: 'Starlight Compass',
+    tagline: 'Sage Frontier Rose',
+    color: '#7ea88e',
+    accentHex: 0x7ea88e,
+  },
+  anvil: {
+    id: 'anvil',
+    label: 'Foundry Shield',
+    tagline: 'Terracotta Bastion',
+    color: '#d46b54',
+    accentHex: 0xd46b54,
+  },
+  phoenix: {
+    id: 'phoenix',
+    label: 'Drift Wings',
+    tagline: 'Dusk-Ice Pinions',
+    color: '#88b7c4',
+    accentHex: 0x88b7c4,
+  },
+};
+
+export const FACTION_ICON_LIST: FactionIconId[] = [
+  'sunburst',
+  'compass',
+  'anvil',
+  'phoenix',
+];
+
+export function createPlayerFaction(
+  name: string,
+  iconId: FactionIconId,
+): PlayerFaction {
+  const preset = FACTION_ICON_PRESETS[iconId] ?? FACTION_ICON_PRESETS.sunburst;
+  const trimmed = name.trim().slice(0, 24);
+  return {
+    name: trimmed.length > 0 ? trimmed : 'Solar Vanguard',
+    iconId: preset.id,
+    color: preset.color,
+    accentHex: preset.accentHex,
+  };
+}
+
+export const QUALITY_ORDER: ResourceQuality[] = ['low', 'normal', 'high'];
+
+export const QUALITY_RANK: Record<ResourceQuality, number> = {
+  low: 0,
+  normal: 1,
+  high: 2,
+};
+
+export const QUALITY_META: Record<
+  ResourceQuality,
+  {
+    label: string;
+    short: string;
+    color: string;
+    priceMult: number;
+    badgeClass: string;
+  }
+> = {
+  low: {
+    label: 'Low',
+    short: 'LOW',
+    color: '#a9b0c2',
+    priceMult: 0.72,
+    badgeClass: '',
+  },
+  normal: {
+    label: 'Normal',
+    short: 'NRM',
+    color: '#7ea88e',
+    priceMult: 1.0,
+    badgeClass: 'sage',
+  },
+  high: {
+    label: 'High',
+    short: 'HIGH',
+    color: '#e8a863',
+    priceMult: 1.5,
+    badgeClass: 'amber',
   },
 };
 
@@ -124,6 +129,7 @@ export interface ResourceMeta {
   short: string;
   basePrice: number;
   raw: boolean;
+  rated: boolean;
   contraband: boolean;
   color: string;
 }
@@ -135,6 +141,7 @@ export const RESOURCES: Record<ResourceId, ResourceMeta> = {
     short: 'SIL',
     basePrice: 18,
     raw: true,
+    rated: true,
     contraband: false,
     color: '#c9a27e',
   },
@@ -144,6 +151,7 @@ export const RESOURCES: Record<ResourceId, ResourceMeta> = {
     short: 'HE3',
     basePrice: 26,
     raw: true,
+    rated: true,
     contraband: false,
     color: '#88b7c4',
   },
@@ -153,6 +161,7 @@ export const RESOURCES: Record<ResourceId, ResourceMeta> = {
     short: 'AET',
     basePrice: 44,
     raw: true,
+    rated: true,
     contraband: false,
     color: '#e5b878',
   },
@@ -162,6 +171,7 @@ export const RESOURCES: Record<ResourceId, ResourceMeta> = {
     short: 'BIO',
     basePrice: 34,
     raw: true,
+    rated: true,
     contraband: false,
     color: '#7ea88e',
   },
@@ -171,6 +181,7 @@ export const RESOURCES: Record<ResourceId, ResourceMeta> = {
     short: 'ALY',
     basePrice: 72,
     raw: false,
+    rated: true,
     contraband: false,
     color: '#d98c5f',
   },
@@ -180,6 +191,7 @@ export const RESOURCES: Record<ResourceId, ResourceMeta> = {
     short: 'QRL',
     basePrice: 98,
     raw: false,
+    rated: false,
     contraband: false,
     color: '#f2e7d3',
   },
@@ -189,6 +201,7 @@ export const RESOURCES: Record<ResourceId, ResourceMeta> = {
     short: 'BLK',
     basePrice: 120,
     raw: false,
+    rated: false,
     contraband: true,
     color: '#d46b54',
   },
@@ -204,40 +217,103 @@ export const RESOURCE_LIST: ResourceId[] = [
   'contraband',
 ];
 
-export const RAW_RESOURCES: ('silica' | 'helium' | 'aether' | 'biospice')[] = [
+export const RAW_RESOURCES: RawResourceId[] = [
   'silica',
   'helium',
   'aether',
   'biospice',
 ];
 
+export const RATED_RESOURCES: RatedResourceId[] = [
+  'silica',
+  'helium',
+  'aether',
+  'biospice',
+  'alloys',
+];
+
 export const COLONY_FOCUSES: Record<
   ColonyFocus,
   { name: string; short: string; desc: string; color: string }
 > = {
-  extraction: {
-    name: 'Resource Extraction',
-    short: 'Extract',
-    desc: 'Collects native raw ores & gases over time. Fly by to pick up cargo or route to Refining.',
+  harvesting: {
+    name: 'Harvesting',
+    short: 'Harvest',
+    desc: 'Select 1 native resource to harvest at its planet purity (Low/Normal/High). Stops when storage is full.',
     color: '#c9a27e',
   },
   refining: {
     name: 'Refining',
     short: 'Refining',
-    desc: 'Processes raw ores into Refined Alloys. Best fed by Extraction routes and routed into Manufacturing.',
+    desc: 'Refines base ores into Refined Alloys. Max quality scales by Colony Level (Lv1 Low, Lv2 Normal, Lv3 High).',
     color: '#e8a863',
   },
   science: {
     name: 'Science',
     short: 'Science',
-    desc: 'Generates Research Points (RP) for Tech Trees and synthesizes Quantum Relics.',
+    desc: 'Synthesizes Quantum Relics to trade at stations for RP, upgrade colonies, or enhance manufactured gear.',
     color: '#88b7c4',
   },
   manufacturing: {
     name: 'Manufacturing',
     short: 'Manufacture',
-    desc: 'Produces superior weapons & ship equipment to buy on-planet. Best quality when fed by Refining routes.',
+    desc: 'Vaults base & refined resources to fabricate random equipment crates (Low/Normal/High) and upgrade gear with Relics.',
     color: '#d46b54',
+  },
+};
+
+export const COLONY_STORAGE_CAP: Record<number, number> = {
+  1: 30,
+  2: 65,
+  3: 120,
+};
+
+export const REFINING_MAX_QUALITY: Record<number, ResourceQuality> = {
+  1: 'low',
+  2: 'normal',
+  3: 'high',
+};
+
+export const COLONY_UPKEEP_INTERVAL = 20; // seconds between continuous credit upkeep collection
+export const QUANTUM_RELIC_RP_VALUE = 25; // RP earned per Quantum Relic traded at Trade Stations
+
+export interface ManufacturingBoxSpec {
+  quality: ResourceQuality;
+  label: string;
+  baseCost: number;
+  alloyCost: number;
+  relicCost: number;
+  baseOddsLabel: string;
+  relicOddsLabel: string;
+}
+
+export const MANUFACTURING_BOX_SPECS: Record<ResourceQuality, ManufacturingBoxSpec> = {
+  low: {
+    quality: 'low',
+    label: 'Low-Grade Crate',
+    baseCost: 4,
+    alloyCost: 2,
+    relicCost: 1,
+    baseOddsLabel: '65% Dust · 35% Sage',
+    relicOddsLabel: '10% Relic · 45% Sage · 45% Dust',
+  },
+  normal: {
+    quality: 'normal',
+    label: 'Normal-Grade Crate',
+    baseCost: 4,
+    alloyCost: 2,
+    relicCost: 2,
+    baseOddsLabel: '55% Sage · 45% Amber',
+    relicOddsLabel: '24% Relic · 48% Amber · 28% Sage',
+  },
+  high: {
+    quality: 'high',
+    label: 'High-Grade Crate',
+    baseCost: 4,
+    alloyCost: 2,
+    relicCost: 3,
+    baseOddsLabel: '80% Amber · 20% Relic',
+    relicOddsLabel: '48% Relic · 52% Amber',
   },
 };
 
@@ -317,8 +393,8 @@ export const TECH_TREE: TechNodeDef[] = [
   {
     id: 'col_drills',
     branch: 'colony',
-    name: 'Deep Core Drills',
-    description: '+35% colony resource extraction & passive stockpile rate.',
+    name: 'Deep Core Harvesters',
+    description: '+35% colony harvesting yield & probability boost.',
     costRp: 25,
     costCredits: 180,
     requires: [],
@@ -338,7 +414,7 @@ export const TECH_TREE: TechNodeDef[] = [
     id: 'col_defense',
     branch: 'colony',
     name: 'Orbital Defense Grid',
-    description: 'Colonies gain +60% defense HP and stronger turrets.',
+    description: 'Colonies gain +60% defense HP, stronger turrets, and tougher defense ships.',
     costRp: 65,
     costCredits: 480,
     requires: ['col_drills'],
@@ -348,7 +424,7 @@ export const TECH_TREE: TechNodeDef[] = [
     id: 'col_refining',
     branch: 'colony',
     name: 'Catalytic Refineries',
-    description: '+40% Refining alloy output & faster Diplomatic Assimilation.',
+    description: '+40% Refining alloy output & faster Quantum Relic synthesis.',
     costRp: 85,
     costCredits: 600,
     requires: ['col_logistics'],
@@ -358,7 +434,7 @@ export const TECH_TREE: TechNodeDef[] = [
     id: 'col_manufacturing',
     branch: 'colony',
     name: 'Precision Manufacturing',
-    description: 'Manufacturing colonies stock higher-rarity weapons & equipment 40% faster.',
+    description: 'Manufacturing crates gain +10% bonus rarity odds and +25% vault capacity.',
     costRp: 110,
     costCredits: 820,
     requires: ['col_defense'],
@@ -480,12 +556,14 @@ export interface PlanetDefenseLevelSpec {
   label: string;
   credits: number;
   alloys: number;
+  relics: number;
   bonusHp: number;
   turretRangeMult: number;
   turretDamage: number;
   turretCooldown: number;
   bolts: number;
   deploysFriendlyMines: boolean;
+  defenseShips: number;
 }
 
 export const PLANET_DEFENSE_LEVELS: Record<number, PlanetDefenseLevelSpec> = {
@@ -494,48 +572,70 @@ export const PLANET_DEFENSE_LEVELS: Record<number, PlanetDefenseLevelSpec> = {
     label: 'Unarmed Outpost',
     credits: 0,
     alloys: 0,
+    relics: 0,
     bonusHp: 0,
     turretRangeMult: 0,
     turretDamage: 0,
     turretCooldown: 99,
     bolts: 0,
     deploysFriendlyMines: false,
+    defenseShips: 0,
   },
   1: {
     level: 1,
     label: 'Orbital Auto-Turrets',
     credits: 140,
     alloys: 2,
+    relics: 0,
     bonusHp: 75,
     turretRangeMult: 1.9,
     turretDamage: 18,
     turretCooldown: 1.05,
     bolts: 1,
     deploysFriendlyMines: false,
+    defenseShips: 0,
   },
   2: {
     level: 2,
     label: 'Twin Defense Batteries',
     credits: 280,
     alloys: 5,
+    relics: 0,
     bonusHp: 165,
     turretRangeMult: 2.25,
     turretDamage: 24,
     turretCooldown: 0.85,
     bolts: 2,
     deploysFriendlyMines: false,
+    defenseShips: 0,
   },
   3: {
     level: 3,
-    label: 'Citadel Grid + Mines',
+    label: 'Defense Interceptor + Mines',
     credits: 460,
-    alloys: 9,
+    alloys: 8,
+    relics: 2,
     bonusHp: 280,
     turretRangeMult: 2.6,
     turretDamage: 30,
     turretCooldown: 0.7,
     bolts: 2,
     deploysFriendlyMines: true,
+    defenseShips: 1,
+  },
+  4: {
+    level: 4,
+    label: 'Heavy Escort Squadron (2 Ships)',
+    credits: 720,
+    alloys: 14,
+    relics: 4,
+    bonusHp: 420,
+    turretRangeMult: 2.9,
+    turretDamage: 36,
+    turretCooldown: 0.6,
+    bolts: 2,
+    deploysFriendlyMines: true,
+    defenseShips: 2,
   },
 };
 
@@ -548,14 +648,180 @@ export const MINE_DEFAULTS = {
   replenishPeriod: 45,
 };
 
-export function emptyCargo(): Record<ResourceId, number> {
+export function emptyBuckets(): QualityBuckets {
+  return { low: 0, normal: 0, high: 0 };
+}
+
+export function emptyCargo(): CargoManifest {
   return {
-    silica: 0,
-    helium: 0,
-    aether: 0,
-    biospice: 0,
-    alloys: 0,
+    silica: emptyBuckets(),
+    helium: emptyBuckets(),
+    aether: emptyBuckets(),
+    biospice: emptyBuckets(),
+    alloys: emptyBuckets(),
     relics: 0,
     contraband: 0,
   };
+}
+
+export function cloneCargo(manifest: CargoManifest): CargoManifest {
+  return {
+    silica: { ...manifest.silica },
+    helium: { ...manifest.helium },
+    aether: { ...manifest.aether },
+    biospice: { ...manifest.biospice },
+    alloys: { ...manifest.alloys },
+    relics: manifest.relics,
+    contraband: manifest.contraband,
+  };
+}
+
+export function isRatedResource(id: ResourceId): id is RatedResourceId {
+  return id !== 'relics' && id !== 'contraband';
+}
+
+export function getResourceCount(
+  manifest: CargoManifest,
+  id: ResourceId,
+  quality?: ResourceQuality,
+): number {
+  if (!isRatedResource(id)) {
+    return manifest[id] ?? 0;
+  }
+  const b = manifest[id];
+  if (!b) return 0;
+  if (quality) return b[quality] ?? 0;
+  return (b.low ?? 0) + (b.normal ?? 0) + (b.high ?? 0);
+}
+
+export function getResourceCountAtLeastQuality(
+  manifest: CargoManifest,
+  id: ResourceId,
+  minQuality?: ResourceQuality,
+): number {
+  if (!isRatedResource(id) || !minQuality) {
+    return getResourceCount(manifest, id);
+  }
+  const minRank = QUALITY_RANK[minQuality];
+  const b = manifest[id];
+  if (!b) return 0;
+  let total = 0;
+  for (const q of QUALITY_ORDER) {
+    if (QUALITY_RANK[q] >= minRank) {
+      total += b[q] ?? 0;
+    }
+  }
+  return total;
+}
+
+export function addCargo(
+  manifest: CargoManifest,
+  id: ResourceId,
+  amount: number,
+  quality: ResourceQuality = 'normal',
+): void {
+  const qty = Math.floor(amount);
+  if (qty <= 0) return;
+  if (!isRatedResource(id)) {
+    manifest[id] = (manifest[id] ?? 0) + qty;
+    return;
+  }
+  manifest[id][quality] = (manifest[id][quality] ?? 0) + qty;
+}
+
+export function removeCargo(
+  manifest: CargoManifest,
+  id: ResourceId,
+  amount: number,
+  quality?: ResourceQuality,
+  minQuality?: ResourceQuality,
+): number {
+  let remaining = Math.floor(amount);
+  if (remaining <= 0) return 0;
+
+  if (!isRatedResource(id)) {
+    const avail = manifest[id] ?? 0;
+    const take = Math.min(avail, remaining);
+    manifest[id] = avail - take;
+    return take;
+  }
+
+  const b = manifest[id];
+  if (quality) {
+    const avail = b[quality] ?? 0;
+    const take = Math.min(avail, remaining);
+    b[quality] = avail - take;
+    return take;
+  }
+
+  // Consume lowest eligible quality first (to preserve player's High quality when any quality is accepted)
+  let removed = 0;
+  const minRank = minQuality ? QUALITY_RANK[minQuality] : 0;
+  for (const q of QUALITY_ORDER) {
+    if (QUALITY_RANK[q] < minRank) continue;
+    if (remaining <= 0) break;
+    const avail = b[q] ?? 0;
+    if (avail <= 0) continue;
+    const take = Math.min(avail, remaining);
+    b[q] = avail - take;
+    removed += take;
+    remaining -= take;
+  }
+  return removed;
+}
+
+export function getCargoUsed(cargo: CargoManifest): number {
+  let total = 0;
+  for (const id of RATED_RESOURCES) {
+    const b = cargo[id];
+    if (b) {
+      total += (b.low ?? 0) + (b.normal ?? 0) + (b.high ?? 0);
+    }
+  }
+  total += (cargo.relics ?? 0) + (cargo.contraband ?? 0);
+  return total;
+}
+
+export function listCargoEntries(cargo: CargoManifest): CargoEntry[] {
+  const entries: CargoEntry[] = [];
+  for (const id of RATED_RESOURCES) {
+    const b = cargo[id];
+    if (!b) continue;
+    for (const q of ['high', 'normal', 'low'] as ResourceQuality[]) {
+      if ((b[q] ?? 0) > 0) {
+        entries.push({ id, quality: q, amount: b[q] });
+      }
+    }
+  }
+  if ((cargo.relics ?? 0) > 0) {
+    entries.push({ id: 'relics', amount: cargo.relics });
+  }
+  if ((cargo.contraband ?? 0) > 0) {
+    entries.push({ id: 'contraband', amount: cargo.contraband });
+  }
+  return entries;
+}
+
+export function minQuality(a: ResourceQuality, b: ResourceQuality): ResourceQuality {
+  return QUALITY_RANK[a] <= QUALITY_RANK[b] ? a : b;
+}
+
+export function highestQualityAvailable(
+  manifest: CargoManifest,
+  id: RatedResourceId,
+  maxQ: ResourceQuality = 'high',
+): ResourceQuality | null {
+  const b = manifest[id];
+  if (!b) return null;
+  const maxRank = QUALITY_RANK[maxQ];
+  for (const q of ['high', 'normal', 'low'] as ResourceQuality[]) {
+    if (QUALITY_RANK[q] <= maxRank && (b[q] ?? 0) > 0) {
+      return q;
+    }
+  }
+  // If only higher quality than maxQ exists, allow using it (capped at maxQ on output)
+  for (const q of ['low', 'normal', 'high'] as ResourceQuality[]) {
+    if ((b[q] ?? 0) > 0) return q;
+  }
+  return null;
 }

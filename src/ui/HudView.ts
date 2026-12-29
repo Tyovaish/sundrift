@@ -1,25 +1,38 @@
 import {
   COLONY_FOCUSES,
-  FACTIONS,
+  COLONY_UPKEEP_INTERVAL,
+  createPlayerFaction,
+  FACTION_ICON_LIST,
+  FACTION_ICON_PRESETS,
+  getCargoUsed,
+  listCargoEntries,
+  QUALITY_META,
+  QUANTUM_RELIC_RP_VALUE,
   RARITY_META,
   RESOURCES,
-  RESOURCE_LIST,
 } from '../core/constants';
 import type {
+  CargoManifest,
   EnemyShip,
-  FactionId,
+  FactionIconId,
   GameEvent,
   GameState,
   OwnerFactionId,
   Planet,
+  PlayerFaction,
   PlayerShip,
-  ResourceId,
   ShipPart,
   Station,
 } from '../core/types';
 import type { IGameTransport } from '../net/transport';
-import { getProbeCost } from '../sim/colonies';
-import { computeShipStats, getCargoUsed } from '../sim/lootGen';
+import { getFactionIconSvg } from '../render/factionIcons';
+import {
+  getColonyStorageCap,
+  getColonyUpkeepCost,
+  getProbeCost,
+} from '../sim/colonies';
+import { getStationCargoPreview } from '../sim/economy';
+import { computeShipStats } from '../sim/lootGen';
 
 export const ENEMY_TRACK_MAX_DIST = 750;
 const HUD_VIEW_HEIGHT = 1050;
@@ -32,12 +45,6 @@ export interface TrackedOffscreenEnemy {
   isScannerThreat: boolean;
 }
 
-/**
- * Tracks enemy ships ONLY after they have entered the visible screen, and keeps
- * showing off-screen edge indicators for them up to `maxTrackDist` (default 750).
- * Once an enemy moves past `maxTrackDist` or is destroyed/no longer hostile,
- * tracking drops until it comes back on screen.
- */
 export function computeTrackedOffscreenEnemies(
   enemies: EnemyShip[],
   player: PlayerShip,
@@ -55,9 +62,11 @@ export function computeTrackedOffscreenEnemies(
   const offscreenTracked: TrackedOffscreenEnemy[] = [];
 
   for (const enemy of enemies) {
-    if (enemy.hp <= 0) continue;
+    if (enemy.hp <= 0 || enemy.kind === 'defense_ship') continue;
     const isScannerThreat =
-      enemy.disposition === 'friendly' && Boolean(enemy.contrabandScanner) && hasContraband;
+      enemy.disposition === 'friendly' &&
+      Boolean(enemy.contrabandScanner) &&
+      hasContraband;
     if (enemy.disposition !== 'hostile' && !isScannerThreat) continue;
 
     eligibleIds.add(enemy.id);
@@ -100,7 +109,7 @@ export interface HudCallbacks {
 }
 
 export interface StartScreenCallbacks {
-  onNewGame: (faction: FactionId) => void;
+  onNewGame: (faction: PlayerFaction) => void;
   onContinue: () => void;
   canInstallPwa?: boolean;
   onInstallPwa?: () => void;
@@ -118,6 +127,7 @@ export interface CampaignMenuCallbacks {
 export interface OrbitTarget {
   kind: 'planet' | 'station';
   id: string;
+  inDockRange: boolean;
   planet?: Planet;
   station?: Station;
 }
@@ -155,14 +165,12 @@ function formatDuration(seconds: number): string {
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
-function ownerLabel(owner: OwnerFactionId, playerFaction: FactionId): string {
-  if (owner === playerFaction && owner in FACTIONS) {
-    return `${FACTIONS[owner as FactionId].name.split(' ')[0].toUpperCase()} · YOU`;
+function ownerLabel(owner: OwnerFactionId, factionName: string, debt: number): string {
+  if (owner === 'player') {
+    return `${factionName.split(' ')[0].toUpperCase()} · COLONY`;
   }
-  if (owner in FACTIONS) {
-    return FACTIONS[owner as FactionId].name.split(' ')[0].toUpperCase();
-  }
-  if (owner === 'bandit') return 'RAIDER';
+  if (owner === 'bandit') return 'RAIDER HOLDOUT';
+  if (debt > 0) return `DEFAULTED · ${debt} CR DEBT`;
   return 'NEUTRAL';
 }
 
@@ -232,6 +240,10 @@ function injectUiStyles(): void {
       background: rgba(126, 168, 142, 0.22);
       border-color: rgba(126, 168, 142, 0.6); color: #d9efe1;
     }
+    :where(.sd-btn.amber) {
+      background: rgba(232, 168, 99, 0.22);
+      border-color: rgba(232, 168, 99, 0.6); color: #fce3c2;
+    }
     :where(.sd-btn.danger) {
       background: rgba(212, 107, 84, 0.22);
       border-color: rgba(212, 107, 84, 0.6); color: #f9d1c7;
@@ -261,10 +273,14 @@ function injectUiStyles(): void {
     }
     :where(.sd-stat-k) { font-size: 10px; color: #a9b0c2; text-transform: uppercase; letter-spacing: 0.06em; }
     :where(.sd-stat-v) { font-family: 'IBM Plex Mono', monospace; font-size: 14px; font-weight: 600; color: #f2e7d3; margin-top: 2px; }
-    :where(.sd-select) {
-      width: 100%; min-height: 38px; padding: 6px 10px; border-radius: 10px;
-      background: #141722; color: #f2e7d3; border: 1px solid rgba(242, 231, 211, 0.2);
-      font-family: inherit; font-size: 12px;
+    :where(.sd-select), :where(.sd-input) {
+      width: 100%; min-height: 38px; padding: 7px 11px; border-radius: 10px;
+      background: #141722; color: #f2e7d3; border: 1px solid rgba(242, 231, 211, 0.22);
+      font-family: inherit; font-size: 13px;
+    }
+    :where(.sd-input:focus) {
+      outline: none; border-color: #e8a863;
+      box-shadow: 0 0 0 2px rgba(232, 168, 99, 0.22);
     }
     :where(.sd-map-wrap) {
       position: relative; width: 100%; height: 290px; border-radius: 14px; overflow: hidden;
@@ -334,13 +350,16 @@ function injectUiStyles(): void {
     :where(.sd-toast.kind-alert), :where(.sd-toast.kind-combat) { border-left-color: #d46b54; }
     :where(.sd-toast.kind-quest), :where(.sd-toast.kind-colony) { border-left-color: #7ea88e; }
     :where(.sd-toast.kind-warp) { border-left-color: #88b7c4; }
-    :where(.sd-faction-card) {
-      text-align: left; width: 100%; border-radius: 14px; padding: 11px 12px;
-      background: rgba(22, 26, 40, 0.9); border: 1px solid rgba(242, 231, 211, 0.15);
-      color: #f2e7d3; cursor: pointer; transition: border-color 0.15s ease, background 0.15s ease;
+    :where(.sd-icon-preset) {
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      gap: 6px; padding: 12px 10px; border-radius: 14px;
+      background: rgba(22, 26, 40, 0.9); border: 1.5px solid rgba(242, 231, 211, 0.15);
+      color: #f2e7d3; cursor: pointer; text-align: center;
+      transition: border-color 0.15s ease, background 0.15s ease, transform 0.08s ease;
     }
-    :where(.sd-faction-card.selected) {
-      background: rgba(34, 39, 58, 0.98);
+    :where(.sd-icon-preset:active) { transform: scale(0.97); }
+    :where(.sd-icon-preset.selected) {
+      background: rgba(34, 40, 60, 0.98);
       box-shadow: 0 0 0 1px currentColor;
     }
   `;
@@ -370,6 +389,7 @@ export class HudView {
   private readonly lblPrimary = document.getElementById('lbl-context-primary');
   private readonly btnSecondary = document.getElementById('btn-context-secondary') as HTMLButtonElement | null;
   private readonly lblSecondary = document.getElementById('lbl-context-secondary');
+  private readonly icoSecondary = this.btnSecondary?.querySelector('.thumb-btn-icon') ?? null;
 
   private readonly badgeShip = document.getElementById('badge-ship');
   private readonly badgeRoutes = document.getElementById('badge-routes');
@@ -400,9 +420,11 @@ export class HudView {
   private lastBadgesSig = '';
 
   private activeOrbit: OrbitTarget | null = null;
+  private secondaryActionMode: 'none' | 'probe' | 'extract' = 'none';
   private latestState: GameState | null = null;
   private trackedLocationId: string | null = null;
-  private selectedStartFaction: FactionId = 'solstice';
+  private customFactionName = 'Solar Vanguard';
+  private selectedStartIcon: FactionIconId = 'sunburst';
   private waypointPool = new Map<string, HTMLDivElement>();
   private trackedEnemyIds = new Set<string>();
 
@@ -416,23 +438,33 @@ export class HudView {
 
   private bindEvents(): void {
     this.btnPrimary?.addEventListener('click', () => {
-      if (!this.activeOrbit) return;
+      if (!this.activeOrbit || !this.activeOrbit.inDockRange) return;
       this.callbacks.onOpenSheet?.('dock', this.activeOrbit.id);
     });
 
     this.btnSecondary?.addEventListener('click', () => {
       const state = this.latestState;
       const orbit = this.activeOrbit;
-      if (!state || !orbit || orbit.kind !== 'planet') return;
-      this.transport.sendCommand({
-        type: 'launch_probe',
-        playerId: state.localPlayerId,
-        planetId: orbit.id,
-      });
+      if (!state || !orbit || orbit.kind !== 'planet' || !orbit.inDockRange) return;
+      if (this.secondaryActionMode === 'probe') {
+        this.transport.sendCommand({
+          type: 'launch_probe',
+          playerId: state.localPlayerId,
+          planetId: orbit.id,
+        });
+      } else if (this.secondaryActionMode === 'extract') {
+        this.transport.sendCommand({
+          type: 'extract_colony_cargo',
+          playerId: state.localPlayerId,
+          planetId: orbit.id,
+        });
+      }
     });
 
     this.bannerStack?.addEventListener('click', (ev) => {
-      const target = (ev.target as HTMLElement | null)?.closest<HTMLElement>('[data-banner-sheet]');
+      const target = (ev.target as HTMLElement | null)?.closest<HTMLElement>(
+        '[data-banner-sheet]',
+      );
       if (!target) return;
       const sheet = target.dataset.bannerSheet as SheetId | undefined;
       if (sheet) {
@@ -474,17 +506,27 @@ export class HudView {
 
     for (const planet of state.planets) {
       const d = Math.hypot(player.x - planet.x, player.y - planet.y);
-      if (d <= planet.orbitRadius && d < bestDist) {
+      if (d <= planet.orbitRadius * 1.45 && d < bestDist) {
         bestDist = d;
-        best = { kind: 'planet', id: planet.id, planet };
+        best = {
+          kind: 'planet',
+          id: planet.id,
+          inDockRange: d <= planet.orbitRadius + 30,
+          planet,
+        };
       }
     }
 
     for (const station of state.stations) {
       const d = Math.hypot(player.x - station.x, player.y - station.y);
-      if (d <= station.orbitRadius && d < bestDist) {
+      if (d <= station.orbitRadius * 1.45 && d < bestDist) {
         bestDist = d;
-        best = { kind: 'station', id: station.id, station };
+        best = {
+          kind: 'station',
+          id: station.id,
+          inDockRange: d <= station.orbitRadius + 30,
+          station,
+        };
       }
     }
 
@@ -499,7 +541,6 @@ export class HudView {
     const stats = computeShipStats(player, state.unlockedTechs);
     const cargoUsed = getCargoUsed(player.cargo);
 
-    // Hull & Shield bars
     const hullPct = clamp(Math.round((player.hp / Math.max(1, stats.maxHp)) * 100), 0, 100);
     const shieldPct = clamp(
       Math.round((player.shield / Math.max(1, stats.maxShield)) * 100),
@@ -520,7 +561,6 @@ export class HudView {
       this.lastHullText = hullText;
     }
 
-    // Fuel bar
     const fuelPct = clamp(Math.round((player.fuel / Math.max(1, stats.fuelMax)) * 100), 0, 100);
     const fuelText = `${Math.max(0, Math.round(player.fuel))}`;
     if (this.barFuel && fuelPct !== this.lastFuelPct) {
@@ -532,7 +572,6 @@ export class HudView {
       this.lastFuelText = fuelText;
     }
 
-    // Telemetry numbers
     const crText = `${Math.floor(player.credits)}`;
     if (this.valCredits && crText !== this.lastCredits) {
       this.valCredits.textContent = crText;
@@ -548,32 +587,32 @@ export class HudView {
       this.valCargo.textContent = cargoText;
       this.lastCargo = cargoText;
     }
-    const ownedPlanets = state.planets.filter((p) => p.owner === player.faction).length;
+    const ownedPlanets = state.planets.filter((p) => p.owner === 'player').length;
     const conquestText = `${ownedPlanets}/${state.planets.length}`;
     if (this.valConquest && conquestText !== this.lastConquest) {
       this.valConquest.textContent = conquestText;
       this.lastConquest = conquestText;
     }
 
-    // Banners (disrupted routes + tracked quest)
     this.updateBanners(state, player);
 
-    // Orbit pill + right-thumb buttons
     this.activeOrbit = this.getNearestOrbitLocation(state);
-    this.updateOrbitAndContext(player, this.activeOrbit);
+    this.updateOrbitAndContext(state, player, this.activeOrbit);
 
-    // Nav badges
     this.updateNavBadges(state, player);
-
-    // Screen-edge waypoints
     this.updateWaypoints(state, player, cargoUsed, stats.cargoCapacity);
   }
 
   private updateBanners(state: GameState, player: PlayerShip): void {
     if (!this.bannerStack) return;
-    const disruptedRoutes = state.routes.filter((r) => r.ownerId === player.id && r.disrupted);
+    const disruptedRoutes = state.routes.filter(
+      (r) => r.ownerId === player.id && r.disrupted,
+    );
+    const defaultedColonies = state.planets.filter(
+      (p) => p.owner === 'neutral' && p.debt > 0,
+    );
 
-    const sig = disruptedRoutes.map((r) => r.id).join(',');
+    const sig = `${disruptedRoutes.map((r) => r.id).join(',')}|${defaultedColonies.map((p) => p.id).join(',')}`;
     if (sig === this.lastBannerSig) return;
     this.lastBannerSig = sig;
 
@@ -587,10 +626,23 @@ export class HudView {
           `</button>`,
       );
     }
+    if (defaultedColonies.length > 0) {
+      const count = defaultedColonies.length;
+      chips.push(
+        `<button type="button" class="hud-banner-chip quest" data-banner-sheet="map">` +
+          `<span>⚠ ${count} COLON${count > 1 ? 'IES' : 'Y'} IN DEBT (NEUTRAL)</span>` +
+          `<span>MAP ▸</span>` +
+          `</button>`,
+      );
+    }
     this.bannerStack.innerHTML = chips.join('');
   }
 
-  private updateOrbitAndContext(player: PlayerShip, orbit: OrbitTarget | null): void {
+  private updateOrbitAndContext(
+    state: GameState,
+    player: PlayerShip,
+    orbit: OrbitTarget | null,
+  ): void {
     if (!orbit) {
       if (this.lastOrbitSig !== 'none') {
         this.orbitPill?.classList.add('hidden');
@@ -600,6 +652,7 @@ export class HudView {
       if (this.lastContextSig !== 'none') {
         this.btnPrimary?.classList.add('hidden');
         this.btnSecondary?.classList.add('hidden');
+        this.secondaryActionMode = 'none';
         this.lastContextSig = 'none';
       }
       return;
@@ -607,35 +660,61 @@ export class HudView {
 
     if (orbit.kind === 'planet' && orbit.planet) {
       const p = orbit.planet;
-      const isExtracting = player.extractingPlanetId === p.id;
-      const isRivalSiege = p.owner !== 'neutral' && p.owner !== player.faction && p.defenseHp > 0;
-      const stockTotal = RESOURCE_LIST.reduce((sum, r) => sum + (p.stockpile[r] ?? 0), 0);
+      const isBanditSiege = p.owner === 'bandit' && p.defenseHp > 0;
+      const stockTotal = getCargoUsed(p.stockpile);
+      const storageCap = getColonyStorageCap(state, p);
+      const stockEntries = listCargoEntries(p.stockpile);
+      const isFull = stockTotal >= storageCap;
 
       const tag = p.probed
-        ? `${ownerLabel(p.owner, player.faction)} · ${COLONY_FOCUSES[p.focus].short.toUpperCase()}`
-        : `${ownerLabel(p.owner, player.faction)} · UNPROBED`;
+        ? p.owner === 'player'
+          ? `${COLONY_FOCUSES[p.focus].short.toUpperCase()} LV${p.colonyTier}${isFull ? ' · FULL' : ''}`
+          : ownerLabel(p.owner, state.playerFaction.name, p.debt)
+        : `${ownerLabel(p.owner, state.playerFaction.name, p.debt)} · UNPROBED`;
 
+      // Quick fly-by stats of cargo available to extract
       let sub = '';
-      if (isExtracting) {
-        sub = `Drive-by pickup active... · Stockpile: ${stockTotal} units`;
-      } else if (isRivalSiege) {
-        sub = `Defense HP: ${Math.round(p.defenseHp)} / ${Math.round(p.maxDefenseHp)}`;
+      if (isBanditSiege) {
+        sub = `Raider Defense HP: ${Math.round(p.defenseHp)} / ${Math.round(p.maxDefenseHp)}`;
       } else if (!p.probed) {
-        const probeCost = getProbeCost(player.faction);
-        sub = `Launch Probe (${probeCost} CR) or Dock`;
-      } else if (p.owner === player.faction) {
-        sub = `Colony Tier ${p.colonyTier} · Stockpile: ${stockTotal} units`;
+        sub = `Unprobed · Launch Probe (${getProbeCost()} CR) or Dock`;
+      } else if (p.owner === 'player') {
+        const upkeep = getColonyUpkeepCost(p);
+        if (stockEntries.length > 0) {
+          const preview = stockEntries
+            .slice(0, 3)
+            .map((e) => {
+              const qStr = e.quality ? `[${QUALITY_META[e.quality].short}]` : '';
+              return `${RESOURCES[e.id].short}${qStr} ${e.amount}`;
+            })
+            .join(' · ');
+          sub = `Extract (${stockTotal}/${storageCap}): ${preview} · -${upkeep}CR/${COLONY_UPKEEP_INTERVAL}s`;
+        } else {
+          const harv =
+            p.focus === 'harvesting'
+              ? `Harvesting ${RESOURCES[p.harvestResource].short}[${QUALITY_META[p.deposits[p.harvestResource].purity].short}]`
+              : `${COLONY_FOCUSES[p.focus].name} active`;
+          sub = `${harv} · Vault 0/${storageCap} · -${upkeep}CR/${COLONY_UPKEEP_INTERVAL}s`;
+        }
+      } else if (p.debt > 0) {
+        sub = `Colony Frozen (${stockTotal} stored) · Pay ${p.debt} CR debt to restart`;
       } else {
-        sub = 'Probed — Dock to colonize for resource extraction';
+        const bestDep = p.deposits[p.harvestResource];
+        sub = `Probed · ${RESOURCES[p.harvestResource].short} ${Math.round(bestDep.probability * 100)}% [${QUALITY_META[bestDep.purity].short}] — Dock to colonize`;
       }
 
-      const orbitSig = `p:${p.id}:${tag}:${sub}:${isExtracting ? 1 : 0}:${isRivalSiege ? 1 : 0}`;
+      const orbitSig = `p:${p.id}:${tag}:${sub}:${isBanditSiege ? 1 : 0}:${stockTotal}:${storageCap}:${p.owner}`;
       if (orbitSig !== this.lastOrbitSig) {
         this.orbitPill?.classList.remove('hidden');
-        if (this.orbitName) this.orbitName.textContent = p.name;
+        if (this.orbitName) {
+          this.orbitName.innerHTML =
+            p.owner === 'player'
+              ? `<span style="display:inline-flex;align-items:center;gap:5px;">${getFactionIconSvg(state.playerFaction.iconId, state.playerFaction.color, 15)}<span>${esc(p.name)}</span></span>`
+              : esc(p.name);
+        }
         if (this.orbitTag) this.orbitTag.textContent = tag;
         if (this.orbitSub) this.orbitSub.textContent = sub;
-        if (isExtracting || isRivalSiege) {
+        if (isBanditSiege || p.owner === 'player') {
           this.extractWrap?.classList.remove('hidden');
         } else {
           this.extractWrap?.classList.add('hidden');
@@ -643,11 +722,11 @@ export class HudView {
         this.lastOrbitSig = orbitSig;
       }
 
-      if (isExtracting || isRivalSiege) {
-        const pct = isExtracting
-          ? clamp(Math.round(player.extractAccumulator * 100), 0, 100)
-          : clamp(Math.round((p.defenseHp / Math.max(1, p.maxDefenseHp)) * 100), 0, 100);
-        const color = isRivalSiege ? '#d46b54' : '#7ea88e';
+      if (isBanditSiege || p.owner === 'player') {
+        const pct = isBanditSiege
+          ? clamp(Math.round((p.defenseHp / Math.max(1, p.maxDefenseHp)) * 100), 0, 100)
+          : clamp(Math.round((stockTotal / Math.max(1, storageCap)) * 100), 0, 100);
+        const color = isBanditSiege ? '#d46b54' : isFull ? '#e8a863' : '#7ea88e';
         if (this.extractBar) {
           if (pct !== this.lastExtractPct) {
             this.extractBar.style.width = `${pct}%`;
@@ -660,13 +739,32 @@ export class HudView {
         }
       }
 
-      const ctxSig = p.probed ? 'probed' : 'unprobed';
+      // Context buttons only active when inside dock range
+      const wantSecondary: 'none' | 'probe' | 'extract' = !orbit.inDockRange
+        ? 'none'
+        : !p.probed
+          ? 'probe'
+          : p.owner === 'player' && stockTotal > 0
+            ? 'extract'
+            : 'none';
+      const ctxSig = `${orbit.inDockRange ? 1 : 0}:${wantSecondary}`;
       if (ctxSig !== this.lastContextSig) {
-        this.btnPrimary?.classList.remove('hidden');
-        if (this.lblPrimary) this.lblPrimary.textContent = 'DOCK';
-        if (!p.probed) {
+        this.secondaryActionMode = wantSecondary;
+        if (orbit.inDockRange) {
+          this.btnPrimary?.classList.remove('hidden');
+          if (this.lblPrimary) this.lblPrimary.textContent = 'DOCK';
+        } else {
+          this.btnPrimary?.classList.add('hidden');
+        }
+
+        if (wantSecondary === 'probe') {
           this.btnSecondary?.classList.remove('hidden');
+          if (this.icoSecondary) this.icoSecondary.textContent = '◎';
           if (this.lblSecondary) this.lblSecondary.textContent = 'PROBE';
+        } else if (wantSecondary === 'extract') {
+          this.btnSecondary?.classList.remove('hidden');
+          if (this.icoSecondary) this.icoSecondary.textContent = '↓';
+          if (this.lblSecondary) this.lblSecondary.textContent = 'EXTRACT';
         } else {
           this.btnSecondary?.classList.add('hidden');
         }
@@ -677,11 +775,27 @@ export class HudView {
 
     if (orbit.kind === 'station' && orbit.station) {
       const s = orbit.station;
-      const tag = s.isBlackMarket ? 'BLACK MARKET' : 'STATION';
-      const sub = s.isBlackMarket
-        ? 'Contraband & salvage hub — Dock to trade'
-        : 'Trade port & hull repair — Dock';
-      const orbitSig = `s:${s.id}:${tag}`;
+      const tag = s.isBlackMarket ? 'BLACK MARKET' : 'TRADE STATION';
+      const preview = getStationCargoPreview(state, s, player);
+
+      let sub = '';
+      if (preview.items.length > 0 || preview.relicsHeld > 0) {
+        const parts: string[] = [];
+        if (preview.totalSellValue > 0) {
+          parts.push(`Hold Sell: ${preview.totalSellValue} CR`);
+        }
+        for (const it of preview.items.slice(0, 2)) {
+          parts.push(`${it.short}${it.qualityShort ? `[${it.qualityShort}]` : ''} ${it.unitPrice}CR`);
+        }
+        if (preview.relicsHeld > 0) {
+          parts.push(`QRL(${preview.relicsHeld}) → +${preview.relicRpValue} RP`);
+        }
+        sub = parts.join(' · ');
+      } else {
+        sub = `Sell Cargo Hub · QRL → ${QUANTUM_RELIC_RP_VALUE} RP · Dock to trade`;
+      }
+
+      const orbitSig = `s:${s.id}:${tag}:${sub}:${orbit.inDockRange ? 1 : 0}`;
       if (orbitSig !== this.lastOrbitSig) {
         this.orbitPill?.classList.remove('hidden');
         if (this.orbitName) this.orbitName.textContent = s.name;
@@ -691,18 +805,28 @@ export class HudView {
         this.lastOrbitSig = orbitSig;
       }
 
-      if (this.lastContextSig !== 'station') {
-        this.btnPrimary?.classList.remove('hidden');
-        if (this.lblPrimary) this.lblPrimary.textContent = 'DOCK';
+      const ctxSig = orbit.inDockRange ? 'station-dock' : 'station-flyby';
+      if (ctxSig !== this.lastContextSig) {
+        this.secondaryActionMode = 'none';
+        if (orbit.inDockRange) {
+          this.btnPrimary?.classList.remove('hidden');
+          if (this.lblPrimary) this.lblPrimary.textContent = 'DOCK';
+        } else {
+          this.btnPrimary?.classList.add('hidden');
+        }
         this.btnSecondary?.classList.add('hidden');
-        this.lastContextSig = 'station';
+        this.lastContextSig = ctxSig;
       }
     }
   }
 
   private updateNavBadges(state: GameState, player: PlayerShip): void {
-    const raided = state.routes.filter((r) => r.ownerId === player.id && r.disrupted).length;
-    const activeQuests = state.quests.filter((q) => q.accepted && !q.completed).length;
+    const raided = state.routes.filter(
+      (r) => r.ownerId === player.id && r.disrupted,
+    ).length;
+    const activeQuests = state.quests.filter(
+      (q) => q.status === 'active' || q.status === 'ready_to_turn_in',
+    ).length;
     const invCount = player.inventory.length;
     const sig = `${raided}:${activeQuests}:${invCount}`;
     if (sig === this.lastBadgesSig) return;
@@ -732,13 +856,23 @@ export class HudView {
 
     const items: WaypointItem[] = [];
 
-    // 1. Tracked quest target
-    const tracked = state.quests.find((q) => q.accepted && !q.completed && q.tracked);
+    // 1. Tracked planet quest target (or Return-to-Planet turn-in!)
+    const tracked = state.quests.find(
+      (q) => (q.status === 'active' || q.status === 'ready_to_turn_in') && q.tracked,
+    );
     if (tracked) {
       let tx: number | undefined;
       let ty: number | undefined;
       let label = tracked.title;
-      if (tracked.kind === 'bounty') {
+
+      if (tracked.status === 'ready_to_turn_in') {
+        const giver = state.planets.find((p) => p.id === tracked.planetId);
+        if (giver) {
+          tx = giver.x;
+          ty = giver.y;
+          label = `RETURN · ${giver.name}`;
+        }
+      } else if (tracked.kind === 'bounty') {
         const enemy = state.enemies.find((e) => e.bountyQuestId === tracked.id);
         if (enemy) {
           tx = enemy.x;
@@ -746,6 +880,7 @@ export class HudView {
           label = enemy.name;
         }
       }
+
       if (tx === undefined || ty === undefined) {
         const p = state.planets.find((pl) => pl.id === tracked.targetPlanetId);
         const s = state.stations.find((st) => st.id === tracked.targetPlanetId);
@@ -797,24 +932,16 @@ export class HudView {
       }
     }
 
-    // 3. Cargo >= 80% full -> nearest friendly colony or station
+    // 3. Cargo >= 80% full -> nearest Trade Space Station (since cargo is only sold at stations)
     if (cargoCapacity > 0 && cargoUsed / cargoCapacity >= 0.8) {
-      const candidates: Array<{ x: number; y: number; name: string }> = [];
-      for (const p of state.planets) {
-        if (p.owner === player.faction) candidates.push({ x: p.x, y: p.y, name: p.name });
-      }
-      for (const s of state.stations) {
-        if (s.discovered || candidates.length === 0) {
-          candidates.push({ x: s.x, y: s.y, name: s.name });
-        }
-      }
-      let nearest: { x: number; y: number; name: string } | null = null;
+      let nearest: Station | null = null;
       let bestDist = Infinity;
-      for (const c of candidates) {
-        const d = Math.hypot(c.x - player.x, c.y - player.y);
+      for (const s of state.stations) {
+        if (!s.discovered && state.stations.some((st) => st.discovered)) continue;
+        const d = Math.hypot(s.x - player.x, s.y - player.y);
         if (d < bestDist) {
           bestDist = d;
-          nearest = c;
+          nearest = s;
         }
       }
       if (nearest) {
@@ -879,7 +1006,6 @@ export class HudView {
         this.waypointPool.set(item.key, el);
       }
 
-      // Three.js +Y is UP; DOM +Y is DOWN
       const ux = dx / dist;
       const screenUy = -dy / dist;
       const maxRight = w - padX - cx;
@@ -910,7 +1036,7 @@ export class HudView {
       el.style.transform = `translate3d(${Math.round(px)}px, ${Math.round(py)}px, 0) translate(-50%, -50%)`;
     }
 
-    // 5. Off-screen enemy threat indicators (only tracked after coming on screen, up to 750)
+    // 5. Off-screen enemy threat indicators
     const nearbyOffscreenEnemies = computeTrackedOffscreenEnemies(
       state.enemies,
       player,
@@ -1031,40 +1157,40 @@ export class HudView {
   showStartScreen(hasSave: boolean, callbacks: StartScreenCallbacks): void {
     if (!this.modalOverlay || !this.modalCard) return;
 
-    const factionCards = (Object.keys(FACTIONS) as FactionId[])
-      .map((fid) => {
-        const f = FACTIONS[fid];
-        const selected = this.selectedStartFaction === fid;
-        const perksHtml = f.perks
-          .map((perk) => `<div class="sd-sub" style="margin-top:2px;">• ${esc(perk)}</div>`)
-          .join('');
-        return `
-          <button type="button" class="sd-faction-card ${selected ? 'selected' : ''}" data-pick-faction="${esc(fid)}" style="color:${esc(f.color)};border-color:${selected ? f.color : 'rgba(242,231,211,0.16)'};">
-            <div class="sd-between">
-              <span class="sd-title" style="color:${esc(f.color)};">${esc(f.name)}</span>
-              <span class="sd-badge" style="color:${esc(f.color)};border-color:${esc(f.color)};">${esc(f.tagline)}</span>
-            </div>
-            <div class="sd-sub" style="margin:5px 0 4px;color:#e4dac7;">${esc(f.ideology)}</div>
-            ${perksHtml}
-          </button>
-        `;
-      })
-      .join('');
+    const iconCards = FACTION_ICON_LIST.map((iconId) => {
+      const preset = FACTION_ICON_PRESETS[iconId];
+      const selected = this.selectedStartIcon === iconId;
+      return `
+        <button type="button" class="sd-icon-preset ${selected ? 'selected' : ''}" data-pick-icon="${esc(iconId)}" style="color:${esc(preset.color)};border-color:${selected ? preset.color : 'rgba(242,231,211,0.16)'};">
+          ${getFactionIconSvg(iconId, preset.color, 34)}
+          <div class="sd-title" style="font-size:12px;color:${esc(preset.color)};">${esc(preset.label)}</div>
+          <div class="sd-sub" style="font-size:10px;">${esc(preset.tagline)}</div>
+        </button>
+      `;
+    }).join('');
+
+    const activePreset = FACTION_ICON_PRESETS[this.selectedStartIcon];
 
     this.modalCard.innerHTML = `
       <div class="sd-stack" style="gap:12px;">
         <div style="text-align:center;padding:4px 0 2px;">
           <div class="sd-badge amber" style="margin-bottom:6px;">WARM DUSK FRONTIER</div>
           <h1 style="margin:0;font-size:28px;letter-spacing:0.14em;color:#f2e7d3;">SUNDRIFT</h1>
-          <p class="sd-sub" style="margin:4px 0 0;">Top-Down Space Shooter · Trade · Colonization</p>
+          <p class="sd-sub" style="margin:4px 0 0;">Found Your Faction · Colonize · Manufacture · Conquer</p>
         </div>
 
-        <div class="sd-section-hdr">Choose Your Faction</div>
-        <div class="sd-stack" id="start-faction-list">${factionCards}</div>
+        <div class="sd-card">
+          <label class="sd-stat-k" for="start-faction-name">Create Your Faction Name</label>
+          <input id="start-faction-name" class="sd-input" type="text" maxlength="24" value="${esc(this.customFactionName)}" placeholder="Enter faction name..." style="margin-top:6px;" />
+        </div>
+
+        <div class="sd-section-hdr" style="margin:0;">Select Faction Icon (Shown on Colonized Worlds)</div>
+        <div class="sd-grid-2" id="start-icon-grid">${iconCards}</div>
 
         <div class="sd-stack" style="margin-top:4px;">
           <button type="button" id="btn-start-new" class="sd-btn primary block">
-            Launch New Frontier (${esc(FACTIONS[this.selectedStartFaction].name)})
+            ${getFactionIconSvg(this.selectedStartIcon, '#141722', 18)}
+            <span>Launch Frontier (${esc(this.customFactionName.trim() || 'Solar Vanguard')})</span>
           </button>
           ${
             hasSave
@@ -1077,24 +1203,37 @@ export class HudView {
               : ''
           }
         </div>
+        <div class="sd-sub" style="text-align:center;font-size:11px;color:${esc(activePreset.color)};">
+          Emblem: ${esc(activePreset.label)} · Sell resources at Trade Space Stations
+        </div>
       </div>
     `;
 
     this.modalOverlay.classList.remove('hidden');
 
-    const factionList = this.modalCard.querySelector('#start-faction-list');
-    factionList?.addEventListener('click', (ev) => {
-      const btn = (ev.target as HTMLElement | null)?.closest<HTMLElement>('[data-pick-faction]');
+    const nameInput = this.modalCard.querySelector<HTMLInputElement>('#start-faction-name');
+    const launchBtnSpan = this.modalCard.querySelector<HTMLSpanElement>('#btn-start-new span');
+    nameInput?.addEventListener('input', () => {
+      this.customFactionName = nameInput.value;
+      if (launchBtnSpan) {
+        launchBtnSpan.textContent = `Launch Frontier (${this.customFactionName.trim() || 'Solar Vanguard'})`;
+      }
+    });
+
+    const iconGrid = this.modalCard.querySelector('#start-icon-grid');
+    iconGrid?.addEventListener('click', (ev) => {
+      const btn = (ev.target as HTMLElement | null)?.closest<HTMLElement>('[data-pick-icon]');
       if (!btn) return;
-      const fid = btn.dataset.pickFaction as FactionId | undefined;
-      if (!fid || !(fid in FACTIONS)) return;
-      this.selectedStartFaction = fid;
+      const iconId = btn.dataset.pickIcon as FactionIconId | undefined;
+      if (!iconId || !(iconId in FACTION_ICON_PRESETS)) return;
+      this.selectedStartIcon = iconId;
       this.showStartScreen(hasSave, callbacks);
     });
 
     this.modalCard.querySelector('#btn-start-new')?.addEventListener('click', () => {
+      const faction = createPlayerFaction(this.customFactionName, this.selectedStartIcon);
       this.hideModal();
-      callbacks.onNewGame(this.selectedStartFaction);
+      callbacks.onNewGame(faction);
     });
 
     this.modalCard.querySelector('#btn-start-continue')?.addEventListener('click', () => {
@@ -1152,7 +1291,7 @@ export class HudView {
   }
 
   showDeathModal(
-    lostCargo: Record<ResourceId, number> | null,
+    lostCargo: CargoManifest | null,
     lostEquipment: ShipPart[],
     onContinue: () => void,
   ): void {
@@ -1160,17 +1299,15 @@ export class HudView {
 
     const lostRows: string[] = [];
     if (lostCargo) {
-      for (const resId of RESOURCE_LIST) {
-        const qty = lostCargo[resId] ?? 0;
-        if (qty > 0) {
-          const meta = RESOURCES[resId];
-          lostRows.push(
-            `<div class="sd-between" style="padding:4px 0;border-bottom:1px solid rgba(242,231,211,0.08);">
-              <span style="font-size:12px;color:${esc(meta.color)};">${esc(meta.name)}</span>
-              <span class="sd-mono" style="font-size:12px;color:#f0957f;">-${qty}</span>
-            </div>`,
-          );
-        }
+      for (const entry of listCargoEntries(lostCargo)) {
+        const meta = RESOURCES[entry.id];
+        const qTag = entry.quality ? ` [${QUALITY_META[entry.quality].label}]` : '';
+        lostRows.push(
+          `<div class="sd-between" style="padding:4px 0;border-bottom:1px solid rgba(242,231,211,0.08);">
+            <span style="font-size:12px;color:${esc(meta.color)};">${esc(meta.name)}${esc(qTag)}</span>
+            <span class="sd-mono" style="font-size:12px;color:#f0957f;">-${entry.amount}</span>
+          </div>`,
+        );
       }
     }
 
@@ -1188,7 +1325,7 @@ export class HudView {
           <span class="sd-badge terra">HULL BREACHED</span>
           <h2 style="margin:8px 0 4px;font-size:21px;color:#f2e7d3;">Emergency Escape Pod</h2>
           <p class="sd-sub" style="margin:0;">
-            Your ship was recovered by friendly beacon tugs. Hull, credits, and colonies remain intact, pursuing enemies were cleared to prevent spawn loops, and ship equipment was reset to basic Mk.1 starter gear.
+            Your ship was recovered by friendly beacon tugs. Credits and colonies remain intact, pursuing enemies were cleared, and ship equipment was reset to Mk.1 starter gear.
           </p>
         </div>
 
@@ -1221,7 +1358,10 @@ export class HudView {
     this.modalCard.querySelector('#btn-death-continue')?.addEventListener('click', () => {
       const state = this.latestState;
       if (state) {
-        this.transport.sendCommand({ type: 'dismiss_death', playerId: state.localPlayerId });
+        this.transport.sendCommand({
+          type: 'dismiss_death',
+          playerId: state.localPlayerId,
+        });
       }
       this.hideModal();
       onContinue();
@@ -1230,24 +1370,27 @@ export class HudView {
 
   showVictoryModal(
     player: PlayerShip,
+    playerFaction: PlayerFaction,
     elapsed: number,
     routesCount: number,
     onContinueEndless: () => void,
     onNewCampaign: () => void,
   ): void {
     if (!this.modalOverlay || !this.modalCard) return;
-    const faction = FACTIONS[player.faction];
 
     this.modalCard.innerHTML = `
       <div class="sd-stack" style="gap:12px;">
         <div style="text-align:center;">
+          <div style="display:flex;justify-content:center;margin-bottom:6px;">
+            ${getFactionIconSvg(playerFaction.iconId, playerFaction.color, 44)}
+          </div>
           <span class="sd-badge amber">SECTOR UNIFIED</span>
-          <h2 style="margin:8px 0 4px;font-size:22px;color:${esc(faction.color)};">${esc(faction.name)} Victory</h2>
+          <h2 style="margin:8px 0 4px;font-size:22px;color:${esc(playerFaction.color)};">${esc(playerFaction.name)} Victory</h2>
         </div>
 
         <div class="sd-card amber">
           <p class="sd-sub" style="margin:0;color:#f2e7d3;font-size:13px;line-height:1.5;">
-            ${esc(faction.epilogue)}
+            Every world across all four frontier rings now flies the crest of ${esc(playerFaction.name)}. Harvesters, refineries, quantum labs, and defense squadrons hum in unison under a lasting golden dusk.
           </p>
         </div>
 
@@ -1294,7 +1437,10 @@ export class HudView {
     this.modalCard.querySelector('#btn-victory-endless')?.addEventListener('click', () => {
       const state = this.latestState;
       if (state) {
-        this.transport.sendCommand({ type: 'dismiss_victory', playerId: state.localPlayerId });
+        this.transport.sendCommand({
+          type: 'dismiss_victory',
+          playerId: state.localPlayerId,
+        });
       }
       this.hideModal();
       onContinueEndless();

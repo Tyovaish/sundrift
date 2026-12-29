@@ -1,7 +1,7 @@
-import { STATE_VERSION } from './constants';
+import { createPlayerFaction, STATE_VERSION } from './constants';
 import type { GameState } from './types';
 
-const SAVE_KEY = 'sundrift_save_v1';
+const SAVE_KEY = 'sundrift_save_v4';
 
 export function saveGameState(state: GameState): boolean {
   try {
@@ -15,11 +15,13 @@ export function saveGameState(state: GameState): boolean {
 
 function migrateGameState(raw: GameState): GameState | null {
   if (!raw || !raw.players || !raw.planets) return null;
-  if (raw.version !== 2 && raw.version !== STATE_VERSION) return null;
+  if (raw.version !== STATE_VERSION) return null;
 
   const state: GameState = {
     ...raw,
     version: STATE_VERSION,
+    playerFaction:
+      raw.playerFaction ?? createPlayerFaction('Solar Vanguard', 'sunburst'),
     mines: Array.isArray(raw.mines) ? raw.mines : [],
   };
 
@@ -34,15 +36,22 @@ function migrateGameState(raw: GameState): GameState | null {
 
   for (const planet of state.planets) {
     if (typeof planet.defenseLevel !== 'number') {
-      planet.defenseLevel =
-        planet.owner === 'neutral' || planet.owner === 'bandit'
-          ? 0
-          : planet.defenseHp > 0
-            ? Math.min(3, Math.max(1, planet.ring - 1))
-            : 0;
+      planet.defenseLevel = 0;
     }
     if (typeof planet.mineReplenishTimer !== 'number') {
       planet.mineReplenishTimer = 0;
+    }
+    if (typeof planet.defenseShipRespawnTimer !== 'number') {
+      planet.defenseShipRespawnTimer = 0;
+    }
+    if (typeof planet.upkeepTimer !== 'number') {
+      planet.upkeepTimer = 0;
+    }
+    if (typeof planet.debt !== 'number') {
+      planet.debt = 0;
+    }
+    if (typeof planet.refiningCycleCount !== 'number') {
+      planet.refiningCycleCount = 0;
     }
   }
 
@@ -66,6 +75,7 @@ function migrateGameState(raw: GameState): GameState | null {
     }
     if (typeof enemy.loseInterestTimer !== 'number') enemy.loseInterestTimer = 0;
     if (typeof enemy.disengageCooldown !== 'number') enemy.disengageCooldown = 0;
+    if (!Array.isArray(enemy.stolenCargo)) enemy.stolenCargo = [];
   }
 
   return state;

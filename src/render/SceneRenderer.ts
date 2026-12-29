@@ -1,7 +1,6 @@
 import * as THREE from 'three';
 import {
   BIOME_PALETTES,
-  FACTIONS,
   RARITY_META,
   RESOURCES,
   WEAPON_ARCHETYPES,
@@ -9,11 +8,11 @@ import {
 import { SeededRng } from '../core/rng';
 import type {
   EnemyShip,
-  FactionId,
   GameState,
   LootDrop,
   OwnerFactionId,
   Planet,
+  PlayerFaction,
   PlayerId,
   ProbeEntity,
   RouteKind,
@@ -21,6 +20,7 @@ import type {
   SpaceMine,
   Station,
 } from '../core/types';
+import { createFactionEmblemTexture } from './factionIcons';
 import { createFogOverlayMaterial, createLoFiPlanetMaterial } from './shaders';
 import {
   buildCourierGroup,
@@ -49,8 +49,11 @@ interface PlanetVisual {
   turretArcs: THREE.Mesh[];
   relaySatellite: THREE.Group;
   extractRing: THREE.Mesh;
+  factionBadge: THREE.Sprite;
   spinSpeed: number;
   lastOwner: OwnerFactionId;
+  lastDebt: number;
+  lastAccentHex: number;
 }
 
 interface StationVisual {
@@ -69,7 +72,7 @@ interface PlayerVisual {
   trailTimer: number;
   badgeSprite: THREE.Sprite | null;
   callsign: string;
-  faction: FactionId;
+  factionColor: string;
 }
 
 interface EnemyVisual {
@@ -119,9 +122,9 @@ interface SonarRing {
 
 const VIEW_HEIGHT = 1050;
 
-function factionOwnerColor(owner: OwnerFactionId): number {
-  if (owner === 'solstice' || owner === 'meridian' || owner === 'vesper') {
-    return FACTIONS[owner].accentHex;
+function factionOwnerColor(owner: OwnerFactionId, playerAccentHex = 0xe8a863): number {
+  if (owner === 'player') {
+    return playerAccentHex;
   }
   if (owner === 'bandit') {
     return 0xd46b54;
@@ -138,12 +141,11 @@ function makeCircleLoopGeometry(radius: number, segments = 64): THREE.BufferGeom
   return new THREE.BufferGeometry().setFromPoints(pts);
 }
 
-function createCallsignBadge(callsign: string, faction: FactionId): THREE.Sprite {
+function createCallsignBadge(callsign: string, color: string): THREE.Sprite {
   const canvas = document.createElement('canvas');
   canvas.width = 256;
   canvas.height = 64;
   const ctx = canvas.getContext('2d')!;
-  const color = FACTIONS[faction].color;
 
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   ctx.font = '600 22px ui-sans-serif, system-ui, -apple-system, sans-serif';
@@ -206,6 +208,8 @@ export class SceneRenderer {
   private glowCreamTex: THREE.CanvasTexture;
   private starTex: THREE.CanvasTexture;
   private nebulaTex: THREE.CanvasTexture;
+  private factionEmblemTex: THREE.CanvasTexture | null = null;
+  private factionEmblemKey = '';
   private particleGeo: THREE.CircleGeometry;
   private sonarGeo: THREE.RingGeometry;
   private projBodyGeo: THREE.PlaneGeometry;
@@ -596,14 +600,38 @@ export class SceneRenderer {
     }
   }
 
-  private createPlanetVisual(planet: Planet, seed: number): PlanetVisual {
+  private ensureFactionEmblemTex(faction: PlayerFaction): THREE.CanvasTexture {
+    const key = `${faction.iconId}:${faction.color}`;
+    if (!this.factionEmblemTex || this.factionEmblemKey !== key) {
+      this.factionEmblemTex?.dispose();
+      this.factionEmblemTex = createFactionEmblemTexture(faction.iconId, faction.color);
+      this.factionEmblemKey = key;
+      for (const vis of this.planetVisuals.values()) {
+        vis.factionBadge.material.map = this.factionEmblemTex;
+        vis.factionBadge.material.needsUpdate = true;
+      }
+    }
+    return this.factionEmblemTex;
+  }
+
+  private createPlanetVisual(
+    planet: Planet,
+    seed: number,
+    playerFaction: PlayerFaction,
+  ): PlanetVisual {
     const group = new THREE.Group();
     group.position.set(planet.x, planet.y, -5);
 
     const palette = BIOME_PALETTES[planet.biome];
-    const planetSeed = (seed * 31 + planet.id.split('').reduce((a, c) => a + c.charCodeAt(0), 0)) >>> 0;
+    const planetSeed =
+      (seed * 31 + planet.id.split('').reduce((a, c) => a + c.charCodeAt(0), 0)) >>> 0;
     const texture = createPlanetTexture(planet.biome, planetSeed);
-    const material = createLoFiPlanetMaterial(texture, palette.halo, planet.discovered, planet.probed);
+    const material = createLoFiPlanetMaterial(
+      texture,
+      palette.halo,
+      planet.discovered,
+      planet.probed,
+    );
 
     const disc = new THREE.Mesh(new THREE.CircleGeometry(planet.radius, 48), material);
     group.add(disc);
@@ -623,14 +651,20 @@ export class SceneRenderer {
     group.add(haloSprite);
 
     // Orbit ring halo
-    const ownerColor = factionOwnerColor(planet.owner);
+    const ownerColor =
+      planet.owner === 'neutral' && planet.debt > 0
+        ? 0xd46b54
+        : factionOwnerColor(planet.owner, playerFaction.accentHex);
     const orbitMat = new THREE.LineBasicMaterial({
       color: ownerColor,
       transparent: true,
       opacity: 0.42,
       depthWrite: false,
     });
-    const orbitRing = new THREE.LineLoop(makeCircleLoopGeometry(planet.orbitRadius, 72), orbitMat);
+    const orbitRing = new THREE.LineLoop(
+      makeCircleLoopGeometry(planet.orbitRadius, 72),
+      orbitMat,
+    );
     orbitRing.position.z = -0.2;
     group.add(orbitRing);
 
@@ -646,7 +680,7 @@ export class SceneRenderer {
         12,
         1,
         startAngle,
-        Math.PI / 2 - 0.28
+        Math.PI / 2 - 0.28,
       );
       const arcMat = new THREE.MeshBasicMaterial({
         color: 0xd46b54,
@@ -667,7 +701,7 @@ export class SceneRenderer {
     relaySatellite.position.z = 0.35;
     const satMesh = new THREE.Mesh(
       new THREE.OctahedronGeometry(4.2, 0),
-      new THREE.MeshBasicMaterial({ color: 0x88b7c4 })
+      new THREE.MeshBasicMaterial({ color: 0x88b7c4 }),
     );
     satMesh.position.set(planet.radius + 18, 0, 0);
     relaySatellite.add(satMesh);
@@ -678,7 +712,7 @@ export class SceneRenderer {
         transparent: true,
         opacity: 0.7,
         depthWrite: false,
-      })
+      }),
     );
     satGlow.scale.set(18, 18, 1);
     satGlow.position.copy(satMesh.position);
@@ -695,11 +729,27 @@ export class SceneRenderer {
         opacity: 0.75,
         depthWrite: false,
         side: THREE.DoubleSide,
-      })
+      }),
     );
     extractRing.position.z = 0.25;
     extractRing.visible = false;
     group.add(extractRing);
+
+    // Custom player faction emblem sprite displayed on/near colonized planets
+    const emblemTex = this.ensureFactionEmblemTex(playerFaction);
+    const factionBadge = new THREE.Sprite(
+      new THREE.SpriteMaterial({
+        map: emblemTex,
+        transparent: true,
+        depthWrite: false,
+        opacity: 0.96,
+      }),
+    );
+    const badgeSize = Math.max(26, planet.radius * 0.62);
+    factionBadge.scale.set(badgeSize, badgeSize, 1);
+    factionBadge.position.set(planet.radius * 0.7, planet.radius * 0.7, 0.75);
+    factionBadge.visible = planet.discovered && planet.owner === 'player';
+    group.add(factionBadge);
 
     this.scene.add(group);
 
@@ -713,28 +763,24 @@ export class SceneRenderer {
       turretArcs,
       relaySatellite,
       extractRing,
+      factionBadge,
       spinSpeed: 0.045 + (planetSeed % 17) * 0.004,
       lastOwner: planet.owner,
+      lastDebt: planet.debt ?? 0,
+      lastAccentHex: playerFaction.accentHex,
     };
   }
 
   private syncPlanets(state: GameState, dt: number): void {
     const activeIds = new Set<string>();
-    const localPlayer = state.players[state.localPlayerId];
-    const localFaction = localPlayer?.faction;
-
-    const extractingSet = new Set<string>();
-    for (const p of Object.values(state.players)) {
-      if (p.alive && p.extractingPlanetId) {
-        extractingSet.add(p.extractingPlanetId);
-      }
-    }
+    const playerFaction = state.playerFaction;
+    this.ensureFactionEmblemTex(playerFaction);
 
     for (const planet of state.planets) {
       activeIds.add(planet.id);
       let vis = this.planetVisuals.get(planet.id);
       if (!vis) {
-        vis = this.createPlanetVisual(planet, state.seed);
+        vis = this.createPlanetVisual(planet, state.seed, playerFaction);
         this.planetVisuals.set(planet.id, vis);
       }
 
@@ -744,39 +790,67 @@ export class SceneRenderer {
       vis.material.uniforms.uSpin.value += dt * vis.spinSpeed;
       vis.material.uniforms.uTime.value = this.animTime;
 
-      // Update orbit ring owner tint
+      // Update orbit ring owner/debt tint
       const orbitMat = vis.orbitRing.material as THREE.LineBasicMaterial;
-      if (vis.lastOwner !== planet.owner) {
+      const curDebt = planet.debt ?? 0;
+      if (
+        vis.lastOwner !== planet.owner ||
+        vis.lastDebt !== curDebt ||
+        vis.lastAccentHex !== playerFaction.accentHex
+      ) {
         vis.lastOwner = planet.owner;
-        orbitMat.color.setHex(factionOwnerColor(planet.owner));
+        vis.lastDebt = curDebt;
+        vis.lastAccentHex = playerFaction.accentHex;
+        orbitMat.color.setHex(
+          planet.owner === 'neutral' && curDebt > 0
+            ? 0xd46b54
+            : factionOwnerColor(planet.owner, playerFaction.accentHex),
+        );
       }
-      orbitMat.opacity = !planet.discovered ? 0.16 : planet.owner === 'neutral' ? 0.36 : 0.62;
+      orbitMat.opacity = !planet.discovered
+        ? 0.16
+        : planet.owner === 'neutral'
+          ? curDebt > 0
+            ? 0.55
+            : 0.36
+          : 0.65;
 
-      // Defense turret ring when rival or friendly defenseHp > 0
-      const isRivalDefense =
-        planet.discovered && planet.defenseHp > 0 && planet.owner !== localFaction;
+      // Show custom player faction icon near/on colonized planets
+      vis.factionBadge.visible = planet.discovered && planet.owner === 'player';
+
+      // Defense turret ring when Raider Holdout or friendly defenseHp > 0
+      const isBanditDefense =
+        planet.discovered && planet.defenseHp > 0 && planet.owner === 'bandit';
       const isFriendlyDefense =
         planet.discovered &&
         planet.defenseHp > 0 &&
-        planet.owner === localFaction &&
+        planet.owner === 'player' &&
         (planet.defenseLevel ?? 0) > 0;
-      vis.turretRing.visible = isRivalDefense || isFriendlyDefense;
+      vis.turretRing.visible = isBanditDefense || isFriendlyDefense;
       if (isFriendlyDefense) {
         vis.turretRing.rotation.z += dt * 0.55;
-        const ratio = Math.max(0, Math.min(1, planet.defenseHp / Math.max(1, planet.maxDefenseHp)));
-        const maxArcs = Math.min(4, Math.max(1, planet.defenseLevel + 1));
+        const ratio = Math.max(
+          0,
+          Math.min(1, planet.defenseHp / Math.max(1, planet.maxDefenseHp)),
+        );
+        const maxArcs = Math.min(4, Math.max(1, planet.defenseLevel));
         const activeArcs = Math.ceil(ratio * maxArcs);
         vis.turretArcs.forEach((arc, i) => {
           arc.visible = i < activeArcs;
-          (arc.material as THREE.MeshBasicMaterial).color.setHex(factionOwnerColor(planet.owner));
+          (arc.material as THREE.MeshBasicMaterial).color.setHex(
+            playerFaction.accentHex,
+          );
         });
-      } else if (isRivalDefense) {
+      } else if (isBanditDefense) {
         vis.turretRing.rotation.z -= dt * 0.65;
-        const ratio = Math.max(0, Math.min(1, planet.defenseHp / Math.max(1, planet.maxDefenseHp)));
+        const ratio = Math.max(
+          0,
+          Math.min(1, planet.defenseHp / Math.max(1, planet.maxDefenseHp)),
+        );
         const activeArcs = Math.ceil(ratio * 4);
         vis.turretArcs.forEach((arc, i) => {
           arc.visible = i < activeArcs;
-          (arc.material as THREE.MeshBasicMaterial).color.setHex(factionOwnerColor(planet.owner));
+          (arc.material as THREE.MeshBasicMaterial).color.setHex(0xd46b54);
         });
       }
 
@@ -786,15 +860,7 @@ export class SceneRenderer {
         vis.relaySatellite.rotation.z += dt * 1.1;
       }
 
-      // Extraction pulsing ring
-      const isExtracting = extractingSet.has(planet.id);
-      vis.extractRing.visible = isExtracting;
-      if (isExtracting) {
-        const pulse = (this.animTime * 1.4) % 1;
-        const scale = 1 + pulse * 0.35;
-        vis.extractRing.scale.setScalar(scale);
-        (vis.extractRing.material as THREE.MeshBasicMaterial).opacity = (1 - pulse) * 0.8;
-      }
+      vis.extractRing.visible = false;
     }
 
     for (const [id, vis] of this.planetVisuals.entries()) {
@@ -899,13 +965,14 @@ export class SceneRenderer {
       disposeObjectTree(child);
     }
 
-    const planetById = new Map<string, Planet>();
-    for (const p of state.planets) planetById.set(p.id, p);
+    const locById = new Map<string, { x: number; y: number }>();
+    for (const p of state.planets) locById.set(p.id, p);
+    for (const s of state.stations) locById.set(s.id, s);
 
     // Trade, refining & manufacturing routes at z = -20
     for (const route of state.routes) {
-      const fromP = planetById.get(route.fromPlanetId);
-      const toP = planetById.get(route.toPlanetId);
+      const fromP = locById.get(route.fromPlanetId);
+      const toP = locById.get(route.toPlanetId);
       if (!fromP || !toP) continue;
 
       const color = route.disrupted
@@ -988,7 +1055,6 @@ export class SceneRenderer {
   }
 
   private syncTethersProbesCouriersLoot(state: GameState, dt: number): void {
-    // 1. Extraction tethers at z = 0
     while (this.tetherGroup.children.length > 0) {
       const child = this.tetherGroup.children[0];
       this.tetherGroup.remove(child);
@@ -996,41 +1062,13 @@ export class SceneRenderer {
     }
 
     const planetById = new Map<string, Planet>();
-    for (const p of state.planets) planetById.set(p.id, p);
-
-    for (const player of Object.values(state.players)) {
-      if (!player.alive || !player.extractingPlanetId) continue;
-      const target = planetById.get(player.extractingPlanetId);
-      if (!target) continue;
-
-      const pulse = 0.5 + 0.4 * Math.sin(this.animTime * 6.5);
-      const geo = new THREE.BufferGeometry().setFromPoints([
-        new THREE.Vector3(player.x, player.y, 0),
-        new THREE.Vector3(target.x, target.y, 0),
-      ]);
-      const mat = new THREE.LineBasicMaterial({
-        color: 0xe8a863,
-        transparent: true,
-        opacity: pulse,
-        depthWrite: false,
-      });
-      this.tetherGroup.add(new THREE.Line(geo, mat));
-
-      // Moving energy packet along tether toward ship
-      const t = (this.animTime * 1.3) % 1;
-      const px = target.x + (player.x - target.x) * t;
-      const py = target.y + (player.y - target.y) * t;
-      const dot = new THREE.Mesh(
-        new THREE.CircleGeometry(3.8, 12),
-        new THREE.MeshBasicMaterial({
-          color: 0xf2e7d3,
-          transparent: true,
-          opacity: 0.9,
-          depthWrite: false,
-        })
-      );
-      dot.position.set(px, py, 0.2);
-      this.tetherGroup.add(dot);
+    const locById = new Map<string, { x: number; y: number }>();
+    for (const p of state.planets) {
+      planetById.set(p.id, p);
+      locById.set(p.id, p);
+    }
+    for (const s of state.stations) {
+      locById.set(s.id, s);
     }
 
     // 2. Probes arcing down at z = 0
@@ -1057,8 +1095,8 @@ export class SceneRenderer {
     const activeCouriers = new Set<string>();
     for (const route of state.routes) {
       if (!route.active) continue;
-      const fromP = planetById.get(route.fromPlanetId);
-      const toP = planetById.get(route.toPlanetId);
+      const fromP = locById.get(route.fromPlanetId);
+      const toP = locById.get(route.toPlanetId);
       if (!fromP || !toP) continue;
 
       activeCouriers.add(route.id);
@@ -1233,11 +1271,10 @@ export class SceneRenderer {
 
   private syncMines(state: GameState, dt: number): void {
     const activeIds = new Set<string>();
-    const localFaction = state.players[state.localPlayerId]?.faction;
 
     for (const mine of state.mines as SpaceMine[]) {
       activeIds.add(mine.id);
-      const isFriendly = mine.owner === localFaction;
+      const isFriendly = mine.owner === 'player';
       let vis = this.mineVisuals.get(mine.id);
 
       if (!vis || vis.isFriendly !== isFriendly) {
@@ -1334,7 +1371,7 @@ export class SceneRenderer {
           disposeObjectTree(vis.root);
         }
         const root = new THREE.Group();
-        const shipGroup = buildEnemyShipGroup(enemy);
+        const shipGroup = buildEnemyShipGroup(enemy, state.playerFaction.accentHex);
         root.add(shipGroup);
 
         const barWidth =
@@ -1544,21 +1581,23 @@ export class SceneRenderer {
 
   private syncPlayers(state: GameState, dt: number): void {
     const activeIds = new Set<PlayerId>();
+    const playerAccentHex = state.playerFaction.accentHex;
+    const playerColor = state.playerFaction.color;
 
     for (const player of Object.values(state.players)) {
       activeIds.add(player.id);
-      const sig = getLoadoutSignature(player);
+      const sig = getLoadoutSignature(player, playerAccentHex);
       const isRemote = player.id !== state.localPlayerId;
       let vis = this.playerVisuals.get(player.id);
 
       if (!vis) {
         const root = new THREE.Group();
-        const shipGroup = buildPlayerShipGroup(player);
+        const shipGroup = buildPlayerShipGroup(player, playerAccentHex);
         root.add(shipGroup);
 
         let badgeSprite: THREE.Sprite | null = null;
         if (isRemote) {
-          badgeSprite = createCallsignBadge(player.callsign, player.faction);
+          badgeSprite = createCallsignBadge(player.callsign, playerColor);
           badgeSprite.position.set(0, 29, 0.8);
           root.add(badgeSprite);
         }
@@ -1573,31 +1612,33 @@ export class SceneRenderer {
           trailTimer: 0,
           badgeSprite,
           callsign: player.callsign,
-          faction: player.faction,
+          factionColor: playerColor,
         };
         this.playerVisuals.set(player.id, vis);
       } else if (vis.loadoutSignature !== sig) {
-        // Rebuild ship mesh only when loadout or faction changes
         vis.root.remove(vis.shipGroup);
         disposeObjectTree(vis.shipGroup);
-        vis.shipGroup = buildPlayerShipGroup(player);
+        vis.shipGroup = buildPlayerShipGroup(player, playerAccentHex);
         vis.loadoutSignature = sig;
         vis.root.add(vis.shipGroup);
       }
 
-      // Refresh remote badge if callsign/faction changed or role changed
       if (isRemote) {
-        if (!vis.badgeSprite || vis.callsign !== player.callsign || vis.faction !== player.faction) {
+        if (
+          !vis.badgeSprite ||
+          vis.callsign !== player.callsign ||
+          vis.factionColor !== playerColor
+        ) {
           if (vis.badgeSprite) {
             vis.root.remove(vis.badgeSprite);
             vis.badgeSprite.material.map?.dispose();
             vis.badgeSprite.material.dispose();
           }
-          vis.badgeSprite = createCallsignBadge(player.callsign, player.faction);
+          vis.badgeSprite = createCallsignBadge(player.callsign, playerColor);
           vis.badgeSprite.position.set(0, 29, 0.8);
           vis.root.add(vis.badgeSprite);
           vis.callsign = player.callsign;
-          vis.faction = player.faction;
+          vis.factionColor = playerColor;
         }
       } else if (vis.badgeSprite) {
         vis.root.remove(vis.badgeSprite);
@@ -1626,7 +1667,7 @@ export class SceneRenderer {
           sMat.opacity = 0.25 + (vis.shieldFlash / 0.28) * 0.6;
         } else if (player.shield > 0) {
           shieldRing.visible = true;
-          sMat.color.setHex(FACTIONS[player.faction].accentHex);
+          sMat.color.setHex(playerAccentHex);
           sMat.opacity = 0.2;
         } else {
           shieldRing.visible = false;
@@ -1658,7 +1699,7 @@ export class SceneRenderer {
           const tailDist = 17;
           const tx = player.x - Math.cos(player.angle) * tailDist;
           const ty = player.y - Math.sin(player.angle) * tailDist;
-          const trailColor = boosting ? 0xf2e7d3 : FACTIONS[player.faction].accentHex;
+          const trailColor = boosting ? 0xf2e7d3 : playerAccentHex;
           this.spawnTrailParticle(
             tx + (Math.random() - 0.5) * 4,
             ty + (Math.random() - 0.5) * 4,
@@ -1724,7 +1765,7 @@ export class SceneRenderer {
       const bodyMat = grp.userData.bodyMat as THREE.MeshBasicMaterial;
       const archColor = WEAPON_ARCHETYPES[p.archetype]?.color ?? 0xe8a863;
       if (p.fromFriendlyPlanet) {
-        bodyMat.color.setHex(factionOwnerColor(p.faction));
+        bodyMat.color.setHex(factionOwnerColor(p.faction, state.playerFaction.accentHex));
       } else if (!p.fromPlayer && p.archetype === 'missile') {
         bodyMat.color.setHex(0xff7755);
       } else {
@@ -1974,6 +2015,7 @@ export class SceneRenderer {
     this.glowCreamTex.dispose();
     this.starTex.dispose();
     this.nebulaTex.dispose();
+    this.factionEmblemTex?.dispose();
     this.particleGeo.dispose();
     this.sonarGeo.dispose();
     this.projBodyGeo.dispose();

@@ -89,7 +89,7 @@ export function unlockTech(
 
   if (techId === 'col_defense') {
     for (const planet of state.planets) {
-      if (planet.owner === player.faction) {
+      if (planet.owner === 'player') {
         planet.maxDefenseHp = Math.round(planet.maxDefenseHp * 1.6);
         planet.defenseHp = Math.round(planet.defenseHp * 1.6);
       }
@@ -100,7 +100,7 @@ export function unlockTech(
     const stats = computeShipStats(player, state.unlockedTechs);
     revealFogAt(state, player.x, player.y, stats.scanRadius);
     for (const planet of state.planets) {
-      if (planet.owner === player.faction) {
+      if (planet.owner === 'player') {
         revealFogAt(state, planet.x, planet.y, stats.scanRadius);
       }
     }
@@ -122,7 +122,7 @@ export function buildRelayBeacon(
 ): boolean {
   if (!hasTech(state, 'rel_network')) return false;
   const planet = state.planets.find((p) => p.id === planetId);
-  if (!planet || planet.owner !== player.faction || planet.hasRelay) return false;
+  if (!planet || planet.owner !== 'player' || planet.hasRelay) return false;
   if (player.credits < RELAY_BUILD_COST) return false;
 
   player.credits -= RELAY_BUILD_COST;
