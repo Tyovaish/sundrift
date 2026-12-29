@@ -2,6 +2,7 @@ import {
   BIOME_PALETTES,
   COLONY_FOCUSES,
   getCargoUsed,
+  listCargoEntries,
   QUALITY_META,
   RAW_RESOURCES,
   RELAY_WARP_FUEL_COST,
@@ -15,7 +16,8 @@ import type {
 } from '../core/types';
 import type { IGameTransport } from '../net/transport';
 import { drawFactionIconCanvas, getFactionIconSvg } from '../render/factionIcons';
-import { getColonyStorageCap, getColonyUpkeepCost } from '../sim/colonies';
+import { getResourceIconSvg } from '../render/resourceIcons';
+import { getColonyStorageCap } from '../sim/colonies';
 import { getLocationById } from '../sim/economy';
 import { getCurrentPlanetQuest } from '../sim/quests';
 import { getRouteCourierPos } from '../sim/routes';
@@ -40,22 +42,18 @@ function esc(value: string | number): string {
 function ownerColor(
   owner: OwnerFactionId,
   playerColor: string,
-  debt = 0,
 ): string {
   if (owner === 'player') return playerColor;
   if (owner === 'bandit') return '#c95b6b';
-  if (debt > 0) return '#d46b54';
   return '#a9b0c2';
 }
 
 function ownerName(
   owner: OwnerFactionId,
   factionName: string,
-  debt = 0,
 ): string {
   if (owner === 'player') return `${factionName} (You)`;
   if (owner === 'bandit') return 'Raider Holdout';
-  if (debt > 0) return `Defaulted (${debt} CR Debt)`;
   return 'Neutral Frontier';
 }
 
@@ -475,14 +473,14 @@ export class StarMapSheet {
       ctx.fillText(s.name, sx, labelY);
     }
 
-    // Discovered Planets (showing player's custom faction icon on colonized planets!)
+    // Discovered Planets (showing player's custom faction icon & quest available dot!)
     const pf = state.playerFaction;
     for (const p of state.planets) {
       if (!p.discovered) continue;
       const sx = toScreenX(p.x);
       const sy = toScreenY(p.y);
       const r = Math.max(6, Math.min(11, p.radius * this.zoom * 1.15));
-      const color = ownerColor(p.owner, pf.color, p.debt);
+      const color = ownerColor(p.owner, pf.color);
       const isSelected = this.selectedId === p.id;
 
       if (p.hasRelay) {
@@ -508,8 +506,22 @@ export class StarMapSheet {
         ctx.font = '700 8px sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText(p.debt > 0 ? '!' : focusGlyph(p.focus), sx, sy + 0.5);
+        ctx.fillText(focusGlyph(p.focus), sx, sy + 0.5);
         ctx.textBaseline = 'alphabetic';
+      }
+
+      // Quest Available / Turn-In Dot Indicator on Star Map
+      const pQuest = getCurrentPlanetQuest(state, p.id);
+      if (pQuest && (pQuest.status === 'available' || pQuest.status === 'ready_to_turn_in')) {
+        const dotX = sx + r * 0.78;
+        const dotY = sy - r * 0.78;
+        ctx.beginPath();
+        ctx.arc(dotX, dotY, 4.2, 0, Math.PI * 2);
+        ctx.fillStyle = pQuest.status === 'ready_to_turn_in' ? '#7ea88e' : '#e8a863';
+        ctx.fill();
+        ctx.strokeStyle = '#141722';
+        ctx.lineWidth = 1.3;
+        ctx.stroke();
       }
 
       if (isSelected) {
@@ -640,7 +652,7 @@ export class StarMapSheet {
     const curQuest = isPlanet ? getCurrentPlanetQuest(state, loc.id) : null;
 
     const sig = isPlanet
-      ? `p:${loc.id}:${loc.probed}:${loc.owner}:${loc.debt}:${loc.focus}:${loc.colonyTier}:${getCargoUsed(loc.stockpile)}:${loc.hasRelay}:${inOrbit}:${Math.floor(player.fuel)}:${relayTech}:${isPinned}:${curQuest?.status ?? 'done'}`
+      ? `p:${loc.id}:${loc.probed}:${loc.owner}:${loc.focus}:${loc.colonyTier}:${JSON.stringify(loc.stockpile)}:${loc.hasRelay}:${inOrbit}:${Math.floor(player.fuel)}:${relayTech}:${isPinned}:${curQuest?.status ?? 'done'}`
       : `s:${loc.id}:${loc.hasRelay}:${inOrbit}:${Math.floor(player.fuel)}:${relayTech}:${isPinned}`;
 
     if (sig === this.lastInspectorSig) return;
@@ -650,9 +662,10 @@ export class StarMapSheet {
     let bodyHtml = '';
     if (isPlanet) {
       const palette = BIOME_PALETTES[loc.biome];
-      const oColor = ownerColor(loc.owner, pf.color, loc.debt);
+      const oColor = ownerColor(loc.owner, pf.color);
       const stockUsed = getCargoUsed(loc.stockpile);
       const stockCap = getColonyStorageCap(state, loc);
+      const stockEntries = listCargoEntries(loc.stockpile);
 
       const depositHtml = loc.probed
         ? `<div class="sd-grid-2" style="margin-top:8px;">
@@ -664,7 +677,7 @@ export class StarMapSheet {
               return `
                 <div>
                   <div class="sd-between" style="font-size:11px;">
-                    <span style="color:${esc(meta.color)};">${esc(meta.name)}</span>
+                    <span class="sd-row" style="gap:4px;color:${esc(meta.color)};">${getResourceIconSvg(r, 13)}<span>${esc(meta.name)}</span></span>
                     <span class="sd-mono" style="color:${esc(qMeta.color)};">${esc(qMeta.short)} ${pct}%</span>
                   </div>
                   <div class="sd-bar-track" style="margin-top:3px;">
@@ -676,9 +689,35 @@ export class StarMapSheet {
           </div>`
         : `<div class="sd-sub" style="margin-top:6px;">Surface unprobed — fly into orbit and launch a survey probe to reveal resource probabilities and purity ratings.</div>`;
 
+      const storageHtml =
+        loc.owner === 'player'
+          ? `<div style="margin-top:8px;padding-top:7px;border-top:1px solid rgba(242,231,211,0.08);">
+              <div class="sd-between" style="font-size:11px;color:#a9b0c2;">
+                <span>Planetary Storage</span>
+                <span class="sd-mono" style="color:${stockUsed >= stockCap ? '#f0957f' : '#f2e7d3'};">${stockUsed}/${stockCap}</span>
+              </div>
+              ${
+                stockEntries.length > 0
+                  ? `<div class="sd-row" style="margin-top:5px;gap:5px;">
+                      ${stockEntries
+                        .map((e) => {
+                          const qStr = e.quality ? `[${QUALITY_META[e.quality].short}]` : '';
+                          return `<span class="sd-badge" style="gap:4px;color:${esc(RESOURCES[e.id].color)};">${getResourceIconSvg(e.id, 12)}<span>${e.amount} ${esc(qStr)}</span></span>`;
+                        })
+                        .join('')}
+                    </div>`
+                  : `<div class="sd-sub" style="font-size:10px;margin-top:3px;">Empty</div>`
+              }
+            </div>`
+          : '';
+
+      const questDotHtml =
+        curQuest && (curQuest.status === 'available' || curQuest.status === 'ready_to_turn_in')
+          ? `<span class="sd-quest-dot ${curQuest.status === 'ready_to_turn_in' ? 'ready' : ''}"></span>`
+          : '';
       const questPill = curQuest
-        ? `<span class="sd-badge ${curQuest.status === 'ready_to_turn_in' ? 'sage' : 'amber'}">
-            ${curQuest.status === 'ready_to_turn_in' ? 'Quest Ready to Claim ★' : `Quest Step ${curQuest.chainIndex + 1}/3`}
+        ? `<span class="sd-badge ${curQuest.status === 'ready_to_turn_in' ? 'sage' : 'amber'}" style="gap:5px;">
+            ${questDotHtml}${curQuest.status === 'ready_to_turn_in' ? 'Quest Ready ★' : curQuest.status === 'available' ? `Quest Available (${curQuest.chainIndex + 1}/3)` : `Quest Step ${curQuest.chainIndex + 1}/3`}
           </span>`
         : `<span class="sd-badge sage">Chain Complete ✓</span>`;
 
@@ -692,18 +731,18 @@ export class StarMapSheet {
             <div class="sd-sub" style="color:${esc(palette.accent)};">${esc(biomeLabel(loc.biome))} · Ring ${loc.ring}</div>
           </div>
           <span class="sd-badge" style="color:${esc(oColor)};border-color:${esc(oColor)};">
-            ${esc(ownerName(loc.owner, pf.name, loc.debt))}
+            ${esc(ownerName(loc.owner, pf.name))}
           </span>
         </div>
         <div class="sd-row" style="margin-top:6px;">
           ${loc.owner === 'player' ? `<span class="sd-badge">${esc(focusGlyph(loc.focus))} ${esc(COLONY_FOCUSES[loc.focus].short)} Lv${loc.colonyTier}</span>` : ''}
           ${loc.owner === 'player' ? `<span class="sd-badge ${stockUsed >= stockCap ? 'terra' : ''}">Vault ${stockUsed}/${stockCap}</span>` : ''}
-          ${loc.owner === 'player' ? `<span class="sd-badge terra">-${getColonyUpkeepCost(loc)} CR/20s</span>` : ''}
           ${questPill}
           <span class="sd-badge ${loc.hasRelay ? 'ice' : ''}">${loc.hasRelay ? 'Relay Active' : 'No Relay'}</span>
           <span class="sd-badge">Dist ${Math.round(dist)}</span>
         </div>
         ${depositHtml}
+        ${storageHtml}
       `;
     } else {
       bodyHtml = `

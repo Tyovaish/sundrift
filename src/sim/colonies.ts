@@ -1,31 +1,39 @@
 import {
   addCargo,
   COLONY_STORAGE_CAP,
-  COLONY_UPKEEP_INTERVAL,
+  FOCUS_SWITCH_BASE_COST,
   getCargoUsed,
+  getPlayerCargoUsed,
   getResourceCount,
-  highestQualityAvailable,
+  getResourceCountAtLeastQuality,
+  HARVEST_SLOTS_BY_TIER,
   isRatedResource,
   MANUFACTURING_BOX_SPECS,
-  minQuality,
+  MANUFACTURING_CRATE_SLOTS,
+  MANUFACTURING_MAX_QUALITY,
   PLANET_DEFENSE_LEVELS,
   PROBE_COST,
   QUALITY_META,
   QUALITY_ORDER,
   QUALITY_RANK,
+  QUALITY_UPGRADE_SPECS,
   RARITY_META,
   RAW_RESOURCES,
+  REFINING_ALLOY_RECIPES,
   REFINING_MAX_QUALITY,
   removeCargo,
   RESOURCES,
+  SCIENCE_RELIC_SYNTHESIS_RECIPES,
 } from '../core/constants';
 import { SeededRng } from '../core/rng';
 import type {
   ColonyFocus,
   GameEvent,
   GameState,
+  PartSlotType,
   Planet,
   PlayerShip,
+  RatedResourceId,
   RawResourceId,
   ResourceId,
   ResourceQuality,
@@ -34,11 +42,9 @@ import type {
 import { createDefenseShip, spawnPlanetMines } from './enemyFactory';
 import { revealFogAt } from './galaxyGen';
 import {
-  applyEquipmentUpgrade,
   computeShipStats,
   generateLootBoxPart,
   generateShipPart,
-  getEquipmentUpgradeSpec,
 } from './lootGen';
 import { onPlanetCapturedForQuest, onPlanetProbedForQuest } from './quests';
 
@@ -77,6 +83,14 @@ export function getBestDepositResource(planet: Planet): RawResourceId {
   return best;
 }
 
+export function getMaxHarvestSlots(planet: Planet): number {
+  return HARVEST_SLOTS_BY_TIER[planet.colonyTier] ?? 1;
+}
+
+export function getFocusSwitchCost(planet: Planet): number {
+  return FOCUS_SWITCH_BASE_COST + planet.ring * 75;
+}
+
 export function getColonyStorageCap(state: GameState, planet: Planet): number {
   const base = COLONY_STORAGE_CAP[planet.colonyTier] ?? 30;
   if (planet.focus === 'manufacturing') {
@@ -86,24 +100,12 @@ export function getColonyStorageCap(state: GameState, planet: Planet): number {
   return base;
 }
 
-export function getColonyUpkeepCost(planet: Planet): number {
-  const tierCost = (planet.colonyTier - 1) * 7;
-  const defCost = (planet.defenseLevel ?? 0) * 5;
-  return 8 + tierCost + defCost;
-}
-
-export function getTotalFleetUpkeep(state: GameState): number {
-  let total = 0;
-  for (const p of state.planets) {
-    if (p.owner === 'player') {
-      total += getColonyUpkeepCost(p);
-    }
-  }
-  return total;
-}
-
 export function getRefiningMaxQuality(planet: Planet): ResourceQuality {
   return REFINING_MAX_QUALITY[planet.colonyTier] ?? 'low';
+}
+
+export function getManufacturingMaxQuality(planet: Planet): ResourceQuality {
+  return MANUFACTURING_MAX_QUALITY[planet.colonyTier] ?? 'low';
 }
 
 export function getColonizeCost(planet: Planet): { credits: number; alloys: number } {
@@ -157,16 +159,16 @@ export function getCombinedResourceTotal(
   );
 }
 
-export function getCombinedRawTotalByQuality(
+export function getCombinedResourceTotalAtLeastQuality(
   planet: Planet,
   player: PlayerShip,
-  quality: ResourceQuality,
+  id: ResourceId,
+  minQuality?: ResourceQuality,
 ): number {
-  let total = 0;
-  for (const r of RAW_RESOURCES) {
-    total += getCombinedResourceTotal(planet, player, r, quality);
-  }
-  return total;
+  return (
+    getResourceCountAtLeastQuality(planet.stockpile, id, minQuality) +
+    getResourceCountAtLeastQuality(player.cargo, id, minQuality)
+  );
 }
 
 function consumeCombinedResource(
@@ -175,40 +177,148 @@ function consumeCombinedResource(
   id: ResourceId,
   amount: number,
   quality?: ResourceQuality,
+  minQuality?: ResourceQuality,
 ): boolean {
   if (amount <= 0) return true;
-  if (getCombinedResourceTotal(planet, player, id, quality) < amount) return false;
-  const fromVault = removeCargo(planet.stockpile, id, amount, quality);
+  const avail = quality
+    ? getCombinedResourceTotal(planet, player, id, quality)
+    : getCombinedResourceTotalAtLeastQuality(planet, player, id, minQuality);
+  if (avail < amount) return false;
+
+  const fromVault = removeCargo(planet.stockpile, id, amount, quality, minQuality);
   const rem = amount - fromVault;
   if (rem > 0) {
-    removeCargo(player.cargo, id, rem, quality);
+    removeCargo(player.cargo, id, rem, quality, minQuality);
   }
   return true;
 }
 
-function consumeCombinedRawByQuality(
-  planet: Planet,
-  player: PlayerShip,
-  quality: ResourceQuality,
-  amount: number,
-): boolean {
-  if (amount <= 0) return true;
-  if (getCombinedRawTotalByQuality(planet, player, quality) < amount) return false;
+export interface CrateIngredientCost {
+  id: RawResourceId;
+  amount: number;
+}
 
-  let rem = amount;
-  // Vault first
-  for (const r of RAW_RESOURCES) {
-    if (rem <= 0) break;
-    const taken = removeCargo(planet.stockpile, r, rem, quality);
-    rem -= taken;
+export function getCrateIngredientCosts(
+  slot: PartSlotType,
+  quality: ResourceQuality,
+): {
+  baseCosts: CrateIngredientCost[];
+  alloyCost: number;
+  relicCost: number;
+  minColonyTier: number;
+} {
+  const boxSpec = MANUFACTURING_BOX_SPECS[quality];
+  const slotSpec = MANUFACTURING_CRATE_SLOTS[slot];
+  const baseCosts: CrateIngredientCost[] = [];
+  let allocated = 0;
+
+  for (let i = 0; i < slotSpec.baseIngredients.length; i++) {
+    const ing = slotSpec.baseIngredients[i];
+    const isLast = i === slotSpec.baseIngredients.length - 1;
+    const amt = isLast
+      ? Math.max(1, boxSpec.baseCost - allocated)
+      : Math.max(1, Math.round(boxSpec.baseCost * ing.share));
+    allocated += amt;
+    baseCosts.push({ id: ing.id, amount: amt });
   }
-  // Then player cargo
-  for (const r of RAW_RESOURCES) {
-    if (rem <= 0) break;
-    const taken = removeCargo(player.cargo, r, rem, quality);
-    rem -= taken;
+
+  return {
+    baseCosts,
+    alloyCost: boxSpec.alloyCost,
+    relicCost: boxSpec.relicCost,
+    minColonyTier: boxSpec.minColonyTier,
+  };
+}
+
+export function getRefiningReadiness(
+  planet: Planet,
+): {
+  readyQuality: ResourceQuality | null;
+  availableAtMax: number;
+  requiredAtMax: number;
+  distinctTypesAtMax: number;
+} {
+  const maxQ = getRefiningMaxQuality(planet);
+  const maxRank = QUALITY_RANK[maxQ];
+
+  let readyQuality: ResourceQuality | null = null;
+  for (const q of ['high', 'normal', 'low'] as ResourceQuality[]) {
+    if (QUALITY_RANK[q] > maxRank) continue;
+    const recipe = REFINING_ALLOY_RECIPES[q];
+    let total = 0;
+    for (const r of RAW_RESOURCES) {
+      total += getResourceCountAtLeastQuality(planet.stockpile, r, q);
+    }
+    if (total >= recipe.baseRequired) {
+      readyQuality = q;
+      break;
+    }
   }
-  return rem <= 0;
+
+  let availableAtMax = 0;
+  let distinctTypesAtMax = 0;
+  for (const r of RAW_RESOURCES) {
+    const cnt = getResourceCountAtLeastQuality(planet.stockpile, r, maxQ);
+    if (cnt > 0) {
+      availableAtMax += cnt;
+      distinctTypesAtMax += 1;
+    }
+  }
+
+  return {
+    readyQuality,
+    availableAtMax,
+    requiredAtMax: REFINING_ALLOY_RECIPES[maxQ].baseRequired,
+    distinctTypesAtMax,
+  };
+}
+
+export function getScienceRelicChance(
+  state: GameState,
+  planet: Planet,
+  quality: ResourceQuality,
+): number {
+  const recipe = SCIENCE_RELIC_SYNTHESIS_RECIPES[quality];
+  const tierBonus = Math.max(0, (planet.colonyTier - 1) * 0.04);
+  const techBonus = hasTechLocal(state, 'col_refining') ? 0.05 : 0;
+  return Math.min(0.98, Number((recipe.baseChance + tierBonus + techBonus).toFixed(2)));
+}
+
+export function getScienceReadiness(
+  state: GameState,
+  planet: Planet,
+): {
+  readyQuality: ResourceQuality | null;
+  activeChance: number;
+  baseTotal: number;
+  alloyTotal: number;
+} {
+  let readyQuality: ResourceQuality | null = null;
+  for (const q of ['high', 'normal', 'low'] as ResourceQuality[]) {
+    const recipe = SCIENCE_RELIC_SYNTHESIS_RECIPES[q];
+    const alloysAvail = getResourceCountAtLeastQuality(planet.stockpile, 'alloys', q);
+    let baseAvail = 0;
+    for (const r of RAW_RESOURCES) {
+      baseAvail += getResourceCountAtLeastQuality(planet.stockpile, r, q);
+    }
+    if (alloysAvail >= recipe.alloyRequired && baseAvail >= recipe.baseRequired) {
+      readyQuality = q;
+      break;
+    }
+  }
+
+  let baseTotal = 0;
+  for (const r of RAW_RESOURCES) {
+    baseTotal += getResourceCount(planet.stockpile, r);
+  }
+  const alloyTotal = getResourceCount(planet.stockpile, 'alloys');
+
+  return {
+    readyQuality,
+    activeChance: readyQuality ? getScienceRelicChance(state, planet, readyQuality) : 0,
+    baseTotal,
+    alloyTotal,
+  };
 }
 
 export function launchProbe(
@@ -299,15 +409,26 @@ export function tickProbes(
           const bonusCredits = 65 + planet.ring * 40;
           player.credits += bonusCredits;
           player.stats.creditsEarned += bonusCredits;
-          const part = generateShipPart(rng, nextId('part'), planet.ring, 0.25);
-          player.inventory.push(part);
-          emit({
-            kind: 'loot',
-            text: `Ancient ruins uncovered on ${planet.name}! +${bonusCredits} CR & ${part.name}`,
-            sfx: 'loot',
-            worldX: planet.x,
-            worldY: planet.y,
-          });
+          const stats = computeShipStats(player, state.unlockedTechs);
+          if (getPlayerCargoUsed(player) < stats.cargoCapacity) {
+            const part = generateShipPart(rng, nextId('part'), planet.ring, 0.25);
+            player.inventory.push(part);
+            emit({
+              kind: 'loot',
+              text: `Ancient ruins uncovered on ${planet.name}! +${bonusCredits} CR & ${part.name}`,
+              sfx: 'loot',
+              worldX: planet.x,
+              worldY: planet.y,
+            });
+          } else {
+            emit({
+              kind: 'loot',
+              text: `Ancient ruins uncovered on ${planet.name}! +${bonusCredits} CR (cargo hold full for salvage part).`,
+              sfx: 'loot',
+              worldX: planet.x,
+              worldY: planet.y,
+            });
+          }
         }
       }
     } else {
@@ -328,13 +449,11 @@ function finalizeColonize(
 ): void {
   planet.owner = 'player';
   planet.focus = focus;
-  planet.harvestResource = harvestResource ?? getBestDepositResource(planet);
+  planet.harvestResources = [harvestResource ?? getBestDepositResource(planet)];
   planet.colonyTier = 1;
   planet.defenseLevel = 0;
   planet.mineReplenishTimer = 0;
   planet.defenseShipRespawnTimer = 0;
-  planet.upkeepTimer = 0;
-  planet.debt = 0;
 
   state.mines = (state.mines ?? []).filter(
     (m) => m.planetId !== planet.id || m.owner === 'player',
@@ -372,7 +491,6 @@ export function colonizePlanet(
 ): boolean {
   const planet = state.planets.find((p) => p.id === planetId);
   if (!planet || !planet.probed || planet.owner === 'player') return false;
-  if (planet.debt > 0) return false; // Must use pay_colony_debt to restart defaulted colony
   if (planet.owner !== 'neutral' && planet.defenseHp > 0) return false;
 
   const cost = getColonizeCost(planet);
@@ -382,39 +500,6 @@ export function colonizePlanet(
   player.credits -= cost.credits;
   removeCargo(player.cargo, 'alloys', cost.alloys);
   finalizeColonize(state, player, planet, focus, harvestResource, emit);
-  return true;
-}
-
-export function payColonyDebt(
-  state: GameState,
-  player: PlayerShip,
-  planetId: string,
-  emit: (ev: Omit<GameEvent, 'id' | 'time'>) => void,
-): boolean {
-  const planet = state.planets.find((p) => p.id === planetId);
-  if (!planet || planet.owner !== 'neutral' || planet.debt <= 0) return false;
-
-  const dist = Math.hypot(player.x - planet.x, player.y - planet.y);
-  if (dist > planet.orbitRadius + 55) return false;
-  if (player.credits < planet.debt) return false;
-
-  const paid = planet.debt;
-  player.credits -= paid;
-  planet.debt = 0;
-  planet.owner = 'player';
-  planet.upkeepTimer = 0;
-  planet.defenseShipRespawnTimer = 0;
-  planet.maxDefenseHp = computePlanetMaxDefenseHp(state, planet);
-  planet.defenseHp = planet.maxDefenseHp;
-
-  emit({
-    kind: 'colony',
-    text: `Paid ${paid} CR debt — ${planet.name} colony restarted!`,
-    sfx: 'trade',
-    worldX: planet.x,
-    worldY: planet.y,
-  });
-  checkVictory(state, emit);
   return true;
 }
 
@@ -429,17 +514,39 @@ export function setColonyFocus(
   if (!planet || planet.owner !== 'player' || player.faction !== 'player') return false;
   if (planet.focus === focus) return true;
 
+  const switchCost = getFocusSwitchCost(planet);
+  if (player.credits < switchCost) {
+    emit({
+      kind: 'alert',
+      text: `Need ${switchCost} CR to respecialize ${planet.name}.`,
+      worldX: planet.x,
+      worldY: planet.y,
+    });
+    return false;
+  }
+
+  player.credits -= switchCost;
   planet.focus = focus;
+  planet.colonyTier = 1;
+  planet.maxDefenseHp = computePlanetMaxDefenseHp(state, planet);
+  planet.defenseHp = Math.min(planet.defenseHp, planet.maxDefenseHp);
+
+  if (focus === 'harvesting') {
+    const primary = planet.harvestResources[0] ?? getBestDepositResource(planet);
+    planet.harvestResources = [primary];
+  }
+
   emit({
     kind: 'colony',
-    text: `${planet.name} shifted focus to ${focus}.`,
+    text: `${planet.name} respecialized to ${focus.toUpperCase()} (-${switchCost} CR, reset to Colony Lv 1).`,
+    sfx: 'trade',
     worldX: planet.x,
     worldY: planet.y,
   });
   return true;
 }
 
-export function setHarvestResource(
+export function toggleHarvestResource(
   state: GameState,
   player: PlayerShip,
   planetId: string,
@@ -450,11 +557,38 @@ export function setHarvestResource(
   if (!planet || planet.owner !== 'player' || player.faction !== 'player') return false;
   if (!RAW_RESOURCES.includes(resourceId)) return false;
 
-  planet.harvestResource = resourceId;
+  const maxSlots = getMaxHarvestSlots(planet);
+  const current = Array.isArray(planet.harvestResources)
+    ? [...planet.harvestResources]
+    : [getBestDepositResource(planet)];
+
+  const idx = current.indexOf(resourceId);
+  if (idx >= 0) {
+    if (current.length <= 1) return false; // Always keep at least 1 active harvest resource
+    current.splice(idx, 1);
+    planet.harvestResources = current;
+    emit({
+      kind: 'colony',
+      text: `${planet.name} stopped harvesting ${RESOURCES[resourceId].name}.`,
+      worldX: planet.x,
+      worldY: planet.y,
+    });
+    return true;
+  }
+
+  if (maxSlots <= 1) {
+    planet.harvestResources = [resourceId];
+  } else if (current.length < maxSlots) {
+    planet.harvestResources = [...current, resourceId];
+  } else {
+    // Replace oldest slot so switching at cap is single-tap friendly
+    planet.harvestResources = [...current.slice(1), resourceId];
+  }
+
   const dep = planet.deposits[resourceId];
   emit({
     kind: 'colony',
-    text: `${planet.name} now harvesting ${RESOURCES[resourceId].name} (${QUALITY_META[dep.purity].label} purity).`,
+    text: `${planet.name} harvesting ${planet.harvestResources.map((r) => RESOURCES[r].short).join(' + ')} (${QUALITY_META[dep.purity].label} purity).`,
     worldX: planet.x,
     worldY: planet.y,
   });
@@ -485,9 +619,18 @@ export function upgradeColony(
   planet.maxDefenseHp = computePlanetMaxDefenseHp(state, planet);
   planet.defenseHp = planet.maxDefenseHp;
 
+  const extraNote =
+    planet.focus === 'harvesting' && planet.colonyTier === 3
+      ? ' · Dual-Resource Harvesting unlocked!'
+      : planet.focus === 'refining'
+        ? ` · Max Quality: ${QUALITY_META[getRefiningMaxQuality(planet)].label}`
+        : planet.focus === 'manufacturing'
+          ? ` · Crates unlocked up to ${QUALITY_META[getManufacturingMaxQuality(planet)].label}`
+          : '';
+
   emit({
     kind: 'colony',
-    text: `${planet.name} upgraded to Colony Level ${planet.colonyTier}! (Storage Cap: ${getColonyStorageCap(state, planet)})`,
+    text: `${planet.name} upgraded to Colony Level ${planet.colonyTier}! (Cap: ${getColonyStorageCap(state, planet)})${extraNote}`,
     sfx: 'trade',
     worldX: planet.x,
     worldY: planet.y,
@@ -535,7 +678,6 @@ export function upgradePlanetDefense(
     }
   }
 
-  // Immediately launch newly unlocked defense spaceships
   if (spec && spec.defenseShips > 0) {
     const existingShips = state.enemies.filter(
       (e) => e.kind === 'defense_ship' && e.homePlanetId === planet.id && e.hp > 0,
@@ -565,59 +707,159 @@ export function upgradePlanetDefense(
   return true;
 }
 
-export function extractColonyCargo(
+export function toggleColonyExtraction(
   state: GameState,
   player: PlayerShip,
   planetId: string,
   emit: (ev: Omit<GameEvent, 'id' | 'time'>) => void,
-): number {
+): boolean {
   const planet = state.planets.find((p) => p.id === planetId);
-  if (!planet || planet.owner !== 'player') return 0;
+  if (!planet || planet.owner !== 'player') return false;
 
-  const dist = Math.hypot(player.x - planet.x, player.y - planet.y);
-  if (dist > planet.orbitRadius + 55) return 0;
-
-  const stats = computeShipStats(player, state.unlockedTechs);
-  let moved = 0;
-
-  // Transfer highest quality rated resources first, then relics & contraband
-  for (const res of [...RAW_RESOURCES, 'alloys'] as const) {
-    for (const q of ['high', 'normal', 'low'] as ResourceQuality[]) {
-      const avail = getResourceCount(planet.stockpile, res, q);
-      if (avail <= 0) continue;
-      const space = Math.max(0, stats.cargoCapacity - getCargoUsed(player.cargo));
-      if (space <= 0) break;
-      const take = Math.min(avail, space);
-      removeCargo(planet.stockpile, res, take, q);
-      addCargo(player.cargo, res, take, q);
-      moved += take;
-    }
-  }
-
-  for (const unrated of ['relics', 'contraband'] as const) {
-    const avail = getResourceCount(planet.stockpile, unrated);
-    if (avail <= 0) continue;
-    const space = Math.max(0, stats.cargoCapacity - getCargoUsed(player.cargo));
-    if (space <= 0) break;
-    const take = Math.min(avail, space);
-    removeCargo(planet.stockpile, unrated, take);
-    addCargo(player.cargo, unrated, take);
-    moved += take;
-  }
-
-  if (moved > 0) {
-    if ((planet.defenseLevel ?? 0) === 0) {
-      player.mercenaryHeat = Math.min(0.75, player.mercenaryHeat + Math.min(0.25, moved * 0.03));
-    }
+  if (player.extractingPlanetId === planet.id) {
+    player.extractingPlanetId = null;
+    player.extractAccumulator = 0;
     emit({
       kind: 'info',
-      text: `Extracted ${moved} resource${moved > 1 ? 's' : ''} from ${planet.name} into cargo hold.`,
-      sfx: 'extract',
+      text: `Paused cargo beam from ${planet.name}.`,
       worldX: planet.x,
       worldY: planet.y,
     });
+    return true;
   }
-  return moved;
+
+  const dist = Math.hypot(player.x - planet.x, player.y - planet.y);
+  if (dist > planet.orbitRadius + 55) return false;
+
+  const stockTotal = getCargoUsed(planet.stockpile);
+  if (stockTotal <= 0) return false;
+
+  const stats = computeShipStats(player, state.unlockedTechs);
+  if (getPlayerCargoUsed(player) >= stats.cargoCapacity) {
+    emit({
+      kind: 'alert',
+      text: `Ship cargo hold full (${getPlayerCargoUsed(player)}/${stats.cargoCapacity}).`,
+      worldX: player.x,
+      worldY: player.y,
+    });
+    return false;
+  }
+
+  player.extractingPlanetId = planet.id;
+  player.extractAccumulator = 0;
+  emit({
+    kind: 'info',
+    text: `Extraction beam locked on ${planet.name} — streaming cargo over time...`,
+    sfx: 'extract',
+    worldX: planet.x,
+    worldY: planet.y,
+  });
+  return true;
+}
+
+function transferSingleUnitFromColony(
+  planet: Planet,
+  player: PlayerShip,
+): boolean {
+  for (const res of [...RAW_RESOURCES, 'alloys'] as const) {
+    for (const q of ['high', 'normal', 'low'] as ResourceQuality[]) {
+      if (getResourceCount(planet.stockpile, res, q) > 0) {
+        removeCargo(planet.stockpile, res, 1, q);
+        addCargo(player.cargo, res, 1, q);
+        return true;
+      }
+    }
+  }
+  for (const unrated of ['relics', 'contraband'] as const) {
+    if (getResourceCount(planet.stockpile, unrated) > 0) {
+      removeCargo(planet.stockpile, unrated, 1);
+      addCargo(player.cargo, unrated, 1);
+      return true;
+    }
+  }
+  return false;
+}
+
+export function tickColonyExtraction(
+  state: GameState,
+  dt: number,
+  emit: (ev: Omit<GameEvent, 'id' | 'time'>) => void,
+): void {
+  for (const player of Object.values(state.players)) {
+    if (!player.alive || !player.extractingPlanetId) continue;
+
+    const planet = state.planets.find((p) => p.id === player.extractingPlanetId);
+    if (!planet || planet.owner !== 'player') {
+      player.extractingPlanetId = null;
+      player.extractAccumulator = 0;
+      continue;
+    }
+
+    const dist = Math.hypot(player.x - planet.x, player.y - planet.y);
+    if (dist > planet.orbitRadius + 65) {
+      player.extractingPlanetId = null;
+      player.extractAccumulator = 0;
+      continue;
+    }
+
+    const stats = computeShipStats(player, state.unlockedTechs);
+    if (
+      getCargoUsed(planet.stockpile) <= 0 ||
+      getPlayerCargoUsed(player) >= stats.cargoCapacity
+    ) {
+      player.extractingPlanetId = null;
+      player.extractAccumulator = 0;
+      continue;
+    }
+
+    const unitsPerSec = Math.max(1.8, stats.miningRate * 1.4);
+    player.extractAccumulator += dt * unitsPerSec;
+
+    let movedThisTick = 0;
+    while (player.extractAccumulator >= 1) {
+      if (
+        getCargoUsed(planet.stockpile) <= 0 ||
+        getPlayerCargoUsed(player) >= stats.cargoCapacity
+      ) {
+        player.extractingPlanetId = null;
+        player.extractAccumulator = 0;
+        break;
+      }
+      if (!transferSingleUnitFromColony(planet, player)) {
+        player.extractingPlanetId = null;
+        player.extractAccumulator = 0;
+        break;
+      }
+      player.extractAccumulator -= 1;
+      movedThisTick += 1;
+    }
+
+    if (movedThisTick > 0) {
+      if ((planet.defenseLevel ?? 0) === 0) {
+        player.mercenaryHeat = Math.min(
+          0.75,
+          player.mercenaryHeat + movedThisTick * 0.03,
+        );
+      }
+      if (
+        getCargoUsed(planet.stockpile) <= 0 ||
+        getPlayerCargoUsed(player) >= stats.cargoCapacity
+      ) {
+        player.extractingPlanetId = null;
+        player.extractAccumulator = 0;
+        emit({
+          kind: 'info',
+          text:
+            getPlayerCargoUsed(player) >= stats.cargoCapacity
+              ? `Cargo hold full — extraction from ${planet.name} complete.`
+              : `All stored cargo extracted from ${planet.name}.`,
+          sfx: 'extract',
+          worldX: planet.x,
+          worldY: planet.y,
+        });
+      }
+    }
+  }
 }
 
 export function depositColonyCargo(
@@ -658,10 +900,66 @@ export function depositColonyCargo(
   return qty;
 }
 
+export function upgradeResourceQualityAtColony(
+  state: GameState,
+  player: PlayerShip,
+  planetId: string,
+  resourceId: RatedResourceId,
+  fromQuality: 'low' | 'normal',
+  batches: number,
+  emit: (ev: Omit<GameEvent, 'id' | 'time'>) => void,
+): number {
+  const planet = state.planets.find((p) => p.id === planetId);
+  if (!planet || planet.owner !== 'player' || planet.focus !== 'refining') {
+    return 0;
+  }
+
+  const dist = Math.hypot(player.x - planet.x, player.y - planet.y);
+  if (dist > planet.orbitRadius + 55) return 0;
+
+  const spec = QUALITY_UPGRADE_SPECS[fromQuality];
+  if (!spec || planet.colonyTier < spec.minColonyTier) return 0;
+
+  const totalAvail = getCombinedResourceTotal(planet, player, resourceId, fromQuality);
+  const maxBatches = Math.floor(totalAvail / spec.inputCount);
+  const count = Math.min(maxBatches, Math.max(1, Math.floor(batches)));
+  if (count <= 0) return 0;
+
+  const needed = count * spec.inputCount;
+  const fromVault = removeCargo(planet.stockpile, resourceId, needed, fromQuality);
+  const fromPlayer = needed - fromVault;
+  if (fromPlayer > 0) {
+    removeCargo(player.cargo, resourceId, fromPlayer, fromQuality);
+  }
+
+  // Output goes into colony stockpile if inputs came from vault and space exists, else player cargo
+  const cap = getColonyStorageCap(state, planet);
+  const vaultSpace = Math.max(0, cap - getCargoUsed(planet.stockpile));
+  const toVault = fromVault > 0 ? Math.min(count, vaultSpace) : 0;
+  const toPlayer = count - toVault;
+
+  if (toVault > 0) {
+    addCargo(planet.stockpile, resourceId, toVault, spec.toQuality);
+  }
+  if (toPlayer > 0) {
+    addCargo(player.cargo, resourceId, toPlayer, spec.toQuality);
+  }
+
+  emit({
+    kind: 'colony',
+    text: `Purified ${needed} ${RESOURCES[resourceId].short} [${QUALITY_META[fromQuality].short}] → ${count} [${QUALITY_META[spec.toQuality].short}] (0 CR).`,
+    sfx: 'trade',
+    worldX: planet.x,
+    worldY: planet.y,
+  });
+  return count;
+}
+
 export function craftEquipmentBox(
   state: GameState,
   player: PlayerShip,
   planetId: string,
+  slot: PartSlotType,
   quality: ResourceQuality,
   useQuantumRelic: boolean,
   rng: SeededRng,
@@ -676,21 +974,42 @@ export function craftEquipmentBox(
   const dist = Math.hypot(player.x - planet.x, player.y - planet.y);
   if (dist > planet.orbitRadius + 55) return null;
 
-  const spec = MANUFACTURING_BOX_SPECS[quality];
-  const relicCost = useQuantumRelic ? spec.relicCost : 0;
-
-  if (getCombinedRawTotalByQuality(planet, player, quality) < spec.baseCost) {
+  const maxQ = getManufacturingMaxQuality(planet);
+  if (QUALITY_RANK[quality] > QUALITY_RANK[maxQ]) {
     return null;
   }
-  if (getCombinedResourceTotal(planet, player, 'alloys', quality) < spec.alloyCost) {
+
+  const stats = computeShipStats(player, state.unlockedTechs);
+  if (getPlayerCargoUsed(player) >= stats.cargoCapacity) {
+    emit({
+      kind: 'alert',
+      text: `Cargo hold full (${getPlayerCargoUsed(player)}/${stats.cargoCapacity}) — free 1 slot to receive crate gear.`,
+      worldX: planet.x,
+      worldY: planet.y,
+    });
+    return null;
+  }
+
+  const costs = getCrateIngredientCosts(slot, quality);
+  const relicCost = useQuantumRelic ? costs.relicCost : 0;
+
+  // Higher-quality base resources & alloys can fill lower-quality crates (>= quality)
+  for (const ing of costs.baseCosts) {
+    if (getCombinedResourceTotalAtLeastQuality(planet, player, ing.id, quality) < ing.amount) {
+      return null;
+    }
+  }
+  if (getCombinedResourceTotalAtLeastQuality(planet, player, 'alloys', quality) < costs.alloyCost) {
     return null;
   }
   if (relicCost > 0 && getCombinedResourceTotal(planet, player, 'relics') < relicCost) {
     return null;
   }
 
-  consumeCombinedRawByQuality(planet, player, quality, spec.baseCost);
-  consumeCombinedResource(planet, player, 'alloys', spec.alloyCost, quality);
+  for (const ing of costs.baseCosts) {
+    consumeCombinedResource(planet, player, ing.id, ing.amount, undefined, quality);
+  }
+  consumeCombinedResource(planet, player, 'alloys', costs.alloyCost, undefined, quality);
   if (relicCost > 0) {
     consumeCombinedResource(planet, player, 'relics', relicCost);
   }
@@ -700,15 +1019,17 @@ export function craftEquipmentBox(
     rng,
     nextId('part'),
     planet.colonyTier,
+    slot,
     quality,
     useQuantumRelic,
     hasPrecision,
   );
   player.inventory.push(part);
 
+  const slotLabel = MANUFACTURING_CRATE_SLOTS[slot].label;
   emit({
     kind: 'loot',
-    text: `Manufactured ${spec.label}: received ${part.name} (${RARITY_META[part.rarity].name})!`,
+    text: `Fabricated ${QUALITY_META[quality].label} ${slotLabel}: received ${part.name} (${RARITY_META[part.rarity].name})!`,
     sfx: 'loot',
     worldX: planet.x,
     worldY: planet.y,
@@ -717,113 +1038,43 @@ export function craftEquipmentBox(
   return part;
 }
 
-export function upgradeEquipmentAtColony(
-  state: GameState,
-  player: PlayerShip,
-  planetId: string,
-  partId: string,
-  emit: (ev: Omit<GameEvent, 'id' | 'time'>) => void,
-): boolean {
-  const planet = state.planets.find((p) => p.id === planetId);
-  if (!planet || planet.owner !== 'player' || planet.focus !== 'manufacturing') {
-    return false;
-  }
-
-  const dist = Math.hypot(player.x - planet.x, player.y - planet.y);
-  if (dist > planet.orbitRadius + 55) return false;
-
-  // Locate part in equipped loadout OR inventory
-  let targetPart: ShipPart | null = null;
-  for (const arr of Object.values(player.loadout) as Array<Array<ShipPart | null>>) {
-    const found = arr.find((p: ShipPart | null) => p?.id === partId);
-    if (found) {
-      targetPart = found;
-      break;
-    }
-  }
-  if (!targetPart) {
-    targetPart = player.inventory.find((p) => p.id === partId) ?? null;
-  }
-  if (!targetPart) return false;
-
-  const spec = getEquipmentUpgradeSpec(targetPart);
-  if (!spec.canUpgrade) return false;
-
-  if (player.credits < spec.credits) return false;
-  if (getCombinedResourceTotal(planet, player, 'alloys') < spec.alloys) return false;
-  if (getCombinedResourceTotal(planet, player, 'relics') < spec.relics) return false;
-
-  player.credits -= spec.credits;
-  consumeCombinedResource(planet, player, 'alloys', spec.alloys);
-  consumeCombinedResource(planet, player, 'relics', spec.relics);
-
-  applyEquipmentUpgrade(targetPart);
-
-  const stats = computeShipStats(player, state.unlockedTechs);
-  player.hp = Math.min(stats.maxHp, player.hp);
-  player.shield = Math.min(stats.maxShield, player.shield);
-  player.fuel = Math.min(stats.fuelMax, player.fuel);
-
-  emit({
-    kind: 'loot',
-    text: `Upgraded ${targetPart.name} (${RARITY_META[targetPart.rarity].name}) at ${planet.name}!`,
-    sfx: 'loot',
-    worldX: planet.x,
-    worldY: planet.y,
-  });
-  return true;
-}
-
 export function tickColonies(
   state: GameState,
   dt: number,
-  nextId: (p: string) => string,
   rng: SeededRng,
+  nextId: (p: string) => string,
   emit: (ev: Omit<GameEvent, 'id' | 'time'>) => void,
 ): void {
   const drillsMult = hasTechLocal(state, 'col_drills') ? 1.35 : 1.0;
-  const refiningTechMult = hasTechLocal(state, 'col_refining') ? 1.4 : 1.0;
+  const refiningTechMult = hasTechLocal(state, 'col_refining') ? 1.35 : 1.0;
   const hasDefenseTech = hasTechLocal(state, 'col_defense');
-  const ownerPlayer = getLocalPlayer(state);
-  if (!ownerPlayer) return;
 
   for (const planet of state.planets) {
     if (planet.owner !== 'player') continue;
 
-    // 1. Continuous credit upkeep collection
-    planet.upkeepTimer = (planet.upkeepTimer ?? 0) + dt;
-    if (planet.upkeepTimer >= COLONY_UPKEEP_INTERVAL) {
-      planet.upkeepTimer -= COLONY_UPKEEP_INTERVAL;
-      const upkeep = getColonyUpkeepCost(planet);
-      if (ownerPlayer.credits >= upkeep) {
-        ownerPlayer.credits -= upkeep;
+    // 1. Decay supplyBonus gently over time (refreshed by active logistics routes)
+    if (planet.supplyBonus > 0) {
+      planet.supplyBonus = Math.max(0, planet.supplyBonus - dt * 0.012);
+    }
+
+    // 2. Replenish missing friendly proximity mines on Lv 3+ colonies
+    const defSpec = PLANET_DEFENSE_LEVELS[planet.defenseLevel ?? 0];
+    if (defSpec?.deploysFriendlyMines) {
+      const liveMines = (state.mines ?? []).filter(
+        (m) => m.planetId === planet.id && m.owner === 'player',
+      ).length;
+      if (liveMines < 4) {
+        planet.mineReplenishTimer = (planet.mineReplenishTimer ?? 0) + dt;
+        if (planet.mineReplenishTimer >= 45) {
+          planet.mineReplenishTimer = 0;
+          spawnPlanetMines(state, planet, 'player', 1, rng, nextId);
+        }
       } else {
-        // Defaulted: stop collecting, become neutral with debt (upgrades & stored cargo stay frozen)
-        planet.owner = 'neutral';
-        planet.debt = Math.round(upkeep * 3);
-        planet.upkeepTimer = 0;
-        // Despawn friendly defense ships tied to this defaulted planet
-        state.enemies = state.enemies.filter(
-          (e) => !(e.kind === 'defense_ship' && e.homePlanetId === planet.id),
-        );
-        emit({
-          kind: 'alert',
-          text: `${planet.name} upkeep defaulted (-${upkeep} CR)! Colony went neutral — pay ${planet.debt} CR debt to restart.`,
-          sfx: 'alert',
-          worldX: planet.x,
-          worldY: planet.y,
-        });
-        continue;
+        planet.mineReplenishTimer = 0;
       }
     }
 
-    // 2. Slow defense HP regen
-    if (planet.defenseHp < planet.maxDefenseHp) {
-      planet.defenseHp = Math.min(planet.maxDefenseHp, planet.defenseHp + 2.5 * dt);
-    }
-
-    // 3. Maintain Planetary Defense Spaceships (Lv 3 = 1 ship, Lv 4 = 2 ships)
-    const defSpec = PLANET_DEFENSE_LEVELS[planet.defenseLevel ?? 0];
+    // 3. Maintain / respawn Planetary Defense Spaceships (Lv 3 = 1 ship, Lv 4 = 2 ships)
     if (defSpec && defSpec.defenseShips > 0) {
       const liveDefShips = state.enemies.filter(
         (e) => e.kind === 'defense_ship' && e.homePlanetId === planet.id && e.hp > 0,
@@ -853,10 +1104,10 @@ export function tickColonies(
       }
     }
 
-    // 4. Colony production (strictly halts when storage cap is reached!)
+    // 4. Colony production (Harvesting halts at storage cap; Refining/Science consume inputs into smaller outputs)
     const storageCap = getColonyStorageCap(state, planet);
     const currentUsed = getCargoUsed(planet.stockpile);
-    if (currentUsed >= storageCap) {
+    if (planet.focus === 'harvesting' && currentUsed >= storageCap) {
       continue;
     }
 
@@ -864,108 +1115,141 @@ export function tickColonies(
     if (planet.productionTimer < 4.0) continue;
     planet.productionTimer -= 4.0;
 
-    const freeSpace = Math.max(0, storageCap - getCargoUsed(planet.stockpile));
-    if (freeSpace <= 0) continue;
-
     const tierMult = 1 + (planet.colonyTier - 1) * 0.55;
 
     if (planet.focus === 'harvesting') {
-      const chosenRes = planet.harvestResource ?? getBestDepositResource(planet);
-      const deposit = planet.deposits[chosenRes] ?? {
-        probability: 0.5,
-        purity: 'low' as ResourceQuality,
-      };
-      const effectiveProb = Math.min(
-        0.98,
-        deposit.probability * (hasTechLocal(state, 'col_drills') ? 1.18 : 1.0) +
-          (planet.colonyTier - 1) * 0.08,
-      );
-      if (rng.next() <= effectiveProb) {
-        const rawGain = Math.max(
-          1,
-          Math.round(1.4 * tierMult * drillsMult),
+      const maxSlots = getMaxHarvestSlots(planet);
+      const activeList = (
+        planet.harvestResources?.length > 0
+          ? planet.harvestResources
+          : [getBestDepositResource(planet)]
+      ).slice(0, maxSlots);
+
+      for (const chosenRes of activeList) {
+        const freeSpace = Math.max(0, storageCap - getCargoUsed(planet.stockpile));
+        if (freeSpace <= 0) break;
+
+        const deposit = planet.deposits[chosenRes] ?? {
+          probability: 0.5,
+          purity: 'low' as ResourceQuality,
+        };
+        const effectiveProb = Math.min(
+          0.95,
+          deposit.probability * (hasTechLocal(state, 'col_drills') ? 1.15 : 1.0) +
+            (planet.colonyTier - 1) * 0.06,
         );
-        const addAmt = Math.min(freeSpace, rawGain);
-        addCargo(planet.stockpile, chosenRes, addAmt, deposit.purity);
+        if (rng.next() <= effectiveProb) {
+          const rawGain = Math.max(
+            1,
+            Math.round(1.3 * tierMult * drillsMult),
+          );
+          addCargo(planet.stockpile, chosenRes, Math.min(freeSpace, rawGain), deposit.purity);
+        }
       }
     } else if (planet.focus === 'refining') {
+      // Strictly requires quality base resources before generating Refined Alloys (no free fallback!).
+      // Supports any combination of different base resources; 2+ distinct types award +1 Synergy Bonus.
       const maxQ = getRefiningMaxQuality(planet);
-      // Try to consume 2 base resources from stockpile, preferring highest quality <= maxQ
-      let chosenInputQuality: ResourceQuality | null = null;
-      let consumed = 0;
+      const maxRank = QUALITY_RANK[maxQ];
 
-      // Pick best quality present across all base resources
+      let chosenOutputQ: ResourceQuality | null = null;
       for (const q of [...QUALITY_ORDER].reverse()) {
-        if (QUALITY_RANK[q] > QUALITY_RANK[maxQ]) continue;
-        const availAtQ = RAW_RESOURCES.reduce(
-          (sum, r) => sum + getResourceCount(planet.stockpile, r, q),
-          0,
-        );
-        if (availAtQ >= 2) {
-          chosenInputQuality = q;
+        if (QUALITY_RANK[q] > maxRank) continue;
+        const recipe = REFINING_ALLOY_RECIPES[q];
+        let availTotal = 0;
+        for (const r of RAW_RESOURCES) {
+          availTotal += getResourceCountAtLeastQuality(planet.stockpile, r, q);
+        }
+        if (availTotal >= recipe.baseRequired) {
+          chosenOutputQ = q;
           break;
         }
       }
 
-      if (!chosenInputQuality) {
-        // Also check any base resource regardless of quality (output still capped at maxQ)
-        for (const r of RAW_RESOURCES) {
-          const q = highestQualityAvailable(planet.stockpile, r, maxQ);
-          if (q) {
-            chosenInputQuality = q;
-            break;
+      if (chosenOutputQ) {
+        const recipe = REFINING_ALLOY_RECIPES[chosenOutputQ];
+        let remaining = recipe.baseRequired;
+        const usedTypes = new Set<RawResourceId>();
+
+        // Round-robin across base resources first so mixed resource stockpiles trigger Synergy Bonus!
+        let safety = 0;
+        while (remaining > 0 && safety < 12) {
+          safety++;
+          let progressed = false;
+          for (const r of RAW_RESOURCES) {
+            if (remaining <= 0) break;
+            if (getResourceCountAtLeastQuality(planet.stockpile, r, chosenOutputQ) > 0) {
+              const taken = removeCargo(planet.stockpile, r, 1, undefined, chosenOutputQ);
+              if (taken > 0) {
+                remaining -= taken;
+                usedTypes.add(r);
+                progressed = true;
+              }
+            }
           }
+          if (!progressed) break;
         }
-      }
 
-      if (chosenInputQuality) {
-        for (const r of RAW_RESOURCES) {
-          if (consumed >= 2) break;
-          const taken = removeCargo(
-            planet.stockpile,
-            r,
-            2 - consumed,
-            chosenInputQuality,
-          );
-          consumed += taken;
-        }
-        // Top up from any other quality if needed
-        for (const r of RAW_RESOURCES) {
-          if (consumed >= 2) break;
-          const taken = removeCargo(planet.stockpile, r, 2 - consumed);
-          consumed += taken;
-        }
-      }
-
-      if (consumed > 0 && chosenInputQuality) {
-        const outQuality = minQuality(chosenInputQuality, maxQ);
-        const supplyMult = 1 + planet.supplyBonus * 0.4;
-        const gain = Math.min(
-          freeSpace + consumed,
-          Math.max(1, Math.round(1.2 * tierMult * refiningTechMult * supplyMult)),
-        );
+        const hasSynergy = usedTypes.size >= 2;
+        const baseOut = recipe.outputBase + (hasSynergy ? recipe.synergyBonus : 0);
+        const techBonus = refiningTechMult > 1.2 && rng.next() < 0.35 ? 1 : 0;
+        const supplyExtra = planet.supplyBonus >= 0.8 && rng.next() < 0.3 ? 1 : 0;
         const spaceNow = Math.max(0, storageCap - getCargoUsed(planet.stockpile));
-        addCargo(planet.stockpile, 'alloys', Math.min(spaceNow, gain), outQuality);
-      } else {
-        // Slow trace-ore fallback every 2nd cycle so Lv 1 refining never deadlocks, always Low quality
-        planet.refiningCycleCount = (planet.refiningCycleCount ?? 0) + 1;
-        if (planet.refiningCycleCount >= 2) {
-          planet.refiningCycleCount = 0;
-          addCargo(planet.stockpile, 'alloys', Math.min(freeSpace, 1), 'low');
+        const totalOut = Math.min(spaceNow, baseOut + techBonus + supplyExtra);
+        if (totalOut > 0) {
+          addCargo(planet.stockpile, 'alloys', totalOut, chosenOutputQ);
         }
       }
     } else if (planet.focus === 'science') {
-      // Science colonies synthesize Quantum Relics into storage (stops when full)
-      const relicChance = Math.min(
-        0.95,
-        (0.35 + (planet.colonyTier - 1) * 0.22) * refiningTechMult,
-      );
-      if (rng.next() < relicChance) {
-        const amount = planet.colonyTier >= 3 && rng.next() < 0.35 ? 2 : 1;
-        addCargo(planet.stockpile, 'relics', Math.min(freeSpace, amount));
+      // Strictly requires base resources + Refined Alloys in planetary storage.
+      // Higher-quality inputs yield a significantly higher probability of generating a Quantum Relic.
+      let chosenQ: ResourceQuality | null = null;
+      for (const q of [...QUALITY_ORDER].reverse()) {
+        const recipe = SCIENCE_RELIC_SYNTHESIS_RECIPES[q];
+        const alloysAvail = getResourceCountAtLeastQuality(planet.stockpile, 'alloys', q);
+        let baseAvail = 0;
+        for (const r of RAW_RESOURCES) {
+          baseAvail += getResourceCountAtLeastQuality(planet.stockpile, r, q);
+        }
+        if (alloysAvail >= recipe.alloyRequired && baseAvail >= recipe.baseRequired) {
+          chosenQ = q;
+          break;
+        }
+      }
+
+      if (chosenQ) {
+        const recipe = SCIENCE_RELIC_SYNTHESIS_RECIPES[chosenQ];
+        // Consume base resources (round-robin, lowest qualifying quality first)
+        let remBase = recipe.baseRequired;
+        let safety = 0;
+        while (remBase > 0 && safety < 12) {
+          safety++;
+          let progressed = false;
+          for (const r of RAW_RESOURCES) {
+            if (remBase <= 0) break;
+            if (getResourceCountAtLeastQuality(planet.stockpile, r, chosenQ) > 0) {
+              const taken = removeCargo(planet.stockpile, r, 1, undefined, chosenQ);
+              if (taken > 0) {
+                remBase -= taken;
+                progressed = true;
+              }
+            }
+          }
+          if (!progressed) break;
+        }
+        // Consume Refined Alloys (>= chosenQ)
+        removeCargo(planet.stockpile, 'alloys', recipe.alloyRequired, undefined, chosenQ);
+
+        // Roll for Quantum Relic synthesis (higher input quality => higher likelihood)
+        const relicChance = getScienceRelicChance(state, planet, chosenQ);
+        if (rng.next() < relicChance) {
+          const freeSpace = Math.max(0, storageCap - getCargoUsed(planet.stockpile));
+          if (freeSpace > 0) {
+            addCargo(planet.stockpile, 'relics', 1);
+          }
+        }
       }
     }
-    // Manufacturing colonies hold resources in their vault for player-crafted Loot Boxes & Gear Upgrades
   }
 }
 

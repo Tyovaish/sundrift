@@ -44,14 +44,15 @@ function migrateGameState(raw: GameState): GameState | null {
     if (typeof planet.defenseShipRespawnTimer !== 'number') {
       planet.defenseShipRespawnTimer = 0;
     }
-    if (typeof planet.upkeepTimer !== 'number') {
-      planet.upkeepTimer = 0;
-    }
-    if (typeof planet.debt !== 'number') {
-      planet.debt = 0;
-    }
     if (typeof planet.refiningCycleCount !== 'number') {
       planet.refiningCycleCount = 0;
+    }
+    if (!Array.isArray(planet.harvestResources) || planet.harvestResources.length === 0) {
+      const legacy = (planet as unknown as { harvestResource?: string }).harvestResource;
+      planet.harvestResources =
+        legacy === 'silica' || legacy === 'helium' || legacy === 'aether' || legacy === 'biospice'
+          ? [legacy]
+          : ['silica'];
     }
   }
 

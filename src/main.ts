@@ -134,7 +134,7 @@ class SundriftApp {
           const orbit = this.hud.getNearestOrbitLocation(this.transport.getState());
           if (orbit && orbit.kind === 'planet' && orbit.planet?.owner === 'player') {
             this.transport.sendCommand({
-              type: 'extract_colony_cargo',
+              type: 'toggle_extraction',
               playerId: this.transport.localPlayerId,
               planetId: orbit.id,
             });

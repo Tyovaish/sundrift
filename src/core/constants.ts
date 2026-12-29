@@ -5,7 +5,9 @@ import type {
   ColonyFocus,
   EnemyClass,
   FactionIconId,
+  PartSlotType,
   PlayerFaction,
+  PlayerShip,
   QualityBuckets,
   Rarity,
   RatedResourceId,
@@ -239,25 +241,25 @@ export const COLONY_FOCUSES: Record<
   harvesting: {
     name: 'Harvesting',
     short: 'Harvest',
-    desc: 'Select 1 native resource to harvest at its planet purity (Low/Normal/High). Stops when storage is full.',
+    desc: 'Harvest native resources at planet purity (Lv1-2: 1 resource, Lv3: 2 parallel). Stops when storage is full.',
     color: '#c9a27e',
   },
   refining: {
     name: 'Refining',
     short: 'Refining',
-    desc: 'Refines base ores into Refined Alloys. Max quality scales by Colony Level (Lv1 Low, Lv2 Normal, Lv3 High).',
+    desc: 'Refines mixed base ores into Alloys & purifies Low→Normal (Lv2) and Normal→High (Lv3) for resources only.',
     color: '#e8a863',
   },
   science: {
     name: 'Science',
     short: 'Science',
-    desc: 'Synthesizes Quantum Relics to trade at stations for RP, upgrade colonies, or enhance manufactured gear.',
+    desc: 'Synthesizes Quantum Relics from base resources & alloys — higher quality inputs yield higher generation odds.',
     color: '#88b7c4',
   },
   manufacturing: {
     name: 'Manufacturing',
     short: 'Manufacture',
-    desc: 'Vaults base & refined resources to fabricate random equipment crates (Low/Normal/High) and upgrade gear with Relics.',
+    desc: 'Vaults base & refined resources to build slot-specific Loot Crates (Lv1 Low, Lv2 Normal, Lv3 High).',
     color: '#d46b54',
   },
 };
@@ -268,17 +270,198 @@ export const COLONY_STORAGE_CAP: Record<number, number> = {
   3: 120,
 };
 
+export const HARVEST_SLOTS_BY_TIER: Record<number, number> = {
+  1: 1,
+  2: 1,
+  3: 2,
+};
+
+export const FOCUS_SWITCH_BASE_COST = 150; // total = 150 + ring * 75 CR, resets colonyTier to 1
+
 export const REFINING_MAX_QUALITY: Record<number, ResourceQuality> = {
   1: 'low',
   2: 'normal',
   3: 'high',
 };
 
-export const COLONY_UPKEEP_INTERVAL = 20; // seconds between continuous credit upkeep collection
+export const MANUFACTURING_MAX_QUALITY: Record<number, ResourceQuality> = {
+  1: 'low',
+  2: 'normal',
+  3: 'high',
+};
+
 export const QUANTUM_RELIC_RP_VALUE = 25; // RP earned per Quantum Relic traded at Trade Stations
+
+export interface HarvestBidSpec {
+  id: 'standard' | 'overclocked';
+  label: string;
+  priceMult: number;
+  yieldBonus: number;
+  maxChance: number;
+}
+
+export const HARVEST_BID_TIERS: Record<'standard' | 'overclocked', HarvestBidSpec> = {
+  standard: {
+    id: 'standard',
+    label: 'Standard',
+    priceMult: 1.0,
+    yieldBonus: 0,
+    maxChance: 0.95,
+  },
+  overclocked: {
+    id: 'overclocked',
+    label: 'Overclocked',
+    priceMult: 1.6,
+    yieldBonus: 0.25,
+    maxChance: 0.95,
+  },
+};
+
+export interface RefiningAlloyRecipe {
+  quality: ResourceQuality;
+  minColonyTier: number;
+  baseRequired: number;
+  outputBase: number;
+  synergyBonus: number; // +1 extra alloy when 2+ distinct base ore types are combined
+}
+
+export const REFINING_ALLOY_RECIPES: Record<ResourceQuality, RefiningAlloyRecipe> = {
+  low: {
+    quality: 'low',
+    minColonyTier: 1,
+    baseRequired: 2,
+    outputBase: 1,
+    synergyBonus: 1,
+  },
+  normal: {
+    quality: 'normal',
+    minColonyTier: 2,
+    baseRequired: 3,
+    outputBase: 1,
+    synergyBonus: 1,
+  },
+  high: {
+    quality: 'high',
+    minColonyTier: 3,
+    baseRequired: 4,
+    outputBase: 1,
+    synergyBonus: 1,
+  },
+};
+
+export interface ScienceRelicRecipe {
+  quality: ResourceQuality;
+  baseRequired: number;
+  alloyRequired: number;
+  baseChance: number; // higher quality => significantly higher generation likelihood
+}
+
+export const SCIENCE_RELIC_SYNTHESIS_RECIPES: Record<ResourceQuality, ScienceRelicRecipe> = {
+  low: {
+    quality: 'low',
+    baseRequired: 2,
+    alloyRequired: 1,
+    baseChance: 0.25,
+  },
+  normal: {
+    quality: 'normal',
+    baseRequired: 2,
+    alloyRequired: 1,
+    baseChance: 0.55,
+  },
+  high: {
+    quality: 'high',
+    baseRequired: 2,
+    alloyRequired: 1,
+    baseChance: 0.85,
+  },
+};
+
+export interface QualityUpgradeSpec {
+  fromQuality: 'low' | 'normal';
+  toQuality: 'normal' | 'high';
+  minColonyTier: number;
+  inputCount: number; // resource-only cost (0 CR)
+}
+
+export const QUALITY_UPGRADE_SPECS: Record<'low' | 'normal', QualityUpgradeSpec> = {
+  low: {
+    fromQuality: 'low',
+    toQuality: 'normal',
+    minColonyTier: 2,
+    inputCount: 2,
+  },
+  normal: {
+    fromQuality: 'normal',
+    toQuality: 'high',
+    minColonyTier: 3,
+    inputCount: 2,
+  },
+};
+
+export interface ManufacturingCrateSlotSpec {
+  slot: PartSlotType;
+  label: string;
+  shortLabel: string;
+  baseIngredients: Array<{ id: RawResourceId; share: number }>;
+  salvageBaseRes: RawResourceId;
+}
+
+export const MANUFACTURING_CRATE_SLOTS: Record<PartSlotType, ManufacturingCrateSlotSpec> = {
+  weapon: {
+    slot: 'weapon',
+    label: 'Blaster Crate',
+    shortLabel: 'Blaster',
+    baseIngredients: [{ id: 'aether', share: 1 }],
+    salvageBaseRes: 'aether',
+  },
+  thruster: {
+    slot: 'thruster',
+    label: 'Thruster Crate',
+    shortLabel: 'Thruster',
+    baseIngredients: [{ id: 'helium', share: 1 }],
+    salvageBaseRes: 'helium',
+  },
+  hull: {
+    slot: 'hull',
+    label: 'Hull Plating Crate',
+    shortLabel: 'Hull',
+    baseIngredients: [{ id: 'silica', share: 1 }],
+    salvageBaseRes: 'silica',
+  },
+  storage: {
+    slot: 'storage',
+    label: 'Cargo Bay Crate',
+    shortLabel: 'Cargo Bay',
+    baseIngredients: [
+      { id: 'silica', share: 0.5 },
+      { id: 'helium', share: 0.5 },
+    ],
+    salvageBaseRes: 'silica',
+  },
+  utility: {
+    slot: 'utility',
+    label: 'Utility Module Crate',
+    shortLabel: 'Utility',
+    baseIngredients: [
+      { id: 'biospice', share: 0.5 },
+      { id: 'aether', share: 0.5 },
+    ],
+    salvageBaseRes: 'biospice',
+  },
+};
+
+export const MANUFACTURING_CRATE_SLOT_ORDER: PartSlotType[] = [
+  'weapon',
+  'thruster',
+  'hull',
+  'storage',
+  'utility',
+];
 
 export interface ManufacturingBoxSpec {
   quality: ResourceQuality;
+  minColonyTier: number;
   label: string;
   baseCost: number;
   alloyCost: number;
@@ -290,6 +473,7 @@ export interface ManufacturingBoxSpec {
 export const MANUFACTURING_BOX_SPECS: Record<ResourceQuality, ManufacturingBoxSpec> = {
   low: {
     quality: 'low',
+    minColonyTier: 1,
     label: 'Low-Grade Crate',
     baseCost: 4,
     alloyCost: 2,
@@ -299,6 +483,7 @@ export const MANUFACTURING_BOX_SPECS: Record<ResourceQuality, ManufacturingBoxSp
   },
   normal: {
     quality: 'normal',
+    minColonyTier: 2,
     label: 'Normal-Grade Crate',
     baseCost: 4,
     alloyCost: 2,
@@ -308,6 +493,7 @@ export const MANUFACTURING_BOX_SPECS: Record<ResourceQuality, ManufacturingBoxSp
   },
   high: {
     quality: 'high',
+    minColonyTier: 3,
     label: 'High-Grade Crate',
     baseCost: 4,
     alloyCost: 2,
@@ -780,6 +966,10 @@ export function getCargoUsed(cargo: CargoManifest): number {
   }
   total += (cargo.relics ?? 0) + (cargo.contraband ?? 0);
   return total;
+}
+
+export function getPlayerCargoUsed(player: Pick<PlayerShip, 'cargo' | 'inventory'>): number {
+  return getCargoUsed(player.cargo) + (player.inventory?.length ?? 0);
 }
 
 export function listCargoEntries(cargo: CargoManifest): CargoEntry[] {

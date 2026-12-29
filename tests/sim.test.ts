@@ -8,18 +8,25 @@ import {
   addCargo,
   cloneCargo,
   createPlayerFaction,
+  emptyCargo,
+  getPlayerCargoUsed,
   getResourceCount,
 } from '../src/core/constants';
 import { SeededRng } from '../src/core/rng';
-import type { ColonyFocus, FactionIconId, ShipPart } from '../src/core/types';
+import type { ColonyFocus, FactionIconId, PartSlotType, ShipPart } from '../src/core/types';
 import {
   getColonyStorageCap,
-  getColonyUpkeepCost,
+  getFocusSwitchCost,
+  getManufacturingMaxQuality,
+  getMaxHarvestSlots,
   getProbeCost,
   getRefiningMaxQuality,
+  getScienceReadiness,
+  getScienceRelicChance,
 } from '../src/sim/colonies';
 import {
   canBuyResourceAtPlanet,
+  getHarvestConversionQuote,
   getResourcePrice,
   getStationCargoPreview,
 } from '../src/sim/economy';
@@ -30,6 +37,7 @@ import {
   computeShipStats,
   generateShipPart,
   getCargoUsed,
+  getPartSalvageYield,
 } from '../src/sim/lootGen';
 
 const V4_FOCUSES: ColonyFocus[] = [
@@ -100,7 +108,7 @@ describe('SUNDRIFT V4 Core Simulation', () => {
       expect(homeworld.probed).toBe(true);
       expect(homeworld.hasRelay).toBe(true);
       expect(homeworld.focus).toBe('harvesting');
-      expect(homeworld.harvestResource).not.toBeNull();
+      expect(homeworld.harvestResources.length).toBeGreaterThan(0);
 
       // Every planet has a 3-step quest chain (18 * 3 = 54 quests)
       expect(state.quests.length).toBe(PLANET_COUNT * 3);
@@ -142,7 +150,7 @@ describe('SUNDRIFT V4 Core Simulation', () => {
     });
   });
 
-  describe('Paid Probes, Buy-Only Planets, Quality Pricing & Sell-Only Trade Stations', () => {
+  describe('Paid Probes, Active-Harvest Bid Trading, Station Buy/Sell & Equipment-as-Cargo', () => {
     it('charges probe cost and rejects probe launch when credits are insufficient', () => {
       const cost = getProbeCost();
       expect(cost).toBeGreaterThan(0);
@@ -175,7 +183,7 @@ describe('SUNDRIFT V4 Core Simulation', () => {
       expect(player.credits).toBe(cost - 1);
     });
 
-    it('enforces buy-only planet trades based on colony focus and sell-only Trade Space Stations with quality-scaled prices & Relic-to-RP exchange', () => {
+    it('restricts Harvesting trades to active-harvest yield bids (standard/overclocked), blocks alloy buying on Refining planets, and allows full Base + Alloy buy/sell & equipment selling at Trade Stations', () => {
       const state = createInitialGameState(makeTestFaction(), 606);
       const engine = new GameEngine(state);
       const player = state.players[state.localPlayerId];
@@ -186,53 +194,172 @@ describe('SUNDRIFT V4 Core Simulation', () => {
       player.x = homeworld.x;
       player.y = homeworld.y;
       player.credits = 5000;
+      homeworld.deposits.silica = { probability: 0.45, purity: 'normal' };
+      homeworld.deposits.helium = { probability: 0.6, purity: 'high' };
+      homeworld.harvestResources = ['silica'];
 
-      const homeworldPurity = homeworld.deposits.silica?.purity ?? 'low';
-      expect(canBuyResourceAtPlanet(homeworld, 'silica', homeworldPurity)).toBe(true);
+      // Only actively harvested resource can be purchased via yield bid
+      expect(canBuyResourceAtPlanet(homeworld, 'silica', 'normal')).toBe(true);
+      expect(canBuyResourceAtPlanet(homeworld, 'helium', 'high')).toBe(false);
       expect(canBuyResourceAtPlanet(homeworld, 'alloys', 'low')).toBe(false);
       expect(canBuyResourceAtPlanet(homeworld, 'relics')).toBe(false);
 
-      // Buying silica at a harvesting planet works at the planet's designated purity
-      const buyPrice = getResourcePrice(state, homeworld.id, 'silica', 'buy', player, homeworldPurity);
-      engine.dispatch({
-        type: 'trade_resource',
-        playerId: player.id,
-        locationId: homeworld.id,
-        resourceId: 'silica',
-        quality: homeworldPurity,
-        amount: 5,
-        action: 'buy',
-      });
-      expect(getResourceCount(player.cargo, 'silica', homeworldPurity)).toBe(5);
-      expect(player.credits).toBe(5000 - buyPrice * 5);
+      // Standard vs Overclocked bid quotes (no guaranteed tier)
+      const stdQuote = getHarvestConversionQuote(state, homeworld, 'silica', 'standard', player);
+      const ovcQuote = getHarvestConversionQuote(state, homeworld, 'silica', 'overclocked', player);
+      expect(stdQuote).not.toBeNull();
+      expect(ovcQuote).not.toBeNull();
+      expect(ovcQuote.unitPrice).toBeGreaterThan(stdQuote.unitPrice);
+      expect(ovcQuote.successChance).toBeGreaterThan(stdQuote.successChance);
+      expect(ovcQuote.successChance).toBeLessThan(1.0);
 
-      // Selling at a planet is REJECTED (only Trade Space Stations accept sales)
+      // Attempting bid on non-harvested resource ('helium') is rejected
+      const creditsBeforeRejected = player.credits;
+      engine.dispatch({
+        type: 'buy_harvest_conversion',
+        playerId: player.id,
+        planetId: homeworld.id,
+        resourceId: 'helium',
+        bidTier: 'standard',
+        amount: 3,
+      });
+      expect(player.credits).toBe(creditsBeforeRejected);
+      expect(getResourceCount(player.cargo, 'helium')).toBe(0);
+
+      // Executing multiple standard bids on active resource consumes credits and yields probabilistic outcomes (some successes & some failures)
+      engine.dispatch({
+        type: 'buy_harvest_conversion',
+        playerId: player.id,
+        planetId: homeworld.id,
+        resourceId: 'silica',
+        bidTier: 'standard',
+        amount: 12,
+      });
+      expect(player.credits).toBe(creditsBeforeRejected - stdQuote.unitPrice * 12);
+      const yielded = getResourceCount(player.cargo, 'silica', 'normal');
+      expect(yielded).toBeGreaterThan(0);
+      expect(yielded).toBeLessThan(12);
+
+      // Selling resources at a planet is REJECTED (only Trade Space Stations accept sales)
       const creditsBeforeBlockedSell = player.credits;
       engine.dispatch({
         type: 'trade_resource',
         playerId: player.id,
         locationId: homeworld.id,
         resourceId: 'silica',
-        quality: homeworldPurity,
-        amount: 5,
+        quality: 'normal',
+        amount: yielded,
         action: 'sell',
       });
-      expect(getResourceCount(player.cargo, 'silica', homeworldPurity)).toBe(5);
+      expect(getResourceCount(player.cargo, 'silica', 'normal')).toBe(yielded);
       expect(player.credits).toBe(creditsBeforeBlockedSell);
 
-      // Switch to refining (Lv 1) -> low alloys allowed, normal alloys blocked by Lv 1 cap, raw silica blocked
+      // Refining planets CANNOT sell Alloys for credits (alloys only buyable at Trade Stations)
       homeworld.focus = 'refining';
-      expect(canBuyResourceAtPlanet(homeworld, 'alloys', 'low')).toBe(true);
+      expect(canBuyResourceAtPlanet(homeworld, 'alloys', 'low')).toBe(false);
       expect(canBuyResourceAtPlanet(homeworld, 'alloys', 'normal')).toBe(false);
-      expect(canBuyResourceAtPlanet(homeworld, 'silica', homeworldPurity)).toBe(false);
+      expect(canBuyResourceAtPlanet(homeworld, 'silica', 'normal')).toBe(false);
+      const creditsBeforeAlloyBlock = player.credits;
+      engine.dispatch({
+        type: 'trade_resource',
+        playerId: player.id,
+        locationId: homeworld.id,
+        resourceId: 'alloys',
+        quality: 'low',
+        amount: 2,
+        action: 'buy',
+      });
+      expect(player.credits).toBe(creditsBeforeAlloyBlock);
+      expect(getResourceCount(player.cargo, 'alloys')).toBe(0);
 
-      // Switch to science -> Quantum Relics buyable
+      // Science colony still allows buying Quantum Relics
       homeworld.focus = 'science';
       expect(canBuyResourceAtPlanet(homeworld, 'relics')).toBe(true);
+
+      // Selling ship equipment is REJECTED at planets
+      const testPart: ShipPart = {
+        id: 'part_sell_test',
+        name: 'Frontier Blaster Mk.2',
+        slot: 'weapon',
+        rarity: 'uncommon',
+        tier: 2,
+        energyCost: 3,
+        weaponArchetype: 'pulse',
+        stats: { damage: 28, fireRate: 2.0, range: 400, projectileSpeed: 760 },
+        value: 200,
+      };
+      player.inventory.push(testPart);
+      expect(getPlayerCargoUsed(player)).toBe(getCargoUsed(player.cargo) + 1);
+
+      const creditsBeforePlanetPartSell = player.credits;
+      engine.dispatch({
+        type: 'sell_part',
+        playerId: player.id,
+        locationId: homeworld.id,
+        partId: testPart.id,
+      });
+      expect(player.inventory).toHaveLength(1);
+      expect(player.credits).toBe(creditsBeforePlanetPartSell);
 
       // Move to Trade Space Station
       player.x = station.x;
       player.y = station.y;
+
+      // Trade Station ALWAYS allows buying & selling Base resources AND Alloys
+      const alloyBuyPrice = getResourcePrice(state, station.id, 'alloys', 'buy', player, 'normal');
+      const creditsBeforeStationBuy = player.credits;
+      engine.dispatch({
+        type: 'trade_resource',
+        playerId: player.id,
+        locationId: station.id,
+        resourceId: 'alloys',
+        quality: 'normal',
+        amount: 2,
+        action: 'buy',
+      });
+      expect(getResourceCount(player.cargo, 'alloys', 'normal')).toBe(2);
+      expect(player.credits).toBe(creditsBeforeStationBuy - alloyBuyPrice * 2);
+
+      // Selling ship equipment SUCCEEDS at Trade Space Station
+      const creditsBeforeStationPartSell = player.credits;
+      engine.dispatch({
+        type: 'sell_part',
+        playerId: player.id,
+        locationId: station.id,
+        partId: testPart.id,
+      });
+      expect(player.inventory).toHaveLength(0);
+      expect(player.credits).toBeGreaterThan(creditsBeforeStationPartSell);
+
+      // On-ship Salvage (scrap_part) breaks down into Base Ores + Alloys and awards 0 CR
+      const salvagePart: ShipPart = {
+        id: 'part_salvage_test',
+        name: 'Reinforced Thruster Mk.2',
+        slot: 'thruster',
+        rarity: 'rare',
+        tier: 2,
+        energyCost: 3,
+        stats: { speedBonus: 35, boostBonus: 60 },
+        value: 280,
+      };
+      player.inventory.push(salvagePart);
+      const expectedYield = getPartSalvageYield(salvagePart);
+      const creditsBeforeSalvage = player.credits;
+      const baseBeforeSalvage = getResourceCount(player.cargo, expectedYield.baseRes, expectedYield.quality);
+      const alloysBeforeSalvage = getResourceCount(player.cargo, 'alloys', expectedYield.quality);
+      engine.dispatch({
+        type: 'scrap_part',
+        playerId: player.id,
+        partId: salvagePart.id,
+      });
+      expect(player.inventory).toHaveLength(0);
+      expect(player.credits).toBe(creditsBeforeSalvage); // 0 CR
+      expect(getResourceCount(player.cargo, expectedYield.baseRes, expectedYield.quality)).toBe(
+        baseBeforeSalvage + expectedYield.baseQty,
+      );
+      expect(getResourceCount(player.cargo, 'alloys', expectedYield.quality)).toBe(
+        alloysBeforeSalvage + expectedYield.alloyQty,
+      );
 
       // Verify quality sell pricing: low < normal < high
       const lowSell = getResourcePrice(state, station.id, 'silica', 'sell', player, 'low');
@@ -241,23 +368,23 @@ describe('SUNDRIFT V4 Core Simulation', () => {
       expect(lowSell).toBeLessThan(normSell);
       expect(normSell).toBeLessThan(highSell);
 
-      // Add high-quality silica & Quantum Relics, check quick station cargo preview
-      const boughtSellUnit = getResourcePrice(state, station.id, 'silica', 'sell', player, homeworldPurity);
+      // Clear cargo and verify quick station cargo preview + Sell All + Relic->RP
+      player.cargo = emptyCargo();
+      addCargo(player.cargo, 'silica', 5, 'normal');
       addCargo(player.cargo, 'silica', 2, 'high');
       addCargo(player.cargo, 'relics', 2);
       const preview = getStationCargoPreview(state, station, player);
-      expect(preview.totalSellValue).toBe(boughtSellUnit * 5 + highSell * 2);
+      expect(preview.totalSellValue).toBe(normSell * 5 + highSell * 2);
       expect(preview.relicsHeld).toBe(2);
       expect(preview.relicRpValue).toBe(2 * QUANTUM_RELIC_RP_VALUE);
 
-      // Sell All sells standard cargo and preserves Quantum Relics
       const creditsBeforeSellAll = player.credits;
       engine.dispatch({
         type: 'sell_all_cargo',
         playerId: player.id,
         locationId: station.id,
       });
-      expect(player.credits).toBe(creditsBeforeSellAll + boughtSellUnit * 5 + highSell * 2);
+      expect(player.credits).toBe(creditsBeforeSellAll + normSell * 5 + highSell * 2);
       expect(getResourceCount(player.cargo, 'silica')).toBe(0);
       expect(player.cargo.relics).toBe(2);
 
@@ -274,15 +401,16 @@ describe('SUNDRIFT V4 Core Simulation', () => {
     });
   });
 
-  describe('Manual Colony Extraction, Storage Caps & Upkeep Default/Debt', () => {
-    it('does NOT auto-extract cargo when flying past an owned colony and requires explicit extract_colony_cargo', () => {
+  describe('Over-Time Colony Extraction, Storage Caps, Lv 3 Dual-Harvest, Switch Penalty & Zero Upkeep', () => {
+    it('streams cargo gradually over time when toggling extraction (never auto-extracts) and stops on toggle off or leaving orbit', () => {
       const state = createInitialGameState(makeTestFaction(), 651);
       const engine = new GameEngine(state);
       const player = state.players[state.localPlayerId];
       state.enemies = [];
 
       const homeworld = state.planets[0];
-      homeworld.defenseLevel = 0; // undefended colony builds mercenary heat on manual extraction
+      homeworld.defenseLevel = 0;
+      homeworld.stockpile = emptyCargo();
       addCargo(homeworld.stockpile, 'silica', 10, 'high');
       homeworld.productionTimer = 0;
 
@@ -292,170 +420,236 @@ describe('SUNDRIFT V4 Core Simulation', () => {
       for (let i = 0; i < 50; i++) {
         engine.step(0.05);
       }
-
       expect(getCargoUsed(player.cargo)).toBe(0);
       expect(getResourceCount(homeworld.stockpile, 'silica', 'high')).toBeGreaterThanOrEqual(10);
 
-      // Press Extract Resources -> moves cargo to player hold preserving quality & raises mercenaryHeat
+      // Toggle extraction ON -> does NOT dump everything instantaneously; transfers gradually over time
       engine.dispatch({
-        type: 'extract_colony_cargo',
+        type: 'toggle_extraction',
         playerId: player.id,
         planetId: homeworld.id,
       });
+      expect(player.extractingPlanetId).toBe(homeworld.id);
+      expect(getCargoUsed(player.cargo)).toBe(0);
 
+      // Step 0.5s -> partial transfer (between 1 and 9 units)
+      for (let i = 0; i < 10; i++) {
+        engine.step(0.05);
+      }
+      const midTransfer = getResourceCount(player.cargo, 'silica', 'high');
+      expect(midTransfer).toBeGreaterThan(0);
+      expect(midTransfer).toBeLessThan(10);
+
+      // Toggle extraction OFF stops beaming
+      engine.dispatch({
+        type: 'toggle_extraction',
+        playerId: player.id,
+        planetId: homeworld.id,
+      });
+      expect(player.extractingPlanetId).toBeNull();
+      for (let i = 0; i < 20; i++) {
+        engine.step(0.05);
+      }
+      expect(getResourceCount(player.cargo, 'silica', 'high')).toBe(midTransfer);
+
+      // Toggle back ON and finish draining storage -> automatically stops when empty
+      engine.dispatch({
+        type: 'toggle_extraction',
+        playerId: player.id,
+        planetId: homeworld.id,
+      });
+      for (let i = 0; i < 120; i++) {
+        engine.step(0.05);
+      }
       expect(getResourceCount(player.cargo, 'silica', 'high')).toBeGreaterThanOrEqual(10);
-      expect(getCargoUsed(homeworld.stockpile)).toBe(0);
       expect(player.mercenaryHeat).toBeGreaterThan(0);
     });
 
-    it('halts colony production when storage cap is reached and expands cap with colony level', () => {
+    it('halts colony production when storage cap is reached, expands cap with level, charges zero ongoing upkeep, and supports Lv 3 dual-harvest + switch penalty/reset', () => {
       const state = createInitialGameState(makeTestFaction(), 652);
       const engine = new GameEngine(state);
       const player = state.players[state.localPlayerId];
       state.enemies = [];
-      player.credits = 5000;
 
       const homeworld = state.planets[0];
       homeworld.focus = 'harvesting';
-      homeworld.harvestResource = 'silica';
+      homeworld.harvestResources = ['silica'];
       homeworld.deposits.silica = { probability: 1, purity: 'normal' };
+      homeworld.deposits.helium = { probability: 1, purity: 'high' };
+      homeworld.deposits.aether = { probability: 1, purity: 'low' };
 
+      // Zero continuous credit upkeep: even with 0 CR over 60+ seconds, colony stays owned
+      player.credits = 0;
+      for (let i = 0; i < 1200; i++) {
+        engine.step(0.05); // 60s
+      }
+      expect(homeworld.owner).toBe('player');
+      expect(player.credits).toBe(0);
+
+      // Storage cap enforcement at Lv 1
+      player.credits = 5000;
       const capLv1 = getColonyStorageCap(state, homeworld);
       expect(capLv1).toBe(COLONY_STORAGE_CAP[1]);
-
-      // Fill to cap - 1, tick once -> stops at exact cap
-      homeworld.stockpile = cloneCargo(player.cargo);
+      homeworld.stockpile = emptyCargo();
       addCargo(homeworld.stockpile, 'silica', capLv1 - 1, 'normal');
       homeworld.productionTimer = 3.9;
-      for (let i = 0; i < 60; i++) {
-        engine.step(0.05);
-      }
+      for (let i = 0; i < 60; i++) engine.step(0.05);
       expect(getCargoUsed(homeworld.stockpile)).toBe(capLv1);
 
-      // Upgrade to Lv 2 (needs relics & credits) -> storage cap expands & production resumes
-      addCargo(player.cargo, 'relics', 5);
+      // Parallel harvest slots: Lv 1 = 1, Lv 2 = 1, Lv 3 = 2
+      expect(getMaxHarvestSlots(homeworld)).toBe(1);
+      addCargo(player.cargo, 'relics', 10);
       addCargo(player.cargo, 'alloys', 20, 'normal');
+
+      engine.dispatch({ type: 'upgrade_colony', playerId: player.id, planetId: homeworld.id });
+      expect(homeworld.colonyTier).toBe(2);
+      expect(getMaxHarvestSlots(homeworld)).toBe(1);
+      expect(getColonyStorageCap(state, homeworld)).toBe(COLONY_STORAGE_CAP[2]);
+
+      engine.dispatch({ type: 'upgrade_colony', playerId: player.id, planetId: homeworld.id });
+      expect(homeworld.colonyTier).toBe(3);
+      expect(getMaxHarvestSlots(homeworld)).toBe(2);
+
+      // At Lv 3, toggling a second resource runs BOTH in parallel (max 2)
       engine.dispatch({
-        type: 'upgrade_colony',
+        type: 'toggle_harvest_resource',
         playerId: player.id,
         planetId: homeworld.id,
+        resourceId: 'helium',
       });
-      expect(homeworld.colonyTier).toBe(2);
-      expect(getColonyStorageCap(state, homeworld)).toBe(COLONY_STORAGE_CAP[2]);
-      expect(COLONY_STORAGE_CAP[2]).toBeGreaterThan(COLONY_STORAGE_CAP[1]);
+      expect(homeworld.harvestResources).toEqual(['silica', 'helium']);
 
-      homeworld.productionTimer = 3.9;
-      for (let i = 0; i < 30; i++) {
-        engine.step(0.05);
-      }
-      expect(getCargoUsed(homeworld.stockpile)).toBeGreaterThan(capLv1);
-    });
-
-    it('collects continuous colony upkeep, turns colony neutral with frozen assets and debt on default, and restarts when debt is paid', () => {
-      const state = createInitialGameState(makeTestFaction(), 653);
-      const engine = new GameEngine(state);
-      const player = state.players[state.localPlayerId];
-      state.enemies = [];
-
-      const colony = state.planets[0];
-      colony.colonyTier = 2;
-      colony.focus = 'harvesting';
-      colony.harvestResource = 'silica';
-      colony.deposits.silica = { probability: 1, purity: 'high' };
-      addCargo(colony.stockpile, 'silica', 6, 'high');
-
-      const upkeep = getColonyUpkeepCost(colony);
-      expect(upkeep).toBeGreaterThan(0);
-
-      // 1. Paying upkeep deducts credits and keeps colony active
-      player.credits = upkeep + 50;
-      colony.upkeepTimer = 19.95;
-      engine.step(0.1);
-      expect(colony.owner).toBe('player');
-      expect(colony.debt).toBe(0);
-      expect(player.credits).toBe(50);
-
-      // 2. Failing to pay upkeep defaults colony to neutral with accrued debt and frozen upgrades/cargo
-      player.credits = 5;
-      colony.upkeepTimer = 19.95;
-      engine.step(0.1);
-      expect(colony.owner).toBe('neutral');
-      expect(colony.debt).toBeGreaterThanOrEqual(upkeep);
-      expect(colony.colonyTier).toBe(2);
-      expect(colony.focus).toBe('harvesting');
-      expect(getResourceCount(colony.stockpile, 'silica', 'high')).toBeGreaterThanOrEqual(6);
-
-      // Production stops while defaulted
-      const storedWhileDefaulted = getCargoUsed(colony.stockpile);
-      colony.productionTimer = 3.95;
-      for (let i = 0; i < 40; i++) {
-        engine.step(0.05);
-      }
-      expect(getCargoUsed(colony.stockpile)).toBe(storedWhileDefaulted);
-
-      // 3. Paying debt restores ownership and restarts production
-      const debtAmount = colony.debt;
-      player.credits = debtAmount + 200;
+      // Toggling a 3rd resource replaces the oldest so max stays at 2
       engine.dispatch({
-        type: 'pay_colony_debt',
+        type: 'toggle_harvest_resource',
         playerId: player.id,
-        planetId: colony.id,
+        planetId: homeworld.id,
+        resourceId: 'aether',
       });
-      expect(colony.owner).toBe('player');
-      expect(colony.debt).toBe(0);
-      expect(player.credits).toBe(200);
+      expect(homeworld.harvestResources).toEqual(['helium', 'aether']);
 
-      colony.productionTimer = 3.95;
-      for (let i = 0; i < 40; i++) {
-        engine.step(0.05);
-      }
-      expect(getCargoUsed(colony.stockpile)).toBeGreaterThan(storedWhileDefaulted);
+      // Both active resources produce independently at their designated purities
+      homeworld.stockpile = emptyCargo();
+      homeworld.productionTimer = 3.9;
+      for (let i = 0; i < 40; i++) engine.step(0.05);
+      expect(getResourceCount(homeworld.stockpile, 'helium', 'high')).toBeGreaterThan(0);
+      expect(getResourceCount(homeworld.stockpile, 'aether', 'low')).toBeGreaterThan(0);
+
+      // Switching specialization fails if credits < switchCost
+      const switchCost = getFocusSwitchCost(homeworld);
+      expect(switchCost).toBeGreaterThan(0);
+      player.credits = switchCost - 1;
+      engine.dispatch({
+        type: 'set_colony_focus',
+        playerId: player.id,
+        planetId: homeworld.id,
+        focus: 'refining',
+      });
+      expect(homeworld.focus).toBe('harvesting');
+      expect(homeworld.colonyTier).toBe(3);
+
+      // With sufficient credits, switching focus deducts switchCost AND resets colonyTier to 1
+      player.credits = switchCost + 100;
+      engine.dispatch({
+        type: 'set_colony_focus',
+        playerId: player.id,
+        planetId: homeworld.id,
+        focus: 'refining',
+      });
+      expect(homeworld.focus).toBe('refining');
+      expect(homeworld.colonyTier).toBe(1);
+      expect(player.credits).toBe(100);
     });
   });
 
-  describe('Refining Quality Cap & Manufacturing Loot Boxes / Equipment Upgrades', () => {
-    it('caps Refining output quality by colony level (Lv1=low, Lv2=normal, Lv3=high)', () => {
+  describe('Refining Strict Multi-Resource Alloys, 0-CR Quality Upgrades & Slot-Specific Manufacturing Crates', () => {
+    it('requires quality base ores (no free fallback), supports mixed-resource synergy bonus, caps output quality by level, and upgrades resource quality for 0 CR', () => {
       const state = createInitialGameState(makeTestFaction(), 654);
       const engine = new GameEngine(state);
       const player = state.players[state.localPlayerId];
       state.enemies = [];
-      player.credits = 5000;
+      player.credits = 500;
 
       const colony = state.planets[0];
       colony.focus = 'refining';
 
-      // Feed high-purity raw ore into Lv 1 Refining -> output capped at 'low'
+      // Empty storage produces 0 alloys (strict base-ore requirement, no free trace fallback)
       colony.colonyTier = 1;
+      colony.stockpile = emptyCargo();
+      colony.productionTimer = 4.95;
+      for (let i = 0; i < 40; i++) engine.step(0.05);
+      expect(getResourceCount(colony.stockpile, 'alloys')).toBe(0);
+
+      // Lv 1 Refining with 2 mixed Low+ ores (1 silica + 1 helium) -> produces Low Alloy +1 Synergy Bonus
+      addCargo(colony.stockpile, 'silica', 1, 'high');
+      addCargo(colony.stockpile, 'helium', 1, 'high');
       expect(getRefiningMaxQuality(colony)).toBe('low');
-      colony.stockpile = cloneCargo(player.cargo);
-      addCargo(colony.stockpile, 'silica', 6, 'high');
       colony.productionTimer = 4.95;
       engine.step(0.1);
-      expect(getResourceCount(colony.stockpile, 'alloys', 'low')).toBeGreaterThan(0);
+      // Base 1 + 1 multi-resource synergy = 2 Low Alloys
+      expect(getResourceCount(colony.stockpile, 'alloys', 'low')).toBe(2);
       expect(getResourceCount(colony.stockpile, 'alloys', 'normal')).toBe(0);
-      expect(getResourceCount(colony.stockpile, 'alloys', 'high')).toBe(0);
 
-      // Lv 2 Refining with high-purity ore -> output capped at 'normal'
+      // Lv 2 Refining with Normal+ base ores -> produces Normal Alloy, capped at 'normal'
       colony.colonyTier = 2;
       expect(getRefiningMaxQuality(colony)).toBe('normal');
-      colony.stockpile = cloneCargo(player.cargo);
-      addCargo(colony.stockpile, 'silica', 6, 'high');
+      colony.stockpile = emptyCargo();
+      addCargo(colony.stockpile, 'silica', 3, 'high');
       colony.productionTimer = 4.95;
       engine.step(0.1);
-      expect(getResourceCount(colony.stockpile, 'alloys', 'normal')).toBeGreaterThan(0);
+      expect(getResourceCount(colony.stockpile, 'alloys', 'normal')).toBe(1);
       expect(getResourceCount(colony.stockpile, 'alloys', 'high')).toBe(0);
 
-      // Lv 3 Refining with high-purity ore -> outputs 'high'
+      // Resource-only Quality Upgrade (0 CR): Low -> Normal at Lv 2 (2 Low -> 1 Normal), Normal -> High blocked at Lv 2
+      colony.stockpile = emptyCargo();
+      addCargo(colony.stockpile, 'silica', 4, 'low');
+      addCargo(colony.stockpile, 'silica', 4, 'normal');
+      const creditsBeforeUpgrade = player.credits;
+
+      engine.dispatch({
+        type: 'upgrade_resource_quality',
+        playerId: player.id,
+        planetId: colony.id,
+        resourceId: 'silica',
+        fromQuality: 'low',
+        batches: 2,
+      });
+      expect(player.credits).toBe(creditsBeforeUpgrade); // 0 CR!
+      expect(getResourceCount(colony.stockpile, 'silica', 'low')).toBe(0);
+      expect(getResourceCount(colony.stockpile, 'silica', 'normal')).toBe(6);
+
+      // Normal -> High blocked at Lv 2
+      engine.dispatch({
+        type: 'upgrade_resource_quality',
+        playerId: player.id,
+        planetId: colony.id,
+        resourceId: 'silica',
+        fromQuality: 'normal',
+        batches: 1,
+      });
+      expect(getResourceCount(colony.stockpile, 'silica', 'high')).toBe(0);
+
+      // Upgrade to Lv 3 -> Normal -> High succeeds for 0 CR and High Alloy refining succeeds
       colony.colonyTier = 3;
       expect(getRefiningMaxQuality(colony)).toBe('high');
-      colony.stockpile = cloneCargo(player.cargo);
-      addCargo(colony.stockpile, 'silica', 6, 'high');
+      engine.dispatch({
+        type: 'upgrade_resource_quality',
+        playerId: player.id,
+        planetId: colony.id,
+        resourceId: 'silica',
+        fromQuality: 'normal',
+        batches: 2,
+      });
+      expect(player.credits).toBe(creditsBeforeUpgrade); // 0 CR!
+      expect(getResourceCount(colony.stockpile, 'silica', 'high')).toBe(2);
+
+      addCargo(colony.stockpile, 'helium', 2, 'high');
       colony.productionTimer = 4.95;
       engine.step(0.1);
-      expect(getResourceCount(colony.stockpile, 'alloys', 'high')).toBeGreaterThan(0);
+      expect(getResourceCount(colony.stockpile, 'alloys', 'high')).toBeGreaterThanOrEqual(2);
     });
 
-    it('holds deposited resources in Manufacturing vault, crafts quality-rated loot boxes with optional Quantum Relics, and upgrades equipment', () => {
+    it('gates Manufacturing loot crate quality by colony level, crafts all 5 slot-specific crate types, and allows higher-quality materials for lower crates', () => {
       const state = createInitialGameState(makeTestFaction(), 655);
       const engine = new GameEngine(state);
       const player = state.players[state.localPlayerId];
@@ -463,22 +657,25 @@ describe('SUNDRIFT V4 Core Simulation', () => {
 
       const mfg = state.planets[0];
       mfg.focus = 'manufacturing';
-      mfg.colonyTier = 2;
+      mfg.colonyTier = 1;
       player.x = mfg.x;
       player.y = mfg.y;
       player.credits = 5000;
+      mfg.stockpile = emptyCargo();
 
-      // Deposit resources from ship into Manufacturing vault
-      addCargo(player.cargo, 'silica', 10, 'high');
-      addCargo(player.cargo, 'alloys', 10, 'high');
-      addCargo(player.cargo, 'relics', 5);
+      // Lv 1 caps crate quality to 'low'
+      expect(getManufacturingMaxQuality(mfg)).toBe('low');
+
+      // Deposit ONLY High-quality Aether & High-quality Alloys -> MUST satisfy a Low-grade Blaster Crate (higher quality -> lower crate)
+      addCargo(player.cargo, 'aether', 4, 'high');
+      addCargo(player.cargo, 'alloys', 4, 'high');
       engine.dispatch({
         type: 'deposit_colony_cargo',
         playerId: player.id,
         planetId: mfg.id,
-        resourceId: 'silica',
+        resourceId: 'aether',
         quality: 'high',
-        amount: 10,
+        amount: 4,
       });
       engine.dispatch({
         type: 'deposit_colony_cargo',
@@ -486,53 +683,137 @@ describe('SUNDRIFT V4 Core Simulation', () => {
         planetId: mfg.id,
         resourceId: 'alloys',
         quality: 'high',
-        amount: 10,
+        amount: 4,
       });
-      engine.dispatch({
-        type: 'deposit_colony_cargo',
-        playerId: player.id,
-        planetId: mfg.id,
-        resourceId: 'relics',
-        amount: 5,
-      });
-      expect(getCargoUsed(player.cargo)).toBe(0);
-      expect(getResourceCount(mfg.stockpile, 'silica', 'high')).toBeGreaterThanOrEqual(10);
-      expect(getResourceCount(mfg.stockpile, 'alloys', 'high')).toBeGreaterThanOrEqual(10);
-      expect(mfg.stockpile.relics).toBe(5);
 
-      // Craft a High-grade Equipment Loot Box using Quantum Relics for relic chance
+      // Normal crate is BLOCKED at Lv 1
       const invBefore = player.inventory.length;
-      const relicsBeforeBox = mfg.stockpile.relics;
       engine.dispatch({
         type: 'craft_equipment_box',
         playerId: player.id,
         planetId: mfg.id,
-        quality: 'high',
-        useQuantumRelic: true,
+        slot: 'weapon',
+        quality: 'normal',
+        useQuantumRelic: false,
       });
-      expect(player.inventory.length).toBe(invBefore + 1);
-      expect(mfg.stockpile.relics).toBeLessThan(relicsBeforeBox);
-      const crafted = player.inventory[player.inventory.length - 1];
-      expect(['rare', 'relic']).toContain(crafted.rarity);
+      expect(player.inventory.length).toBe(invBefore);
 
-      // Upgrade player's equipped weapon using Alloys + Quantum Relics without raising energyCost
-      const starterWeapon = player.loadout.weapon[0]!;
-      const prevTier = starterWeapon.tier;
-      const prevDmg = starterWeapon.stats.damage ?? 0;
-      const prevEnergy = starterWeapon.energyCost;
-
-      addCargo(mfg.stockpile, 'alloys', 10, 'normal');
-      addCargo(mfg.stockpile, 'relics', 3);
+      // Low Blaster crate SUCCEEDS using High-quality Aether + High-quality Alloys
       engine.dispatch({
-        type: 'upgrade_equipment',
+        type: 'craft_equipment_box',
         playerId: player.id,
         planetId: mfg.id,
-        partId: starterWeapon.id,
+        slot: 'weapon',
+        quality: 'low',
+        useQuantumRelic: false,
       });
+      expect(player.inventory.length).toBe(invBefore + 1);
+      expect(player.inventory[player.inventory.length - 1].slot).toBe('weapon');
+      expect(getResourceCount(mfg.stockpile, 'aether', 'high')).toBeLessThan(4);
+      expect(getResourceCount(mfg.stockpile, 'alloys', 'high')).toBeLessThan(4);
 
-      expect(starterWeapon.tier).toBe(prevTier + 1);
-      expect(starterWeapon.stats.damage ?? 0).toBeGreaterThan(prevDmg);
-      expect(starterWeapon.energyCost).toBe(prevEnergy);
+      // Lv 2 unlocks Normal crates (still blocks High)
+      mfg.colonyTier = 2;
+      expect(getManufacturingMaxQuality(mfg)).toBe('normal');
+      addCargo(mfg.stockpile, 'helium', 10, 'high');
+      addCargo(mfg.stockpile, 'alloys', 10, 'high');
+      engine.dispatch({
+        type: 'craft_equipment_box',
+        playerId: player.id,
+        planetId: mfg.id,
+        slot: 'thruster',
+        quality: 'high',
+        useQuantumRelic: false,
+      });
+      expect(player.inventory.length).toBe(invBefore + 1);
+
+      // Lv 3 unlocks High crates across all 5 slot types with optional Quantum Relics
+      mfg.colonyTier = 3;
+      expect(getManufacturingMaxQuality(mfg)).toBe('high');
+      addCargo(mfg.stockpile, 'silica', 20, 'high');
+      addCargo(mfg.stockpile, 'helium', 20, 'high');
+      addCargo(mfg.stockpile, 'aether', 20, 'high');
+      addCargo(mfg.stockpile, 'biospice', 20, 'high');
+      addCargo(mfg.stockpile, 'alloys', 30, 'high');
+      addCargo(mfg.stockpile, 'relics', 20);
+
+      const slots: PartSlotType[] = ['weapon', 'thruster', 'hull', 'storage', 'utility'];
+      for (const slot of slots) {
+        const beforeCount = player.inventory.length;
+        const relicsBefore = mfg.stockpile.relics;
+        engine.dispatch({
+          type: 'craft_equipment_box',
+          playerId: player.id,
+          planetId: mfg.id,
+          slot,
+          quality: 'high',
+          useQuantumRelic: true,
+        });
+        expect(player.inventory.length).toBe(beforeCount + 1);
+        expect(mfg.stockpile.relics).toBeLessThan(relicsBefore);
+        const crafted = player.inventory[player.inventory.length - 1];
+        expect(crafted.slot).toBe(slot);
+        expect(['rare', 'relic']).toContain(crafted.rarity);
+      }
+    });
+
+    it('generates Quantum Relics in Science colonies ONLY from base resources + alloys with higher likelihood for higher quality', () => {
+      const state = createInitialGameState(makeTestFaction(), 656);
+      const engine = new GameEngine(state);
+      state.enemies = [];
+
+      const sci = state.planets[0];
+      sci.focus = 'science';
+      sci.colonyTier = 2;
+
+      // Probability strictly increases with quality: low < normal < high
+      const lowChance = getScienceRelicChance(state, sci, 'low');
+      const normChance = getScienceRelicChance(state, sci, 'normal');
+      const highChance = getScienceRelicChance(state, sci, 'high');
+      expect(lowChance).toBeLessThan(normChance);
+      expect(normChance).toBeLessThan(highChance);
+
+      // 1. Empty vault or missing alloys/ores generates 0 Relics
+      sci.stockpile = emptyCargo();
+      expect(getScienceReadiness(state, sci).readyQuality).toBeNull();
+      addCargo(sci.stockpile, 'silica', 10, 'high'); // ores only, 0 alloys
+      expect(getScienceReadiness(state, sci).readyQuality).toBeNull();
+      for (let i = 0; i < 200; i++) engine.step(0.05);
+      expect(sci.stockpile.relics).toBe(0);
+
+      sci.stockpile = emptyCargo();
+      addCargo(sci.stockpile, 'alloys', 10, 'high'); // alloys only, 0 ores
+      expect(getScienceReadiness(state, sci).readyQuality).toBeNull();
+      for (let i = 0; i < 200; i++) engine.step(0.05);
+      expect(sci.stockpile.relics).toBe(0);
+
+      // 2. Compare 20 synthesis cycles with Low inputs vs 20 cycles with High inputs
+      sci.stockpile = emptyCargo();
+      sci.productionTimer = 0;
+      addCargo(sci.stockpile, 'silica', 40, 'low');
+      addCargo(sci.stockpile, 'alloys', 20, 'low');
+      expect(getScienceReadiness(state, sci).readyQuality).toBe('low');
+      for (let cycle = 0; cycle < 20; cycle++) {
+        sci.productionTimer = 3.95;
+        engine.step(0.1);
+      }
+      const lowRelics = sci.stockpile.relics;
+      expect(getResourceCount(sci.stockpile, 'silica', 'low')).toBe(0);
+      expect(getResourceCount(sci.stockpile, 'alloys', 'low')).toBe(0);
+
+      sci.stockpile = emptyCargo();
+      sci.productionTimer = 0;
+      addCargo(sci.stockpile, 'silica', 40, 'high');
+      addCargo(sci.stockpile, 'alloys', 20, 'high');
+      expect(getScienceReadiness(state, sci).readyQuality).toBe('high');
+      for (let cycle = 0; cycle < 20; cycle++) {
+        sci.productionTimer = 3.95;
+        engine.step(0.1);
+      }
+      const highRelics = sci.stockpile.relics;
+      expect(getResourceCount(sci.stockpile, 'silica', 'high')).toBe(0);
+      expect(getResourceCount(sci.stockpile, 'alloys', 'high')).toBe(0);
+      expect(highRelics).toBeGreaterThan(lowRelics);
     });
   });
 

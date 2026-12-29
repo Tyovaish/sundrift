@@ -41,10 +41,14 @@ describe('SUNDRIFT Enemy & Planetary Defense Mechanics', () => {
       player.y = homeworld.y;
 
       engine.dispatch({
-        type: 'extract_colony_cargo',
+        type: 'toggle_extraction',
         playerId: player.id,
         planetId: homeworld.id,
       });
+      expect(player.extractingPlanetId).toBe(homeworld.id);
+      for (let i = 0; i < 60; i++) {
+        engine.step(0.05);
+      }
 
       const unitsPickedUp = getCargoUsed(player.cargo);
       expect(unitsPickedUp).toBeGreaterThan(0);

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import {
   BIOME_PALETTES,
+  getPlayerCargoUsed,
   RARITY_META,
   RESOURCES,
   WEAPON_ARCHETYPES,
@@ -20,6 +21,7 @@ import type {
   SpaceMine,
   Station,
 } from '../core/types';
+import { getCurrentPlanetQuest } from '../sim/quests';
 import { createFactionEmblemTexture } from './factionIcons';
 import { createFogOverlayMaterial, createLoFiPlanetMaterial } from './shaders';
 import {
@@ -50,9 +52,9 @@ interface PlanetVisual {
   relaySatellite: THREE.Group;
   extractRing: THREE.Mesh;
   factionBadge: THREE.Sprite;
+  questDot: THREE.Sprite;
   spinSpeed: number;
   lastOwner: OwnerFactionId;
-  lastDebt: number;
   lastAccentHex: number;
 }
 
@@ -71,6 +73,7 @@ interface PlayerVisual {
   shieldFlash: number;
   trailTimer: number;
   badgeSprite: THREE.Sprite | null;
+  cargoBadge: THREE.Sprite;
   callsign: string;
   factionColor: string;
 }
@@ -82,6 +85,7 @@ interface EnemyVisual {
   hpFill: THREE.Mesh;
   shieldFill: THREE.Mesh | null;
   aoeShieldGroup: THREE.Group | null;
+  cargoBadge: THREE.Sprite;
   brokenPartIds: Set<string>;
   kind: EnemyShip['kind'];
   enemyClass: EnemyShip['enemyClass'];
@@ -190,6 +194,81 @@ function createCallsignBadge(callsign: string, color: string): THREE.Sprite {
   return sprite;
 }
 
+function createQuestDotTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 64;
+  canvas.height = 64;
+  const ctx = canvas.getContext('2d')!;
+  const grad = ctx.createRadialGradient(32, 32, 6, 32, 32, 30);
+  grad.addColorStop(0, 'rgba(255,255,255,1)');
+  grad.addColorStop(0.42, 'rgba(255,255,255,0.92)');
+  grad.addColorStop(0.7, 'rgba(255,255,255,0.28)');
+  grad.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.arc(32, 32, 30, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.strokeStyle = 'rgba(20, 23, 34, 0.85)';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.arc(32, 32, 13, 0, Math.PI * 2);
+  ctx.stroke();
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function createCargoBadgeTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 64;
+  canvas.height = 64;
+  const ctx = canvas.getContext('2d')!;
+
+  // Dark backing circle for high contrast in space
+  ctx.fillStyle = 'rgba(20, 23, 34, 0.88)';
+  ctx.beginPath();
+  ctx.arc(32, 32, 24, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Outer warm ring
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.arc(32, 32, 22, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Crisp isometric cargo crate inside
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath();
+  ctx.moveTo(32, 16);
+  ctx.lineTo(45, 23.5);
+  ctx.lineTo(45, 40.5);
+  ctx.lineTo(32, 48);
+  ctx.lineTo(19, 40.5);
+  ctx.lineTo(19, 23.5);
+  ctx.closePath();
+  ctx.fill();
+
+  // Crate seam lines
+  ctx.strokeStyle = 'rgba(20, 23, 34, 0.9)';
+  ctx.lineWidth = 2.6;
+  ctx.beginPath();
+  ctx.moveTo(19, 23.5);
+  ctx.lineTo(32, 31);
+  ctx.lineTo(45, 23.5);
+  ctx.moveTo(32, 31);
+  ctx.lineTo(32, 48);
+  ctx.stroke();
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 export class SceneRenderer {
   private container: HTMLElement;
   private renderer: THREE.WebGLRenderer;
@@ -208,6 +287,8 @@ export class SceneRenderer {
   private glowCreamTex: THREE.CanvasTexture;
   private starTex: THREE.CanvasTexture;
   private nebulaTex: THREE.CanvasTexture;
+  private questDotTex: THREE.CanvasTexture;
+  private cargoBadgeTex: THREE.CanvasTexture;
   private factionEmblemTex: THREE.CanvasTexture | null = null;
   private factionEmblemKey = '';
   private particleGeo: THREE.CircleGeometry;
@@ -284,6 +365,8 @@ export class SceneRenderer {
     this.glowCreamTex = createSoftGlowTexture('#f2e7d3');
     this.starTex = createStarFieldTexture();
     this.nebulaTex = createNebulaTexture();
+    this.questDotTex = createQuestDotTexture();
+    this.cargoBadgeTex = createCargoBadgeTexture();
 
     this.particleGeo = new THREE.CircleGeometry(1, 10);
     this.sonarGeo = new THREE.RingGeometry(0.92, 1.0, 48);
@@ -651,10 +734,7 @@ export class SceneRenderer {
     group.add(haloSprite);
 
     // Orbit ring halo
-    const ownerColor =
-      planet.owner === 'neutral' && planet.debt > 0
-        ? 0xd46b54
-        : factionOwnerColor(planet.owner, playerFaction.accentHex);
+    const ownerColor = factionOwnerColor(planet.owner, playerFaction.accentHex);
     const orbitMat = new THREE.LineBasicMaterial({
       color: ownerColor,
       transparent: true,
@@ -720,13 +800,13 @@ export class SceneRenderer {
     relaySatellite.visible = false;
     group.add(relaySatellite);
 
-    // Pulsing extraction ring
+    // Pulsing extraction ring (shown while player streams cargo over time)
     const extractRing = new THREE.Mesh(
       new THREE.RingGeometry(planet.radius + 5, planet.radius + 8, 48),
       new THREE.MeshBasicMaterial({
-        color: 0xe8a863,
+        color: 0x7ea88e,
         transparent: true,
-        opacity: 0.75,
+        opacity: 0.78,
         depthWrite: false,
         side: THREE.DoubleSide,
       }),
@@ -751,6 +831,21 @@ export class SceneRenderer {
     factionBadge.visible = planet.discovered && planet.owner === 'player';
     group.add(factionBadge);
 
+    // Quest-available / turn-in dot indicator near planet rim
+    const questDot = new THREE.Sprite(
+      new THREE.SpriteMaterial({
+        map: this.questDotTex,
+        color: 0xe8a863,
+        transparent: true,
+        depthWrite: false,
+        opacity: 0.95,
+      }),
+    );
+    questDot.scale.set(17, 17, 1);
+    questDot.position.set(-planet.radius * 0.72, planet.radius * 0.76, 0.85);
+    questDot.visible = false;
+    group.add(questDot);
+
     this.scene.add(group);
 
     return {
@@ -764,9 +859,9 @@ export class SceneRenderer {
       relaySatellite,
       extractRing,
       factionBadge,
+      questDot,
       spinSpeed: 0.045 + (planetSeed % 17) * 0.004,
       lastOwner: planet.owner,
-      lastDebt: planet.debt ?? 0,
       lastAccentHex: playerFaction.accentHex,
     };
   }
@@ -775,6 +870,13 @@ export class SceneRenderer {
     const activeIds = new Set<string>();
     const playerFaction = state.playerFaction;
     this.ensureFactionEmblemTex(playerFaction);
+
+    const extractingIds = new Set<string>();
+    for (const pl of Object.values(state.players)) {
+      if (pl.alive && pl.extractingPlanetId) {
+        extractingIds.add(pl.extractingPlanetId);
+      }
+    }
 
     for (const planet of state.planets) {
       activeIds.add(planet.id);
@@ -790,33 +892,40 @@ export class SceneRenderer {
       vis.material.uniforms.uSpin.value += dt * vis.spinSpeed;
       vis.material.uniforms.uTime.value = this.animTime;
 
-      // Update orbit ring owner/debt tint
+      // Update orbit ring owner tint
       const orbitMat = vis.orbitRing.material as THREE.LineBasicMaterial;
-      const curDebt = planet.debt ?? 0;
       if (
         vis.lastOwner !== planet.owner ||
-        vis.lastDebt !== curDebt ||
         vis.lastAccentHex !== playerFaction.accentHex
       ) {
         vis.lastOwner = planet.owner;
-        vis.lastDebt = curDebt;
         vis.lastAccentHex = playerFaction.accentHex;
         orbitMat.color.setHex(
-          planet.owner === 'neutral' && curDebt > 0
-            ? 0xd46b54
-            : factionOwnerColor(planet.owner, playerFaction.accentHex),
+          factionOwnerColor(planet.owner, playerFaction.accentHex),
         );
       }
       orbitMat.opacity = !planet.discovered
         ? 0.16
         : planet.owner === 'neutral'
-          ? curDebt > 0
-            ? 0.55
-            : 0.36
+          ? 0.36
           : 0.65;
 
       // Show custom player faction icon near/on colonized planets
       vis.factionBadge.visible = planet.discovered && planet.owner === 'player';
+
+      // Quest available / turn-in dot indicator
+      const curQuest = planet.discovered ? getCurrentPlanetQuest(state, planet.id) : null;
+      const showQuestDot =
+        Boolean(curQuest) &&
+        (curQuest!.status === 'available' || curQuest!.status === 'ready_to_turn_in');
+      vis.questDot.visible = showQuestDot;
+      if (showQuestDot && curQuest) {
+        const qMat = vis.questDot.material as THREE.SpriteMaterial;
+        const isReady = curQuest.status === 'ready_to_turn_in';
+        qMat.color.setHex(isReady ? 0x7ea88e : 0xe8a863);
+        const pulse = 1 + 0.18 * Math.sin(this.animTime * 4.5);
+        vis.questDot.scale.set(17 * pulse, 17 * pulse, 1);
+      }
 
       // Defense turret ring when Raider Holdout or friendly defenseHp > 0
       const isBanditDefense =
@@ -860,7 +969,13 @@ export class SceneRenderer {
         vis.relaySatellite.rotation.z += dt * 1.1;
       }
 
-      vis.extractRing.visible = false;
+      // Pulsing extraction ring when a player is streaming cargo over time from this planet
+      const isExtracting = extractingIds.has(planet.id);
+      vis.extractRing.visible = isExtracting;
+      if (isExtracting) {
+        const pulse = 1 + 0.06 * Math.sin(this.animTime * 6.5);
+        vis.extractRing.scale.set(pulse, pulse, 1);
+      }
     }
 
     for (const [id, vis] of this.planetVisuals.entries()) {
@@ -1069,6 +1184,47 @@ export class SceneRenderer {
     }
     for (const s of state.stations) {
       locById.set(s.id, s);
+    }
+
+    // 1. Over-time extraction cargo beam from colony to player ship
+    for (const player of Object.values(state.players)) {
+      if (!player.alive || !player.extractingPlanetId) continue;
+      const planet = planetById.get(player.extractingPlanetId);
+      if (!planet) continue;
+
+      const beamPts = [
+        new THREE.Vector3(planet.x, planet.y, 1.5),
+        new THREE.Vector3(player.x, player.y, 1.5),
+      ];
+      const beamLine = new THREE.Line(
+        new THREE.BufferGeometry().setFromPoints(beamPts),
+        new THREE.LineBasicMaterial({
+          color: 0x7ea88e,
+          transparent: true,
+          opacity: 0.72,
+          depthWrite: false,
+        }),
+      );
+      this.tetherGroup.add(beamLine);
+
+      // 3 glowing cargo packets flowing from planet -> ship along the beam
+      for (let i = 0; i < 3; i++) {
+        const t = (this.animTime * 0.95 + i / 3) % 1;
+        const px = planet.x + (player.x - planet.x) * t;
+        const py = planet.y + (player.y - planet.y) * t;
+        const packet = new THREE.Sprite(
+          new THREE.SpriteMaterial({
+            map: this.glowAmberTex,
+            color: 0xf6d89c,
+            transparent: true,
+            opacity: 0.92,
+            depthWrite: false,
+          }),
+        );
+        packet.scale.set(14, 14, 1);
+        packet.position.set(px, py, 2.1);
+        this.tetherGroup.add(packet);
+      }
     }
 
     // 2. Probes arcing down at z = 0
@@ -1432,6 +1588,20 @@ export class SceneRenderer {
           }
         }
 
+        const cargoBadge = new THREE.Sprite(
+          new THREE.SpriteMaterial({
+            map: this.cargoBadgeTex,
+            color: 0xe8a863,
+            transparent: true,
+            depthWrite: false,
+            opacity: 0.95,
+          }),
+        );
+        cargoBadge.scale.set(14, 14, 1);
+        cargoBadge.position.set(17, barY - 6, 1.0);
+        cargoBadge.visible = false;
+        root.add(cargoBadge);
+
         this.scene.add(root);
         vis = {
           root,
@@ -1440,6 +1610,7 @@ export class SceneRenderer {
           hpFill,
           shieldFill,
           aoeShieldGroup,
+          cargoBadge,
           brokenPartIds,
           kind: enemy.kind,
           enemyClass: enemy.enemyClass,
@@ -1454,6 +1625,16 @@ export class SceneRenderer {
 
       vis.root.position.set(enemy.x, enemy.y, 5);
       vis.shipGroup.rotation.z = enemy.angle;
+
+      // Visual cargo indicator on neutral & enemy ships carrying cargo
+      const hasCargo = (enemy.stolenCargo?.some((c) => c.amount > 0)) ?? false;
+      vis.cargoBadge.visible = hasCargo;
+      if (hasCargo) {
+        const hasContraband = enemy.stolenCargo.some((c) => c.id === 'contraband' && c.amount > 0);
+        (vis.cargoBadge.material as THREE.SpriteMaterial).color.setHex(
+          hasContraband ? 0xd46b54 : 0xe8a863,
+        );
+      }
 
       const crown = vis.shipGroup.userData.crownRing as THREE.Mesh | undefined;
       if (crown) {
@@ -1602,6 +1783,20 @@ export class SceneRenderer {
           root.add(badgeSprite);
         }
 
+        const cargoBadge = new THREE.Sprite(
+          new THREE.SpriteMaterial({
+            map: this.cargoBadgeTex,
+            color: 0xe8a863,
+            transparent: true,
+            depthWrite: false,
+            opacity: 0.95,
+          }),
+        );
+        cargoBadge.scale.set(14, 14, 1);
+        cargoBadge.position.set(18, 17, 1.0);
+        cargoBadge.visible = false;
+        root.add(cargoBadge);
+
         this.scene.add(root);
         vis = {
           root,
@@ -1611,6 +1806,7 @@ export class SceneRenderer {
           shieldFlash: 0,
           trailTimer: 0,
           badgeSprite,
+          cargoBadge,
           callsign: player.callsign,
           factionColor: playerColor,
         };
@@ -1650,6 +1846,14 @@ export class SceneRenderer {
       vis.root.visible = player.alive;
       vis.root.position.set(player.x, player.y, 5);
       vis.shipGroup.rotation.z = player.angle;
+
+      // Visual cargo indicator on player ship when carrying cargo or unequipped gear
+      const playerCargoUsed = getPlayerCargoUsed(player);
+      vis.cargoBadge.visible = player.alive && playerCargoUsed > 0;
+      if (vis.cargoBadge.visible) {
+        const cMat = vis.cargoBadge.material as THREE.SpriteMaterial;
+        cMat.color.setHex((player.cargo.contraband ?? 0) > 0 ? 0xd46b54 : 0xe8a863);
+      }
 
       // Shield flash detection
       if (player.shield < vis.prevShield - 0.5) {
@@ -2015,6 +2219,8 @@ export class SceneRenderer {
     this.glowCreamTex.dispose();
     this.starTex.dispose();
     this.nebulaTex.dispose();
+    this.questDotTex.dispose();
+    this.cargoBadgeTex.dispose();
     this.factionEmblemTex?.dispose();
     this.particleGeo.dispose();
     this.sonarGeo.dispose();

@@ -1,6 +1,8 @@
 import {
   BASE_SHIP_MAX_ENERGY,
   getCargoUsed,
+  getPlayerCargoUsed,
+  MANUFACTURING_CRATE_SLOTS,
   MIN_STEALTH_FACTOR,
   RARITY_META,
   WEAPON_ARCHETYPES,
@@ -13,12 +15,13 @@ import type {
   PartSlotType,
   PlayerShip,
   Rarity,
+  RawResourceId,
   ResourceQuality,
   ShipPart,
   WeaponArchetype,
 } from '../core/types';
 
-export { getCargoUsed };
+export { getCargoUsed, getPlayerCargoUsed };
 
 const PART_SLOTS: PartSlotType[] = ['weapon', 'storage', 'thruster', 'hull', 'utility'];
 const WEAPON_TYPES: WeaponArchetype[] = ['pulse', 'flak', 'rail', 'missile'];
@@ -48,7 +51,6 @@ const AFFIX_PREFIXES = [
   'Sovereign',
 ];
 
-const RARITY_UPGRADE_CHAIN: Rarity[] = ['common', 'uncommon', 'rare', 'relic'];
 
 function clampTier(tier: number): number {
   return Math.max(1, Math.min(4, Math.round(tier)));
@@ -199,6 +201,7 @@ export function generateLootBoxPart(
   rng: SeededRng,
   id: string,
   colonyTier: number,
+  slot: PartSlotType,
   boxQuality: ResourceQuality,
   useQuantumRelic: boolean,
   hasPrecisionMfg = false,
@@ -242,97 +245,33 @@ export function generateLootBoxPart(
         ? Math.max(2, colonyTier)
         : Math.max(1, colonyTier);
 
-  return generateShipPart(rng, id, clampTier(baseTier), 0, undefined, rarity);
+  return generateShipPart(rng, id, clampTier(baseTier), 0, slot, rarity);
 }
 
-export interface EquipmentUpgradeSpec {
-  canUpgrade: boolean;
-  credits: number;
-  alloys: number;
-  relics: number;
-  mode: 'tier' | 'rarity' | 'maxed';
-  nextLabel: string;
+export interface PartSalvageYield {
+  baseRes: RawResourceId;
+  baseQty: number;
+  alloyQty: number;
+  quality: ResourceQuality;
 }
 
-export function getEquipmentUpgradeSpec(part: ShipPart): EquipmentUpgradeSpec {
-  if (part.tier < 4) {
-    const nextTier = part.tier + 1;
-    return {
-      canUpgrade: true,
-      credits: 100 * part.tier,
-      alloys: part.tier * 2,
-      relics: part.tier + 1,
-      mode: 'tier',
-      nextLabel: `Upgrade to Mk.${nextTier} (+25% stats)`,
-    };
-  }
-  const rIdx = RARITY_UPGRADE_CHAIN.indexOf(part.rarity);
-  if (rIdx >= 0 && rIdx < RARITY_UPGRADE_CHAIN.length - 1) {
-    const nextRarity = RARITY_UPGRADE_CHAIN[rIdx + 1];
-    return {
-      canUpgrade: true,
-      credits: 420,
-      alloys: 6,
-      relics: 4,
-      mode: 'rarity',
-      nextLabel: `Ascend to ${RARITY_META[nextRarity].name} (+25% stats)`,
-    };
-  }
+export function getPartSalvageYield(part: ShipPart): PartSalvageYield {
+  const slotSpec = MANUFACTURING_CRATE_SLOTS[part.slot];
+  const baseRes: RawResourceId = slotSpec ? slotSpec.salvageBaseRes : 'silica';
+  const quality: ResourceQuality =
+    part.rarity === 'relic' || part.rarity === 'rare'
+      ? 'high'
+      : part.rarity === 'uncommon'
+        ? 'normal'
+        : 'low';
+  const baseQty = Math.max(1, Math.min(3, Math.ceil(part.tier * 0.75)));
+  const alloyQty = part.rarity === 'relic' ? 2 : part.rarity === 'rare' || part.tier >= 3 ? 1 : 1;
   return {
-    canUpgrade: false,
-    credits: 0,
-    alloys: 0,
-    relics: 0,
-    mode: 'maxed',
-    nextLabel: 'Maximum Tier & Rarity',
+    baseRes,
+    baseQty,
+    alloyQty,
+    quality,
   };
-}
-
-export function applyEquipmentUpgrade(part: ShipPart): boolean {
-  const spec = getEquipmentUpgradeSpec(part);
-  if (!spec.canUpgrade) return false;
-
-  const scale = 1.25;
-  const s = part.stats;
-  if (s.damage !== undefined) s.damage = Math.round(s.damage * scale);
-  if (s.fireRate !== undefined) s.fireRate = Number((s.fireRate * 1.1).toFixed(2));
-  if (s.range !== undefined) s.range = Math.round(s.range * 1.06);
-  if (s.projectileSpeed !== undefined) s.projectileSpeed = Math.round(s.projectileSpeed * 1.05);
-  if (s.cargoCapacity !== undefined) s.cargoCapacity = Math.round(s.cargoCapacity * scale);
-  if (s.speedBonus !== undefined) s.speedBonus = Math.round(s.speedBonus * scale);
-  if (s.boostBonus !== undefined) s.boostBonus = Math.round(s.boostBonus * scale);
-  if (s.fuelCapacity !== undefined) s.fuelCapacity = Math.round(s.fuelCapacity * scale);
-  if (s.fuelRegen !== undefined) s.fuelRegen = Number((s.fuelRegen * scale).toFixed(1));
-  if (s.maxHp !== undefined) s.maxHp = Math.round(s.maxHp * scale);
-  if (s.maxShield !== undefined) s.maxShield = Math.round(s.maxShield * scale);
-  if (s.maxEnergy !== undefined) s.maxEnergy = s.maxEnergy + 1;
-  if (s.miningRate !== undefined) s.miningRate = Number((s.miningRate * scale).toFixed(2));
-  if (s.scanRadius !== undefined) s.scanRadius = Math.round(s.scanRadius * 1.18);
-  if (s.hullRegen !== undefined) s.hullRegen = Number((s.hullRegen * scale).toFixed(1));
-  if (s.contrabandBonus !== undefined) {
-    s.contrabandBonus = Number((s.contrabandBonus * 1.2).toFixed(2));
-  }
-  if (s.stealthReduction !== undefined) {
-    s.stealthReduction = Number(Math.min(0.35, s.stealthReduction + 0.04).toFixed(2));
-  }
-
-  if (spec.mode === 'tier') {
-    part.tier += 1;
-    if (/Mk\.\d+/.test(part.name)) {
-      part.name = part.name.replace(/Mk\.\d+/, `Mk.${part.tier}`);
-    } else {
-      part.name = `${part.name} Mk.${part.tier}`;
-    }
-  } else if (spec.mode === 'rarity') {
-    const rIdx = RARITY_UPGRADE_CHAIN.indexOf(part.rarity);
-    part.rarity = RARITY_UPGRADE_CHAIN[rIdx + 1];
-    if (!part.name.startsWith('Quantum ')) {
-      part.name = `Quantum ${part.name}`;
-    }
-  }
-
-  part.value = Math.round(part.value * 1.35);
-  return true;
 }
 
 export function createStarterLoadout(): EquippedLoadout {

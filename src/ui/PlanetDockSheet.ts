@@ -1,57 +1,69 @@
 import {
   BIOME_PALETTES,
   COLONY_FOCUSES,
-  COLONY_UPKEEP_INTERVAL,
   getCargoUsed,
+  getPlayerCargoUsed,
   getResourceCount,
   getResourceCountAtLeastQuality,
   listCargoEntries,
   MANUFACTURING_BOX_SPECS,
+  MANUFACTURING_CRATE_SLOT_ORDER,
+  MANUFACTURING_CRATE_SLOTS,
   PLANET_DEFENSE_LEVELS,
   QUALITY_META,
   QUALITY_ORDER,
   QUALITY_RANK,
+  QUALITY_UPGRADE_SPECS,
   QUANTUM_RELIC_RP_VALUE,
   RARITY_META,
+  RATED_RESOURCES,
   RAW_RESOURCES,
+  REFINING_ALLOY_RECIPES,
   RELAY_BUILD_COST,
   RESOURCES,
+  SCIENCE_RELIC_SYNTHESIS_RECIPES,
 } from '../core/constants';
 import type {
   ColonyFocus,
   GameState,
+  HarvestBidTier,
+  PartSlotType,
   Planet,
   PlayerShip,
+  RatedResourceId,
   RawResourceId,
   ResourceId,
   ResourceQuality,
-  ShipPart,
   Station,
 } from '../core/types';
 import type { IGameTransport } from '../net/transport';
 import { getFactionIconSvg } from '../render/factionIcons';
+import { getResourceIconSvg } from '../render/resourceIcons';
 import {
   getBestDepositResource,
   getColonizeCost,
   getColonyStorageCap,
-  getColonyUpkeepCost,
-  getCombinedRawTotalByQuality,
   getCombinedResourceTotal,
+  getCombinedResourceTotalAtLeastQuality,
+  getCrateIngredientCosts,
+  getFocusSwitchCost,
+  getManufacturingMaxQuality,
+  getMaxHarvestSlots,
   getPlanetDefenseUpgradeCost,
   getProbeCost,
   getRefiningMaxQuality,
+  getRefiningReadiness,
+  getScienceReadiness,
+  getScienceRelicChance,
   getUpgradeColonyCost,
 } from '../sim/colonies';
 import {
+  getHarvestConversionQuote,
   getLocationById,
   getResourcePrice,
   getStationCargoPreview,
 } from '../sim/economy';
-import {
-  computeShipStats,
-  formatPartSummary,
-  getEquipmentUpgradeSpec,
-} from '../sim/lootGen';
+import { computeShipStats, formatPartSummary } from '../sim/lootGen';
 import { getCurrentPlanetQuest, getPlanetQuestChain } from '../sim/quests';
 import { hasTech } from '../sim/techTree';
 
@@ -76,7 +88,6 @@ function esc(value: string | number): string {
 function ownerLabel(planet: Planet, factionName: string): string {
   if (planet.owner === 'player') return `${factionName} Colony`;
   if (planet.owner === 'bandit') return 'Raider Holdout';
-  if (planet.debt > 0) return `Defaulted Colony (${planet.debt} CR Debt)`;
   return 'Neutral Frontier World';
 }
 
@@ -85,11 +96,16 @@ export class PlanetDockSheet {
   private locationId: string | null = null;
   private activeTab: DockTab = 'trade';
   private selectedFocus: ColonyFocus = 'harvesting';
+  private pendingFocusSwitch: ColonyFocus | null = null;
   private selectedHarvestRes: RawResourceId = 'silica';
-  private useQuantumRelicForBox: Record<ResourceQuality, boolean> = {
-    low: false,
-    normal: false,
-    high: false,
+  private selectedMfgQuality: ResourceQuality = 'low';
+  private selectedStationQuality: ResourceQuality = 'normal';
+  private useQuantumRelicForCrate: Record<PartSlotType, boolean> = {
+    weapon: false,
+    thruster: false,
+    hull: false,
+    storage: false,
+    utility: false,
   };
   private lastSig = '';
   private lastRenderMs = 0;
@@ -111,8 +127,10 @@ export class PlanetDockSheet {
     if (locationId && locationId !== this.locationId) {
       this.locationId = locationId;
       this.activeTab = 'trade';
+      this.pendingFocusSwitch = null;
       if (isPlanet) {
-        this.selectedHarvestRes = loc.harvestResource ?? getBestDepositResource(loc);
+        this.selectedHarvestRes = loc.harvestResources?.[0] ?? getBestDepositResource(loc);
+        this.selectedMfgQuality = getManufacturingMaxQuality(loc);
       }
       this.lastSig = '';
       this.lastRenderMs = 0;
@@ -143,7 +161,7 @@ export class PlanetDockSheet {
 
     const prevScroll = container.scrollTop;
     const stats = computeShipStats(player, state.unlockedTechs);
-    const cargoUsed = getCargoUsed(player.cargo);
+    const cargoUsed = getPlayerCargoUsed(player);
     const isHostileShielded =
       isPlanet && loc.owner === 'bandit' && loc.defenseHp > 0;
 
@@ -165,25 +183,23 @@ export class PlanetDockSheet {
         : `<div class="sd-title" style="font-size:16px;">${esc(loc.name)}</div>`;
 
     const curQuest = isPlanet ? getCurrentPlanetQuest(state, loc.id) : null;
-    const questBadge =
-      curQuest?.status === 'ready_to_turn_in'
-        ? ' ★'
-        : curQuest?.status === 'available'
-          ? ' !'
-          : '';
+    const questDotHtml =
+      curQuest && (curQuest.status === 'available' || curQuest.status === 'ready_to_turn_in')
+        ? `<span class="sd-quest-dot ${curQuest.status === 'ready_to_turn_in' ? 'ready' : ''}"></span>`
+        : '';
 
     const tabsHtml = isPlanet
       ? `
         <div class="sd-tabs">
           <button type="button" class="sd-tab ${this.activeTab === 'trade' ? 'active' : ''}" data-dock-tab="trade">Trade</button>
           <button type="button" class="sd-tab ${this.activeTab === 'colony' ? 'active' : ''}" data-dock-tab="colony">Colony</button>
-          <button type="button" class="sd-tab ${this.activeTab === 'quest' ? 'active' : ''}" data-dock-tab="quest">Quest${questBadge}</button>
+          <button type="button" class="sd-tab ${this.activeTab === 'quest' ? 'active' : ''}" data-dock-tab="quest"><span>Quest</span>${questDotHtml}</button>
         </div>
       `
       : `
         <div class="sd-tabs">
           <button type="button" class="sd-tab ${this.activeTab === 'trade' ? 'active' : ''}" data-dock-tab="trade">Trade</button>
-          <button type="button" class="sd-tab ${this.activeTab === 'salvage' ? 'active' : ''}" data-dock-tab="salvage">Salvage (${loc.shopParts.length})</button>
+          <button type="button" class="sd-tab ${this.activeTab === 'salvage' ? 'active' : ''}" data-dock-tab="salvage">Equipment (${loc.shopParts.length + player.inventory.length})</button>
         </div>
       `;
 
@@ -215,7 +231,7 @@ export class PlanetDockSheet {
           stats.maxHp,
         );
       } else {
-        bodyHtml = this.renderStationSalvageTab(player, loc.shopParts);
+        bodyHtml = this.renderStationSalvageTab(player, loc, stats.cargoCapacity, cargoUsed);
       }
     }
 
@@ -254,8 +270,11 @@ export class PlanetDockSheet {
   ): string {
     const loc = getLocationById(state, locationId);
     const cargoSig = JSON.stringify(player.cargo);
+    const invSig = player.inventory.map((x) => x.id).join(',');
     const techSig = state.unlockedTechs.join(',');
-    const qrlToggleSig = `${this.useQuantumRelicForBox.low ? 1 : 0}${this.useQuantumRelicForBox.normal ? 1 : 0}${this.useQuantumRelicForBox.high ? 1 : 0}`;
+    const qrlSig = MANUFACTURING_CRATE_SLOT_ORDER.map((s) =>
+      this.useQuantumRelicForCrate[s] ? '1' : '0',
+    ).join('');
     if (!loc) return 'missing';
     if (isPlanet) {
       const p = loc as Planet;
@@ -263,16 +282,9 @@ export class PlanetDockSheet {
       const qSig = getPlanetQuestChain(state, p.id)
         .map((q) => `${q.id}:${q.status}:${q.tracked ? 1 : 0}:${q.objectiveDone ? 1 : 0}`)
         .join('|');
-      const eqSig = [
-        ...Object.values(player.loadout).flat(),
-        ...player.inventory,
-      ]
-        .filter((x): x is ShipPart => x !== null)
-        .map((x) => `${x.id}:${x.tier}:${x.rarity}`)
-        .join(',');
-      return `${this.activeTab}:${this.selectedFocus}:${this.selectedHarvestRes}:${qrlToggleSig}:${Math.floor(player.credits)}:${Math.floor(player.researchPoints)}:${Math.round(player.hp)}:${cargoSig}:${techSig}:${p.probed}:${p.owner}:${p.debt}:${p.focus}:${p.harvestResource}:${p.colonyTier}:${p.defenseLevel ?? 0}:${Math.round(p.defenseHp)}:${p.hasRelay}:${stockSig}:${qSig}:${eqSig}`;
+      return `${this.activeTab}:${this.selectedFocus}:${this.pendingFocusSwitch ?? ''}:${this.selectedHarvestRes}:${this.selectedMfgQuality}:${qrlSig}:${Math.floor(player.credits)}:${Math.floor(player.researchPoints)}:${Math.round(player.hp)}:${cargoSig}:${invSig}:${techSig}:${p.probed}:${p.owner}:${p.focus}:${(p.harvestResources ?? []).join(',')}:${p.colonyTier}:${p.defenseLevel ?? 0}:${Math.round(p.defenseHp)}:${p.hasRelay}:${stockSig}:${qSig}`;
     }
-    return `${this.activeTab}:${Math.floor(player.credits)}:${Math.floor(player.researchPoints)}:${Math.round(player.hp)}:${cargoSig}:${techSig}:${loc.shopParts.map((sp) => sp.id).join(',')}`;
+    return `${this.activeTab}:${this.selectedStationQuality}:${Math.floor(player.credits)}:${Math.floor(player.researchPoints)}:${Math.round(player.hp)}:${cargoSig}:${invSig}:${techSig}:${loc.shopParts.map((sp) => sp.id).join(',')}`;
   }
 
   private renderPlanetTradeTab(
@@ -302,261 +314,176 @@ export class PlanetDockSheet {
       `;
     }
 
-    const buyOnlyBanner = `
-      <div class="sd-card" style="padding:9px 11px;">
-        <div class="sd-sub" style="font-size:11px;">
-          Planets are <strong>buy-only</strong> (stock varies by colony focus). Fly to a <strong>Trade Space Station</strong> to sell cargo or trade Quantum Relics for RP.
-        </div>
-      </div>
-    `;
-
-    // Case A: Manufacturing Colony -> Equipment Loot Boxes + Equipment Upgrades + Vault
+    // Case A: Manufacturing Colony -> 5 Slot-Specific Level-Gated Loot Crates + Vault
     if (planet.owner === 'player' && planet.focus === 'manufacturing') {
       return `
         ${repairBtn}
-        ${this.renderManufacturingTrade(state, player, planet)}
+        ${this.renderManufacturingTrade(state, player, planet, cargoCap, cargoUsed)}
       `;
     }
 
-    // Case B: Refining Colony -> Buy Refined Alloys up to Colony Level's Max Quality
+    // Case B: Refining Colony -> NO Alloy Buying; Resource-Only Quality Purification + Strict Alloy Recipes
     if (planet.owner === 'player' && planet.focus === 'refining') {
-      const maxQ = getRefiningMaxQuality(planet);
-      const maxRank = QUALITY_RANK[maxQ];
-      const rows = QUALITY_ORDER.map((q) => {
-        const unlocked = QUALITY_RANK[q] <= maxRank;
+      return `
+        ${repairBtn}
+        ${this.renderRefiningTrade(state, player, planet)}
+      `;
+    }
+
+    // Case C: Science Colony -> Quantum Relic Synthesis (Base Ores + Alloys, quality-scaled odds) + Direct Buy
+    if (planet.owner === 'player' && planet.focus === 'science') {
+      const buyPrice = getResourcePrice(state, planet.id, 'relics', 'buy', player);
+      const held = player.cargo.relics ?? 0;
+      const stored = planet.stockpile.relics ?? 0;
+      const vaultUsed = getCargoUsed(planet.stockpile);
+      const vaultCap = getColonyStorageCap(state, planet);
+      const readiness = getScienceReadiness(state, planet);
+      const canBuy1 = freeSpace >= 1 && player.credits >= buyPrice;
+      const vaultEntries = listCargoEntries(planet.stockpile);
+      const depositCandidates = listCargoEntries(player.cargo).filter(
+        (e) => e.id !== 'contraband' && e.id !== 'relics',
+      );
+
+      const recipeRows = QUALITY_ORDER.map((q) => {
+        const rec = SCIENCE_RELIC_SYNTHESIS_RECIPES[q];
         const qMeta = QUALITY_META[q];
-        const buyPrice = getResourcePrice(state, planet.id, 'alloys', 'buy', player, q);
-        const held = getResourceCount(player.cargo, 'alloys', q);
-        const canBuy1 = unlocked && freeSpace >= 1 && player.credits >= buyPrice;
-        const canBuy5 = unlocked && freeSpace >= 5 && player.credits >= buyPrice * 5;
+        const chancePct = Math.round(getScienceRelicChance(state, planet, q) * 100);
+        const alloysAvail = getResourceCountAtLeastQuality(planet.stockpile, 'alloys', q);
+        let baseAvail = 0;
+        for (const r of RAW_RESOURCES) {
+          baseAvail += getResourceCountAtLeastQuality(planet.stockpile, r, q);
+        }
+        const activeTier = readiness.readyQuality === q;
         return `
-          <div class="sd-card" style="padding:10px 11px;opacity:${unlocked ? '1' : '0.5'};">
-            <div class="sd-between">
-              <div class="sd-row" style="gap:6px;">
-                <span class="sd-title" style="color:${esc(RESOURCES.alloys.color)};">Refined Alloys</span>
-                <span class="sd-badge ${esc(qMeta.badgeClass)}">${esc(qMeta.label)}</span>
-                ${!unlocked ? `<span class="sd-badge terra">Requires Lv ${QUALITY_RANK[q] + 1}</span>` : ''}
-              </div>
-              <span class="sd-mono" style="font-size:12px;">Hold: <strong>${held}</strong></span>
+          <div class="sd-between" style="padding:5px 8px;border-radius:7px;background:${activeTier ? 'rgba(136,183,196,0.16)' : 'rgba(16,19,29,0.55)'};border:1px solid ${activeTier ? 'rgba(136,183,196,0.45)' : 'rgba(242,231,211,0.08)'};">
+            <div class="sd-row" style="gap:5px;">
+              <span class="sd-badge ${esc(qMeta.badgeClass)}">${esc(qMeta.short)}</span>
+              <span class="sd-mono" style="font-size:11px;color:#f2e7d3;">${rec.baseRequired} Base + ${rec.alloyRequired} Alloy → <strong>${chancePct}% QRL</strong></span>
             </div>
-            <div class="sd-between" style="margin-top:8px;">
-              <span class="sd-mono" style="font-size:11px;color:#e8a863;">Buy ${buyPrice} CR</span>
-              <div class="sd-row" style="gap:5px;">
-                <button type="button" class="sd-btn sm" data-trade-buy="alloys" data-quality="${esc(q)}" data-amt="1" ${canBuy1 ? '' : 'disabled'}>+1</button>
-                <button type="button" class="sd-btn sm" data-trade-buy="alloys" data-quality="${esc(q)}" data-amt="5" ${canBuy5 ? '' : 'disabled'}>+5</button>
-              </div>
-            </div>
+            <span class="sd-mono" style="font-size:10px;color:${baseAvail >= rec.baseRequired && alloysAvail >= rec.alloyRequired ? '#9bc4aa' : '#a9b0c2'};">
+              Base ${baseAvail}/${rec.baseRequired} · ALY ${alloysAvail}/${rec.alloyRequired}
+            </span>
           </div>
         `;
       }).join('');
 
       return `
-        ${buyOnlyBanner}
         ${repairBtn}
-        <div class="sd-card amber" style="padding:9px 11px;">
-          <div class="sd-sub" style="color:#f6dfc0;">
-            Refining Colony Lv ${planet.colonyTier} — Max Quality: <strong>${esc(QUALITY_META[maxQ].label)}</strong>. Buy refined alloys or extract stockpiled alloys from the Colony tab.
-          </div>
-        </div>
-        <div class="sd-stack">${rows}</div>
-      `;
-    }
-
-    // Case C: Science Colony -> Buy Quantum Relics
-    if (planet.owner === 'player' && planet.focus === 'science') {
-      const buyPrice = getResourcePrice(state, planet.id, 'relics', 'buy', player);
-      const held = player.cargo.relics ?? 0;
-      const stored = planet.stockpile.relics ?? 0;
-      const canBuy1 = freeSpace >= 1 && player.credits >= buyPrice;
-      return `
-        ${buyOnlyBanner}
-        ${repairBtn}
-        <div class="sd-card" style="border-color:rgba(136,183,196,0.5);">
+        <div class="sd-card" style="padding:10px 11px;border-color:rgba(136,183,196,0.5);">
           <div class="sd-between">
-            <div>
-              <div class="sd-title" style="color:#f2e7d3;">Quantum Relics (QRL)</div>
-              <div class="sd-sub" style="font-size:11px;">Trade at Space Stations for +${QUANTUM_RELIC_RP_VALUE} RP, upgrade colonies, or enhance equipment.</div>
+            <span class="sd-title" style="color:#88b7c4;">Quantum Synthesis Lab · Lv ${planet.colonyTier}/3</span>
+            <span class="sd-badge ${readiness.readyQuality ? 'sage' : 'terra'}">
+              ${readiness.readyQuality ? `${QUALITY_META[readiness.readyQuality].short} · ${Math.round(readiness.activeChance * 100)}%` : 'Needs Ores + Alloys'}
+            </span>
+          </div>
+          <div class="sd-sub" style="font-size:11px;margin:4px 0 8px;">
+            Synthesizes <strong>Quantum Relics</strong> from base resources &amp; Refined Alloys stored here. Higher-quality inputs yield much higher Relic odds. Vault ${vaultUsed}/${vaultCap}.
+          </div>
+          <div class="sd-stack" style="gap:4px;">${recipeRows}</div>
+          ${
+            vaultEntries.length > 0
+              ? `<div class="sd-row" style="margin-top:8px;gap:5px;">
+                  ${vaultEntries
+                    .map((e) => {
+                      const qStr = e.quality ? `[${QUALITY_META[e.quality].short}]` : '';
+                      return `<span class="sd-badge" style="gap:4px;color:${esc(RESOURCES[e.id].color)};">${getResourceIconSvg(e.id, 12)}<span>${e.amount} ${esc(qStr)}</span></span>`;
+                    })
+                    .join('')}
+                </div>`
+              : `<div class="sd-sub" style="margin-top:6px;font-size:11px;">Vault empty — route ores &amp; alloys here or deposit below.</div>`
+          }
+          ${
+            depositCandidates.length > 0
+              ? `<div class="sd-row" style="margin-top:7px;">
+                  ${depositCandidates
+                    .slice(0, 6)
+                    .map((e) => {
+                      const qStr = e.quality ? `[${QUALITY_META[e.quality].short}]` : '';
+                      return `<button type="button" class="sd-btn sm" data-deposit-res="${esc(e.id)}" data-deposit-q="${esc(e.quality ?? '')}" data-deposit-amt="${e.amount}">
+                        + Lab ${getResourceIconSvg(e.id, 12)} ${e.amount} ${esc(qStr)}
+                      </button>`;
+                    })
+                    .join('')}
+                </div>`
+              : ''
+          }
+        </div>
+        <div class="sd-card" style="padding:10px 11px;">
+          <div class="sd-between">
+            <div class="sd-row" style="gap:7px;">
+              ${getResourceIconSvg('relics', 18)}
+              <div>
+                <div class="sd-title" style="color:#f2e7d3;">Direct Relic Acquisition</div>
+                <div class="sd-sub" style="font-size:11px;">Trade at Stations for +${QUANTUM_RELIC_RP_VALUE} RP, upgrade colonies, or boost Relic odds in crates.</div>
+              </div>
             </div>
             <span class="sd-mono" style="font-size:12px;">Hold: <strong>${held}</strong></span>
           </div>
           <div class="sd-between" style="margin-top:8px;">
-            <span class="sd-mono" style="font-size:11px;color:#88b7c4;">Colony Vault: ${stored} QRL · Buy ${buyPrice} CR</span>
+            <span class="sd-mono" style="font-size:11px;color:#88b7c4;">Stored: ${stored} QRL · Buy ${buyPrice} CR</span>
             <button type="button" class="sd-btn sm primary" data-trade-buy="relics" data-amt="1" ${canBuy1 ? '' : 'disabled'}>Buy +1</button>
           </div>
         </div>
       `;
     }
 
-    // Case D: Harvesting Colony or Neutral World -> Buy Base Resources at planet purity
-    const rows = RAW_RESOURCES.map((resId) => {
-      const meta = RESOURCES[resId];
-      const deposit = planet.deposits[resId];
-      const purity = deposit.purity;
-      const qMeta = QUALITY_META[purity];
-      const buyPrice = getResourcePrice(state, planet.id, resId, 'buy', player, purity);
-      const held = getResourceCount(player.cargo, resId, purity);
-      const isActiveHarvest = planet.owner === 'player' && planet.harvestResource === resId;
-      const canBuy1 = freeSpace >= 1 && player.credits >= buyPrice;
-      const canBuy5 = freeSpace >= 5 && player.credits >= buyPrice * 5;
+    // Case D: Harvesting Colony (ACTIVE harvested resource(s) ONLY) OR Neutral World -> Yield + Bid Conversion
+    const listToShow: RawResourceId[] =
+      planet.owner === 'player'
+        ? planet.harvestResources?.length > 0
+          ? planet.harvestResources
+          : [getBestDepositResource(planet)]
+        : RAW_RESOURCES;
 
-      return `
-        <div class="sd-card ${isActiveHarvest ? 'sage' : ''}" style="padding:10px 11px;">
-          <div class="sd-between">
-            <div class="sd-row" style="gap:6px;">
-              <span class="sd-title" style="color:${esc(meta.color)};">${esc(meta.name)}</span>
-              <span class="sd-badge ${esc(qMeta.badgeClass)}">${esc(qMeta.label)}</span>
-              ${isActiveHarvest ? `<span class="sd-badge sage">HARVESTING</span>` : ''}
-            </div>
-            <span class="sd-mono" style="font-size:12px;">Hold: <strong>${held}</strong></span>
-          </div>
-          <div class="sd-between" style="margin-top:8px;">
-            <div class="sd-mono" style="font-size:11px;color:#a9b0c2;">
-              Buy <span style="color:#e8a863;">${buyPrice} CR</span> · Yield ${Math.round(deposit.probability * 100)}%
-            </div>
-            <div class="sd-row" style="gap:5px;">
-              <button type="button" class="sd-btn sm" data-trade-buy="${esc(resId)}" data-quality="${esc(purity)}" data-amt="1" ${canBuy1 ? '' : 'disabled'}>+1</button>
-              <button type="button" class="sd-btn sm" data-trade-buy="${esc(resId)}" data-quality="${esc(purity)}" data-amt="5" ${canBuy5 ? '' : 'disabled'}>+5</button>
-            </div>
-          </div>
-        </div>
-      `;
-    }).join('');
+    const rows = listToShow
+      .map((resId) => {
+        const meta = RESOURCES[resId];
+        const deposit = planet.deposits[resId];
+        const purity = deposit.purity;
+        const qMeta = QUALITY_META[purity];
+        const held = getResourceCount(player.cargo, resId, purity);
 
-    return `
-      ${buyOnlyBanner}
-      ${repairBtn}
-      <div class="sd-stack">${rows}</div>
-    `;
-  }
+        const stdQuote = getHarvestConversionQuote(state, planet, resId, 'standard', player);
+        const ocQuote = getHarvestConversionQuote(state, planet, resId, 'overclocked', player);
 
-  private renderManufacturingTrade(
-    state: GameState,
-    player: PlayerShip,
-    planet: Planet,
-  ): string {
-    const vaultUsed = getCargoUsed(planet.stockpile);
-    const vaultCap = getColonyStorageCap(state, planet);
-    const vaultEntries = listCargoEntries(planet.stockpile);
-    const playerEntries = listCargoEntries(player.cargo).filter(
-      (e) => e.id !== 'contraband',
-    );
+        const canStd1 = freeSpace >= 1 && player.credits >= stdQuote.unitPrice;
+        const canStd5 = freeSpace >= 5 && player.credits >= stdQuote.unitPrice * 5;
+        const canOc1 = freeSpace >= 1 && player.credits >= ocQuote.unitPrice;
+        const canOc5 = freeSpace >= 5 && player.credits >= ocQuote.unitPrice * 5;
 
-    const vaultBadges =
-      vaultEntries.length > 0
-        ? `<div class="sd-row" style="margin-top:6px;">${vaultEntries
-            .map((e) => {
-              const qStr = e.quality ? `[${QUALITY_META[e.quality].short}]` : '';
-              return `<span class="sd-badge" style="color:${esc(RESOURCES[e.id].color)};">${esc(RESOURCES[e.id].short)}${qStr} ${e.amount}</span>`;
-            })
-            .join('')}</div>`
-        : `<div class="sd-sub" style="margin-top:4px;font-size:11px;">Vault empty. Send routes here or deposit Base Ores, Refined Alloys &amp; Quantum Relics below.</div>`;
-
-    const depositChips =
-      playerEntries.length > 0
-        ? `<div class="sd-row" style="margin-top:8px;">
-            ${playerEntries
-              .map((e) => {
-                const qStr = e.quality ? `[${QUALITY_META[e.quality].short}]` : '';
-                return `<button type="button" class="sd-btn sm" data-deposit-res="${esc(e.id)}" data-deposit-q="${esc(e.quality ?? '')}" data-deposit-amt="${e.amount}">
-                  + Deposit ${esc(RESOURCES[e.id].short)}${qStr} (${e.amount})
-                </button>`;
-              })
-              .join('')}
-          </div>`
-        : '';
-
-    const boxCards = QUALITY_ORDER.map((q) => {
-      const spec = MANUFACTURING_BOX_SPECS[q];
-      const qMeta = QUALITY_META[q];
-      const useQrl = this.useQuantumRelicForBox[q];
-      const rawAvail = getCombinedRawTotalByQuality(planet, player, q);
-      const alloyAvail = getCombinedResourceTotal(planet, player, 'alloys', q);
-      const relicAvail = getCombinedResourceTotal(planet, player, 'relics');
-      const needRelics = useQrl ? spec.relicCost : 0;
-      const canCraft =
-        rawAvail >= spec.baseCost &&
-        alloyAvail >= spec.alloyCost &&
-        relicAvail >= needRelics;
-
-      return `
-        <div class="sd-card" style="border-color:${esc(qMeta.color)}55;">
-          <div class="sd-between">
-            <div class="sd-row" style="gap:6px;">
-              <span class="sd-title" style="color:${esc(qMeta.color)};">${esc(spec.label)}</span>
-              <span class="sd-badge ${esc(qMeta.badgeClass)}">${esc(qMeta.label)}</span>
-            </div>
-            <button type="button" class="sd-btn sm ${useQrl ? 'amber' : ''}" data-toggle-qrl="${esc(q)}">
-              ${useQrl ? `★ +${spec.relicCost} QRL ON` : `+${spec.relicCost} QRL Relic Boost`}
-            </button>
-          </div>
-          <div class="sd-sub" style="font-size:11px;margin-top:5px;">
-            Odds: <strong style="color:#f2e7d3;">${esc(useQrl ? spec.relicOddsLabel : spec.baseOddsLabel)}</strong>
-          </div>
-          <div class="sd-between" style="margin-top:8px;">
-            <div class="sd-mono" style="font-size:11px;">
-              <span style="color:${rawAvail >= spec.baseCost ? '#7ea88e' : '#f0957f'};">${rawAvail}/${spec.baseCost} ${esc(qMeta.short)} Ore</span>
-              ·
-              <span style="color:${alloyAvail >= spec.alloyCost ? '#7ea88e' : '#f0957f'};">${alloyAvail}/${spec.alloyCost} ${esc(qMeta.short)} ALY</span>
-              ${
-                useQrl
-                  ? ` · <span style="color:${relicAvail >= spec.relicCost ? '#88b7c4' : '#f0957f'};">${relicAvail}/${spec.relicCost} QRL</span>`
-                  : ''
-              }
-            </div>
-            <button type="button" class="sd-btn sm primary" data-craft-box="${esc(q)}" ${canCraft ? '' : 'disabled'}>
-              Fabricate
-            </button>
-          </div>
-        </div>
-      `;
-    }).join('');
-
-    // Equipment Upgrade Bench (equipped + inventory parts)
-    const allParts: Array<{ part: ShipPart; equipped: boolean }> = [];
-    for (const arr of Object.values(player.loadout)) {
-      for (const p of arr) {
-        if (p) allParts.push({ part: p, equipped: true });
-      }
-    }
-    for (const p of player.inventory) {
-      allParts.push({ part: p, equipped: false });
-    }
-
-    const totalAlloys = getCombinedResourceTotal(planet, player, 'alloys');
-    const totalRelics = getCombinedResourceTotal(planet, player, 'relics');
-
-    const upgradeCards = allParts
-      .map(({ part, equipped }) => {
-        const spec = getEquipmentUpgradeSpec(part);
-        const rarity = RARITY_META[part.rarity];
-        const canAfford =
-          spec.canUpgrade &&
-          player.credits >= spec.credits &&
-          totalAlloys >= spec.alloys &&
-          totalRelics >= spec.relics;
         return `
-          <div class="sd-card" style="padding:9px 10px;border-color:${esc(rarity.color)}55;">
+          <div class="sd-card sage" style="padding:10px 11px;">
             <div class="sd-between">
-              <div>
-                <div class="sd-row" style="gap:5px;">
-                  <span class="sd-title" style="font-size:13px;color:${esc(rarity.color)};">${esc(part.name)}</span>
-                  ${equipped ? `<span class="sd-badge sage">EQUIPPED</span>` : ''}
-                </div>
-                <div class="sd-mono" style="font-size:10.5px;color:#d6d0c4;margin-top:2px;">${esc(formatPartSummary(part))}</div>
+              <div class="sd-row" style="gap:6px;">
+                ${getResourceIconSvg(resId, 16)}
+                <span class="sd-title" style="color:${esc(meta.color)};">${esc(meta.name)}</span>
+                <span class="sd-badge ${esc(qMeta.badgeClass)}">${esc(qMeta.label)}</span>
+                ${planet.owner === 'player' ? `<span class="sd-badge sage">HARVESTING</span>` : ''}
               </div>
-              <span class="sd-badge" style="color:${esc(rarity.color)};border-color:${esc(rarity.color)};">${esc(rarity.name)}</span>
+              <span class="sd-mono" style="font-size:12px;">Hold: <strong>${held}</strong></span>
             </div>
-            <div class="sd-between" style="margin-top:8px;">
-              <span class="sd-mono" style="font-size:11px;color:#a9b0c2;">
-                ${
-                  spec.canUpgrade
-                    ? `${spec.relics} QRL · ${spec.alloys} ALY · ${spec.credits} CR`
-                    : 'MAXED'
-                }
-              </span>
-              <button type="button" class="sd-btn sm amber" data-upgrade-part="${esc(part.id)}" ${canAfford ? '' : 'disabled'}>
-                ${spec.canUpgrade ? esc(spec.mode === 'tier' ? `Upgrade Mk.${part.tier + 1}` : 'Ascend Rarity') : 'Maxed'}
-              </button>
+            <div class="sd-sub" style="font-size:11px;margin-top:4px;">
+              Deposit Yield: <strong>${Math.round(deposit.probability * 100)}%</strong> · Failed conversion rolls still consume credits.
+            </div>
+            <div class="sd-stack" style="gap:6px;margin-top:8px;">
+              <div class="sd-between" style="padding:6px 8px;border-radius:8px;background:rgba(16,19,29,0.6);">
+                <div class="sd-mono" style="font-size:11px;">
+                  <span style="color:#f2e7d3;">Standard</span> · <span style="color:#e8a863;">${stdQuote.unitPrice} CR</span> · <span style="color:#7ea88e;">${Math.round(stdQuote.successChance * 100)}% chance</span>
+                </div>
+                <div class="sd-row" style="gap:5px;">
+                  <button type="button" class="sd-btn sm" data-harvest-buy="${esc(resId)}" data-bid="standard" data-amt="1" ${canStd1 ? '' : 'disabled'}>×1</button>
+                  <button type="button" class="sd-btn sm" data-harvest-buy="${esc(resId)}" data-bid="standard" data-amt="5" ${canStd5 ? '' : 'disabled'}>×5</button>
+                </div>
+              </div>
+              <div class="sd-between" style="padding:6px 8px;border-radius:8px;background:rgba(46,35,24,0.45);border:1px solid rgba(232,168,99,0.22);">
+                <div class="sd-mono" style="font-size:11px;">
+                  <span style="color:#e8a863;">Overclocked</span> · <span style="color:#e8a863;">${ocQuote.unitPrice} CR</span> · <span style="color:#9bc4aa;">${Math.round(ocQuote.successChance * 100)}% chance</span>
+                </div>
+                <div class="sd-row" style="gap:5px;">
+                  <button type="button" class="sd-btn sm amber" data-harvest-buy="${esc(resId)}" data-bid="overclocked" data-amt="1" ${canOc1 ? '' : 'disabled'}>×1</button>
+                  <button type="button" class="sd-btn sm amber" data-harvest-buy="${esc(resId)}" data-bid="overclocked" data-amt="5" ${canOc5 ? '' : 'disabled'}>×5</button>
+                </div>
+              </div>
             </div>
           </div>
         `;
@@ -564,64 +491,280 @@ export class PlanetDockSheet {
       .join('');
 
     return `
-      <div class="sd-card amber">
-        <div class="sd-between">
-          <span class="sd-title">Manufacturing Vault (${vaultUsed}/${vaultCap})</span>
-          <button type="button" class="sd-btn sm sage" id="dock-extract-stock" ${vaultUsed > 0 ? '' : 'disabled'}>
-            Extract to Ship
-          </button>
+      <div class="sd-card" style="padding:9px 11px;">
+        <div class="sd-sub" style="font-size:11px;">
+          ${
+            planet.owner === 'player'
+              ? `Only currently harvested resource(s) can be funded with credits here. Switch active harvest resources in the <strong>Colony</strong> tab. Sell cargo at <strong>Trade Space Stations</strong>.`
+              : `Fund local extraction with credits (yield % determines conversion success). Sell cargo at <strong>Trade Space Stations</strong>.`
+          }
         </div>
-        <div class="sd-sub" style="font-size:11px;margin-top:3px;">
-          Resources sent here are held in this vault for crafting or extraction. Fabrication draws from vault first, then your ship hold.
-        </div>
-        ${vaultBadges}
-        ${depositChips}
       </div>
-
-      <div class="sd-section-hdr">Fabricate Random Equipment Crates</div>
-      <div class="sd-stack">${boxCards}</div>
-
-      <div class="sd-section-hdr">Upgrade Equipment (Uses Quantum Relics)</div>
-      <div class="sd-stack">${upgradeCards}</div>
+      ${repairBtn}
+      <div class="sd-stack">${rows}</div>
     `;
   }
 
-  private renderColonyTab(state: GameState, player: PlayerShip, planet: Planet): string {
-    if (!planet.probed) {
-      const probeCost = getProbeCost();
-      const canProbe = player.credits >= probeCost;
+  private renderRefiningTrade(
+    state: GameState,
+    player: PlayerShip,
+    planet: Planet,
+  ): string {
+    const maxQ = getRefiningMaxQuality(planet);
+    const readiness = getRefiningReadiness(planet);
+    const vaultUsed = getCargoUsed(planet.stockpile);
+    const vaultCap = getColonyStorageCap(state, planet);
+
+    const recipeRows = QUALITY_ORDER.map((q) => {
+      const r = REFINING_ALLOY_RECIPES[q];
+      const unlocked = planet.colonyTier >= r.minColonyTier;
+      const qMeta = QUALITY_META[q];
       return `
-        <div class="sd-card">
+        <div class="sd-between" style="font-size:11px;opacity:${unlocked ? '1' : '0.45'};">
+          <span class="sd-row" style="gap:5px;">
+            ${getResourceIconSvg('alloys', 13)}
+            <strong style="color:${esc(qMeta.color)};">${esc(qMeta.label)} Alloy</strong>
+          </span>
+          <span class="sd-mono">${r.baseRequired} ${esc(qMeta.short)}+ Base → ${r.outputBase} (+${r.synergyBonus} if mixed ores)${unlocked ? '' : ` · Lv ${r.minColonyTier}`}</span>
+        </div>
+      `;
+    }).join('');
+
+    const canLowToNrm = planet.colonyTier >= QUALITY_UPGRADE_SPECS.low.minColonyTier;
+    const canNrmToHigh = planet.colonyTier >= QUALITY_UPGRADE_SPECS.normal.minColonyTier;
+
+    const purifyRows = RATED_RESOURCES.map((resId) => {
+      const meta = RESOURCES[resId];
+      const lowAvail = getCombinedResourceTotal(planet, player, resId, 'low');
+      const nrmAvail = getCombinedResourceTotal(planet, player, resId, 'normal');
+      const highAvail = getCombinedResourceTotal(planet, player, resId, 'high');
+      const lowBatches = Math.floor(lowAvail / QUALITY_UPGRADE_SPECS.low.inputCount);
+      const nrmBatches = Math.floor(nrmAvail / QUALITY_UPGRADE_SPECS.normal.inputCount);
+
+      return `
+        <div class="sd-card" style="padding:9px 10px;">
+          <div class="sd-between">
+            <div class="sd-row" style="gap:6px;">
+              ${getResourceIconSvg(resId, 15)}
+              <span class="sd-title" style="font-size:13px;color:${esc(meta.color)};">${esc(meta.name)}</span>
+            </div>
+            <span class="sd-mono" style="font-size:11px;color:#a9b0c2;">
+              L:${lowAvail} · N:${nrmAvail} · H:${highAvail}
+            </span>
+          </div>
+          <div class="sd-row" style="margin-top:7px;justify-content:space-between;">
+            <div class="sd-row" style="gap:5px;">
+              <button type="button" class="sd-btn sm sage" data-purify-res="${esc(resId)}" data-purify-from="low" data-purify-batches="1" ${canLowToNrm && lowBatches >= 1 ? '' : 'disabled'}>
+                ${canLowToNrm ? '2 LOW → 1 NRM' : 'LOW→NRM (Lv 2)'}
+              </button>
+              ${
+                canLowToNrm && lowBatches > 1
+                  ? `<button type="button" class="sd-btn sm" data-purify-res="${esc(resId)}" data-purify-from="low" data-purify-batches="${lowBatches}">Max (${lowBatches})</button>`
+                  : ''
+              }
+            </div>
+            <div class="sd-row" style="gap:5px;">
+              <button type="button" class="sd-btn sm amber" data-purify-res="${esc(resId)}" data-purify-from="normal" data-purify-batches="1" ${canNrmToHigh && nrmBatches >= 1 ? '' : 'disabled'}>
+                ${canNrmToHigh ? '2 NRM → 1 HIGH' : 'NRM→HIGH (Lv 3)'}
+              </button>
+              ${
+                canNrmToHigh && nrmBatches > 1
+                  ? `<button type="button" class="sd-btn sm" data-purify-res="${esc(resId)}" data-purify-from="normal" data-purify-batches="${nrmBatches}">Max (${nrmBatches})</button>`
+                  : ''
+              }
+            </div>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    return `
+      <div class="sd-card amber" style="padding:10px 11px;">
+        <div class="sd-between">
+          <span class="sd-title">Alloy Smelter · Lv ${planet.colonyTier}/3</span>
+          <span class="sd-badge ${readiness.readyQuality ? 'sage' : 'terra'}">
+            ${readiness.readyQuality ? `Refining ${QUALITY_META[readiness.readyQuality].short}` : 'Needs Base Ores'}
+          </span>
+        </div>
+        <div class="sd-sub" style="font-size:11px;margin:4px 0 8px;">
+          Alloys cannot be bought with credits on planets (buy Alloys at <strong>Trade Space Stations</strong>, or feed mixed base ores into this vault via routes/deposit). Max Quality: <strong>${esc(QUALITY_META[maxQ].label)}</strong> · Vault ${vaultUsed}/${vaultCap}.
+        </div>
+        <div class="sd-stack" style="gap:4px;">${recipeRows}</div>
+      </div>
+
+      <div class="sd-section-hdr">Resource Quality Purification (0 CR — Resource Cost Only)</div>
+      <div class="sd-sub" style="font-size:11px;">
+        Combine 2 lower-grade units into 1 higher-grade unit from Planetary Storage + Cargo Hold.
+      </div>
+      <div class="sd-stack">${purifyRows}</div>
+    `;
+  }
+
+  private renderManufacturingTrade(
+    state: GameState,
+    player: PlayerShip,
+    planet: Planet,
+    cargoCap: number,
+    cargoUsed: number,
+  ): string {
+    const vaultUsed = getCargoUsed(planet.stockpile);
+    const vaultCap = getColonyStorageCap(state, planet);
+    const maxQ = getManufacturingMaxQuality(planet);
+    const maxRank = QUALITY_RANK[maxQ];
+    if (QUALITY_RANK[this.selectedMfgQuality] > maxRank) {
+      this.selectedMfgQuality = maxQ;
+    }
+
+    const activeQ = this.selectedMfgQuality;
+    const boxSpec = MANUFACTURING_BOX_SPECS[activeQ];
+    const qMeta = QUALITY_META[activeQ];
+    const hasCargoSlot = cargoUsed < cargoCap;
+    const relicsAvail = getCombinedResourceTotal(planet, player, 'relics');
+    const alloysAvail = getCombinedResourceTotalAtLeastQuality(planet, player, 'alloys', activeQ);
+
+    const qualityBtns = QUALITY_ORDER.map((q) => {
+      const unlocked = QUALITY_RANK[q] <= maxRank;
+      const spec = MANUFACTURING_BOX_SPECS[q];
+      const active = activeQ === q;
+      return `
+        <button type="button" class="sd-tab ${active ? 'active' : ''}" data-mfg-quality="${esc(q)}" ${unlocked ? '' : 'disabled'}>
+          ${esc(QUALITY_META[q].label)}${unlocked ? '' : ` (Lv${spec.minColonyTier})`}
+        </button>
+      `;
+    }).join('');
+
+    const crateCards = MANUFACTURING_CRATE_SLOT_ORDER.map((slot) => {
+      const slotSpec = MANUFACTURING_CRATE_SLOTS[slot];
+      const costs = getCrateIngredientCosts(slot, activeQ);
+      const useQrl = this.useQuantumRelicForCrate[slot];
+      const relicCost = useQrl ? costs.relicCost : 0;
+
+      const baseOk = costs.baseCosts.every(
+        (ing) => getCombinedResourceTotalAtLeastQuality(planet, player, ing.id, activeQ) >= ing.amount,
+      );
+      const alloyOk = alloysAvail >= costs.alloyCost;
+      const relicOk = relicCost === 0 || relicsAvail >= relicCost;
+      const canCraft = hasCargoSlot && baseOk && alloyOk && relicOk;
+
+      const ingChips = costs.baseCosts
+        .map((ing) => {
+          const have = getCombinedResourceTotalAtLeastQuality(planet, player, ing.id, activeQ);
+          const ok = have >= ing.amount;
+          return `<span class="sd-badge" style="gap:4px;color:${ok ? '#9bc4aa' : '#f0957f'};">${getResourceIconSvg(ing.id, 12)}<span>${have}/${ing.amount} ${esc(RESOURCES[ing.id].short)}</span></span>`;
+        })
+        .join('');
+
+      return `
+        <div class="sd-card" style="padding:10px 11px;border-color:${esc(qMeta.color)}55;">
+          <div class="sd-between">
+            <div>
+              <div class="sd-title" style="color:${esc(qMeta.color)};">${esc(slotSpec.label)} · ${esc(qMeta.label)}</div>
+              <div class="sd-sub" style="font-size:10px;">
+                Odds: ${esc(useQrl ? boxSpec.relicOddsLabel : boxSpec.baseOddsLabel)}
+              </div>
+            </div>
+            <span class="sd-badge ${esc(qMeta.badgeClass)}">${esc(qMeta.short)}+</span>
+          </div>
+          <div class="sd-row" style="margin-top:7px;gap:5px;">
+            ${ingChips}
+            <span class="sd-badge" style="gap:4px;color:${alloyOk ? '#9bc4aa' : '#f0957f'};">${getResourceIconSvg('alloys', 12)}<span>${alloysAvail}/${costs.alloyCost} ALY</span></span>
+          </div>
+          <div class="sd-between" style="margin-top:8px;">
+            <label style="display:inline-flex;align-items:center;gap:5px;font-size:11px;color:#88b7c4;cursor:pointer;">
+              <input type="checkbox" data-toggle-qrl="${esc(slot)}" ${useQrl ? 'checked' : ''} />
+              +${costs.relicCost} ${getResourceIconSvg('relics', 12)} Relic Odds
+            </label>
+            <button type="button" class="sd-btn sm primary" data-craft-box="${esc(slot)}" ${canCraft ? '' : 'disabled'}>
+              ${hasCargoSlot ? `Build ${esc(slotSpec.shortLabel)}` : 'Hold Full'}
+            </button>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    const vaultEntries = listCargoEntries(planet.stockpile);
+    const depositCandidates = listCargoEntries(player.cargo).filter((e) => e.id !== 'contraband');
+
+    return `
+      <div class="sd-card amber" style="padding:10px 11px;">
+        <div class="sd-between">
+          <span class="sd-title">Manufacturing Foundry · Lv ${planet.colonyTier}/3</span>
+          <span class="sd-mono" style="font-size:11px;color:#e8a863;">Vault ${vaultUsed}/${vaultCap}</span>
+        </div>
+        <div class="sd-sub" style="font-size:11px;margin-top:4px;">
+          Colony level gates crate quality (Lv1 Low, Lv2 Normal, Lv3 High). <strong>Higher-quality ores &amp; alloys can fill lower-grade crates.</strong> Pulls from Vault first, then Cargo Hold.
+        </div>
+        ${
+          vaultEntries.length > 0
+            ? `<div class="sd-row" style="margin-top:7px;gap:5px;">
+                ${vaultEntries
+                  .map((e) => {
+                    const qStr = e.quality ? `[${QUALITY_META[e.quality].short}]` : '';
+                    return `<span class="sd-badge" style="gap:4px;color:${esc(RESOURCES[e.id].color)};">${getResourceIconSvg(e.id, 12)}<span>${e.amount} ${esc(qStr)}</span></span>`;
+                  })
+                  .join('')}
+              </div>`
+            : `<div class="sd-sub" style="margin-top:5px;font-size:11px;">Vault empty — route resources here or deposit below.</div>`
+        }
+        ${
+          depositCandidates.length > 0
+            ? `<div class="sd-row" style="margin-top:7px;">
+                ${depositCandidates
+                  .slice(0, 6)
+                  .map((e) => {
+                    const qStr = e.quality ? `[${QUALITY_META[e.quality].short}]` : '';
+                    return `<button type="button" class="sd-btn sm" data-deposit-res="${esc(e.id)}" data-deposit-q="${esc(e.quality ?? '')}" data-deposit-amt="${e.amount}">
+                      + Vault ${getResourceIconSvg(e.id, 12)} ${e.amount} ${esc(qStr)}
+                    </button>`;
+                  })
+                  .join('')}
+              </div>`
+            : ''
+        }
+      </div>
+
+      <div class="sd-tabs">${qualityBtns}</div>
+      <div class="sd-stack">${crateCards}</div>
+    `;
+  }
+
+  private renderColonyTab(
+    state: GameState,
+    player: PlayerShip,
+    planet: Planet,
+  ): string {
+    const probeCost = getProbeCost();
+    const probeFlying = state.probes.some((pr) => pr.targetPlanetId === planet.id);
+
+    if (!planet.probed) {
+      const canLaunch = !probeFlying && player.credits >= probeCost;
+      return `
+        <div class="sd-card amber">
           <div class="sd-title">Unprobed Frontier World</div>
           <p class="sd-sub" style="margin:6px 0 10px;">
-            Launch a survey probe to scan resource probabilities, purity ratings (Low/Normal/High), and unlock colonization.
+            Launch a survey probe to reveal per-resource generation probabilities, purity ratings (Low / Normal / High), and colonization options.
           </p>
-          <button type="button" class="sd-btn primary block" id="dock-launch-probe" ${canProbe ? '' : 'disabled'}>
-            Launch Survey Probe (${probeCost} CR)
+          <button type="button" class="sd-btn primary block" id="dock-launch-probe" ${canLaunch ? '' : 'disabled'}>
+            ${probeFlying ? 'Survey Probe En Route...' : `Launch Survey Probe (${probeCost} CR)`}
           </button>
         </div>
       `;
     }
 
     const depositsHtml = `
-      <div class="sd-card">
-        <div class="sd-between" style="margin-bottom:8px;">
-          <span class="sd-title">Planetary Deposits &amp; Purity</span>
-          <span class="sd-mono" style="font-size:11px;color:#a9b0c2;">
-            Defense ${Math.round(planet.defenseHp)}/${Math.round(planet.maxDefenseHp)} HP
-          </span>
-        </div>
-        <div class="sd-grid-2">
-          ${RAW_RESOURCES.map((res) => {
-            const dep = planet.deposits[res];
+      <div class="sd-card" style="padding:10px 11px;">
+        <div class="sd-section-hdr" style="margin-top:0;">Planetary Deposits &amp; Purity</div>
+        <div class="sd-grid-2" style="margin-top:6px;">
+          ${RAW_RESOURCES.map((r) => {
+            const dep = planet.deposits[r];
             const pct = Math.round(dep.probability * 100);
-            const meta = RESOURCES[res];
+            const meta = RESOURCES[r];
             const qMeta = QUALITY_META[dep.purity];
             return `
               <div>
                 <div class="sd-between" style="font-size:11px;">
-                  <span style="color:${esc(meta.color)};">${esc(meta.name)}</span>
-                  <span class="sd-badge ${esc(qMeta.badgeClass)}" style="font-size:9px;padding:1px 5px;">${esc(qMeta.short)} · ${pct}%</span>
+                  <span class="sd-row" style="gap:4px;color:${esc(meta.color)};">${getResourceIconSvg(r, 13)}<span>${esc(meta.name)}</span></span>
+                  <span class="sd-mono" style="color:${esc(qMeta.color)};">${esc(qMeta.short)} ${pct}%</span>
                 </div>
                 <div class="sd-bar-track" style="margin-top:3px;">
                   <div class="sd-bar-fill" style="width:${pct}%;background:${esc(meta.color)};"></div>
@@ -630,37 +773,28 @@ export class PlanetDockSheet {
             `;
           }).join('')}
         </div>
-        ${
-          planet.hasRuins
-            ? `<div class="sd-sub" style="margin-top:8px;color:#e8a863;">
-                ✦ ${planet.ruinsClaimed ? 'Ancient ruins cataloged' : 'Unclaimed ancient ruins detected'}
-              </div>`
-            : ''
-        }
       </div>
     `;
 
-    // Case 1: Owned by Player
+    // Case 1: Owned Player Colony
     if (planet.owner === 'player') {
       const upCost = getUpgradeColonyCost(planet);
-      const availAlloys = getCombinedResourceTotal(planet, player, 'alloys');
-      const availRelics = getCombinedResourceTotal(planet, player, 'relics');
       const canUpgrade =
         planet.colonyTier < 3 &&
         player.credits >= upCost.credits &&
-        availAlloys >= upCost.alloys &&
-        availRelics >= upCost.relics;
-
-      const stockTotal = getCargoUsed(planet.stockpile);
-      const storageCap = getColonyStorageCap(state, planet);
-      const isFull = stockTotal >= storageCap;
-      const stockPct = Math.min(100, Math.round((stockTotal / Math.max(1, storageCap)) * 100));
-      const stockEntries = listCargoEntries(planet.stockpile);
-      const upkeep = getColonyUpkeepCost(planet);
+        getCombinedResourceTotal(planet, player, 'alloys') >= upCost.alloys &&
+        getCombinedResourceTotal(planet, player, 'relics') >= upCost.relics;
 
       const relayTech = hasTech(state, 'rel_network');
       const canBuildRelay =
         !planet.hasRelay && relayTech && player.credits >= RELAY_BUILD_COST;
+
+      const storageCap = getColonyStorageCap(state, planet);
+      const stockTotal = getCargoUsed(planet.stockpile);
+      const stockPct = Math.min(100, Math.round((stockTotal / Math.max(1, storageCap)) * 100));
+      const isFull = stockTotal >= storageCap;
+      const stockEntries = listCargoEntries(planet.stockpile);
+      const switchCost = getFocusSwitchCost(planet);
 
       const defLevel = planet.defenseLevel ?? 0;
       const defSpec = PLANET_DEFENSE_LEVELS[defLevel] ?? PLANET_DEFENSE_LEVELS[0];
@@ -668,71 +802,75 @@ export class PlanetDockSheet {
       const canUpgradeDefense =
         defLevel < 4 &&
         player.credits >= defCost.credits &&
-        availAlloys >= defCost.alloys &&
-        availRelics >= defCost.relics;
+        getCombinedResourceTotal(planet, player, 'alloys') >= defCost.alloys &&
+        getCombinedResourceTotal(planet, player, 'relics') >= defCost.relics;
+
       const liveDefShips = state.enemies.filter(
         (e) => e.kind === 'defense_ship' && e.homePlanetId === planet.id && e.hp > 0,
       ).length;
       const defDesc =
         defLevel === 0
-          ? 'No active defenses — upgrade for orbital turrets and defense spaceships'
+          ? 'Unarmed outpost — invest in turrets & defense spaceships to protect routes without hiring mercenaries.'
           : defLevel < 3
-            ? 'Auto-turrets attack nearby hostile ships (Lv 3 unlocks Defense Spaceships)'
-            : `Citadel grid + mines + ${liveDefShips}/${defSpec.defenseShips} Defense Ship${defSpec.defenseShips > 1 ? 's' : ''} protecting you & routes`;
+            ? 'Auto-turrets attack nearby hostile ships (Lv 3 unlocks Defense Spaceships).'
+            : `Orbital turrets + 4 mines + ${liveDefShips}/${defSpec.defenseShips} Defense Ship${defSpec.defenseShips > 1 ? 's' : ''} patrolling routes.`;
 
       const focusBtns = FOCUS_OPTIONS.map((f) => {
         const meta = COLONY_FOCUSES[f];
         const active = planet.focus === f;
+        const confirming = this.pendingFocusSwitch === f;
+        if (active) {
+          return `
+            <button type="button" class="sd-btn sm sage" disabled style="border-color:${esc(meta.color)};">
+              ${esc(meta.short)} <span style="opacity:0.9;">ACTIVE</span>
+            </button>
+          `;
+        }
+        if (confirming) {
+          const canAfford = player.credits >= switchCost;
+          return `
+            <button type="button" class="sd-btn sm danger" data-confirm-focus="${esc(f)}" ${canAfford ? '' : 'disabled'}>
+              Confirm ${esc(meta.short)} (-${switchCost}CR · Lv1)
+            </button>
+          `;
+        }
         return `
-          <button type="button" class="sd-card" data-set-focus="${esc(f)}" style="text-align:left;cursor:pointer;border-color:${active ? meta.color : 'rgba(242,231,211,0.14)'};background:${active ? 'rgba(42,48,70,0.95)' : 'rgba(22,26,40,0.85)'};">
-            <div class="sd-between">
-              <span class="sd-title" style="color:${esc(meta.color)};font-size:13px;">${esc(meta.short)}</span>
-              ${active ? `<span class="sd-badge sage">ACTIVE</span>` : ''}
-            </div>
-            <div class="sd-sub" style="font-size:11px;margin-top:4px;">${esc(meta.desc)}</div>
+          <button type="button" class="sd-btn sm" data-stage-focus="${esc(f)}">
+            ${esc(meta.short)} (-${switchCost}CR)
           </button>
         `;
       }).join('');
 
+      const maxHarvestSlots = getMaxHarvestSlots(planet);
+      const activeHarvests = planet.harvestResources ?? [];
       const harvestPicker =
         planet.focus === 'harvesting'
           ? `
-            <div class="sd-section-hdr" style="margin-top:10px;">Select 1 Resource to Harvest</div>
+            <div class="sd-section-hdr" style="margin-top:10px;">
+              Active Harvest Resources (${activeHarvests.length}/${maxHarvestSlots}${planet.colonyTier < 3 ? ' · Lv 3 unlocks 2' : ' · Max Dual Harvest'})
+            </div>
             <div class="sd-grid-2">
               ${RAW_RESOURCES.map((res) => {
                 const dep = planet.deposits[res];
                 const meta = RESOURCES[res];
                 const qMeta = QUALITY_META[dep.purity];
-                const selected = planet.harvestResource === res;
+                const sel = activeHarvests.includes(res);
                 return `
-                  <button type="button" class="sd-card" data-set-harvest="${esc(res)}" style="text-align:left;padding:9px 10px;cursor:pointer;border-color:${selected ? meta.color : 'rgba(242,231,211,0.14)'};background:${selected ? 'rgba(42,48,70,0.95)' : 'rgba(18,22,34,0.85)'};">
+                  <button type="button" class="sd-card" data-toggle-harvest="${esc(res)}" style="text-align:left;padding:8px 10px;cursor:pointer;border-color:${sel ? meta.color : 'rgba(242,231,211,0.14)'};background:${sel ? 'rgba(42,52,68,0.95)' : 'rgba(20,24,36,0.85)'};">
                     <div class="sd-between">
-                      <span class="sd-title" style="font-size:12px;color:${esc(meta.color)};">${esc(meta.name)}</span>
+                      <span class="sd-row" style="gap:5px;">
+                        ${getResourceIconSvg(res, 14)}
+                        <span class="sd-title" style="font-size:12px;color:${esc(meta.color)};">${esc(meta.name)}</span>
+                      </span>
                       <span class="sd-badge ${esc(qMeta.badgeClass)}">${esc(qMeta.short)}</span>
                     </div>
-                    <div class="sd-sub" style="font-size:10.5px;margin-top:3px;">
-                      ${Math.round(dep.probability * 100)}% chance${selected ? ' · ACTIVE' : ''}
+                    <div class="sd-between" style="margin-top:4px;font-size:10px;color:#a9b0c2;">
+                      <span>Yield ${Math.round(dep.probability * 100)}%</span>
+                      ${sel ? `<span style="color:#7ea88e;font-weight:700;">ACTIVE ✓</span>` : `<span>Tap to toggle</span>`}
                     </div>
                   </button>
                 `;
               }).join('')}
-            </div>
-          `
-          : '';
-
-      const refiningNote =
-        planet.focus === 'refining'
-          ? `
-            <div class="sd-card amber" style="margin-top:8px;padding:9px 10px;">
-              <div class="sd-between">
-                <span class="sd-title" style="font-size:12px;">Refining Max Quality</span>
-                <span class="sd-badge ${esc(QUALITY_META[getRefiningMaxQuality(planet)].badgeClass)}">
-                  Lv ${planet.colonyTier} → ${esc(QUALITY_META[getRefiningMaxQuality(planet)].label)}
-                </span>
-              </div>
-              <div class="sd-sub" style="font-size:11px;margin-top:4px;">
-                Feed Base Ores via routes or deposit below to refine Refined Alloys up to ${esc(QUALITY_META[getRefiningMaxQuality(planet)].label)} quality.
-              </div>
             </div>
           `
           : '';
@@ -748,7 +886,7 @@ export class PlanetDockSheet {
                 .map((e) => {
                   const qStr = e.quality ? `[${QUALITY_META[e.quality].short}]` : '';
                   return `<button type="button" class="sd-btn sm" data-deposit-res="${esc(e.id)}" data-deposit-q="${esc(e.quality ?? '')}" data-deposit-amt="${e.amount}">
-                    + Deposit ${esc(RESOURCES[e.id].short)}${qStr} (${e.amount})
+                    + Deposit ${getResourceIconSvg(e.id, 12)} ${e.amount} ${esc(qStr)}
                   </button>`;
                 })
                 .join('')}
@@ -760,10 +898,7 @@ export class PlanetDockSheet {
         <div class="sd-card sage">
           <div class="sd-between">
             <span class="sd-title">Colony Level ${planet.colonyTier}/3</span>
-            <div class="sd-row" style="gap:5px;">
-              <span class="sd-badge terra">-${upkeep} CR/${COLONY_UPKEEP_INTERVAL}s</span>
-              <span class="sd-badge ${planet.hasRelay ? 'ice' : ''}">${planet.hasRelay ? 'Relay' : 'No Relay'}</span>
-            </div>
+            <span class="sd-badge ${planet.hasRelay ? 'ice' : ''}">${planet.hasRelay ? 'Relay Active' : 'No Relay'}</span>
           </div>
 
           <div style="margin-top:8px;">
@@ -776,11 +911,10 @@ export class PlanetDockSheet {
             </div>
           </div>
 
-          <div class="sd-section-hdr" style="margin-top:10px;">Colony Type</div>
+          <div class="sd-section-hdr" style="margin-top:10px;">Specialization (Switching costs ${switchCost} CR &amp; resets to Lv 1)</div>
           <div class="sd-grid-2">${focusBtns}</div>
 
           ${harvestPicker}
-          ${refiningNote}
 
           <div class="sd-stack" style="margin-top:10px;">
             ${
@@ -810,22 +944,21 @@ export class PlanetDockSheet {
 
             <div class="sd-card" style="padding:9px 10px;background:rgba(16,19,29,0.7);">
               <div class="sd-between">
-                <span class="sd-sub">Planetary Storage (${stockTotal}/${storageCap})</span>
-                <button type="button" class="sd-btn sm sage" id="dock-extract-stock" ${stockTotal > 0 ? '' : 'disabled'}>
-                  Extract Resources
-                </button>
+                <span class="sd-title" style="font-size:13px;">Planetary Storage (${stockTotal}/${storageCap})</span>
+                <span class="sd-sub" style="font-size:10px;">Press EXTRACT in orbit to beam</span>
               </div>
               ${
                 stockEntries.length > 0
-                  ? `<div class="sd-row" style="margin-top:6px;">
+                  ? `<div class="sd-row" style="margin-top:7px;gap:6px;">
                       ${stockEntries
                         .map((e) => {
-                          const qStr = e.quality ? `[${QUALITY_META[e.quality].short}]` : '';
-                          return `<span class="sd-badge" style="color:${esc(RESOURCES[e.id].color)};">${esc(RESOURCES[e.id].short)}${qStr} ${e.amount}</span>`;
+                          const qMeta = e.quality ? QUALITY_META[e.quality] : null;
+                          const qStr = qMeta ? ` [${qMeta.short}]` : '';
+                          return `<span class="sd-badge" style="gap:4px;color:${esc(RESOURCES[e.id].color)};">${getResourceIconSvg(e.id, 13)}<span>${esc(RESOURCES[e.id].name)}${esc(qStr)}: <strong>${e.amount}</strong></span></span>`;
                         })
                         .join('')}
                     </div>`
-                  : `<div class="sd-sub" style="margin-top:4px;font-size:11px;">Storage empty — production ticks automatically until cap is reached.</div>`
+                  : `<div class="sd-sub" style="margin-top:5px;font-size:11px;">Storage empty — colony produces automatically until full.</div>`
               }
               ${depositRow}
             </div>
@@ -846,28 +979,7 @@ export class PlanetDockSheet {
       `;
     }
 
-    // Case 2: Defaulted Colony (Neutral with Debt > 0) -> Pay Debt to Restart!
-    if (planet.owner === 'neutral' && planet.debt > 0) {
-      const canPayDebt = player.credits >= planet.debt;
-      const stockTotal = getCargoUsed(planet.stockpile);
-      return `
-        ${depositsHtml}
-        <div class="sd-card alert">
-          <div class="sd-between">
-            <span class="sd-title">Colony Defaulted — Neutral</span>
-            <span class="sd-badge terra">DEBT: ${planet.debt} CR</span>
-          </div>
-          <p class="sd-sub" style="margin:6px 0 10px;">
-            Continuous upkeep went unpaid, halting resource collection. Your Colony Level ${planet.colonyTier} (${COLONY_FOCUSES[planet.focus].name}), defenses (Lv ${planet.defenseLevel}), and ${stockTotal} stored units are preserved until you pay off the debt.
-          </p>
-          <button type="button" class="sd-btn primary block" id="dock-pay-debt" ${canPayDebt ? '' : 'disabled'}>
-            Pay Debt &amp; Restart Colony (${planet.debt} CR)
-          </button>
-        </div>
-      `;
-    }
-
-    // Case 3: Neutral OR Defeated Raider Holdout -> Colonize
+    // Case 2: Neutral OR Defeated Raider Holdout -> Colonize
     if (planet.owner === 'neutral' || planet.defenseHp <= 0) {
       const colCost = getColonizeCost(planet);
       const canColonize =
@@ -891,7 +1003,7 @@ export class PlanetDockSheet {
       const initHarvestPicker =
         this.selectedFocus === 'harvesting'
           ? `
-            <div class="sd-section-hdr" style="margin-top:8px;">Select Harvest Resource</div>
+            <div class="sd-section-hdr" style="margin-top:8px;">Select Initial Harvest Resource</div>
             <div class="sd-grid-2">
               ${RAW_RESOURCES.map((res) => {
                 const dep = planet.deposits[res];
@@ -901,10 +1013,13 @@ export class PlanetDockSheet {
                 return `
                   <button type="button" class="sd-card" data-pick-harvest="${esc(res)}" style="text-align:left;padding:8px 10px;cursor:pointer;border-color:${sel ? meta.color : 'rgba(242,231,211,0.14)'};">
                     <div class="sd-between">
-                      <span class="sd-title" style="font-size:12px;color:${esc(meta.color)};">${esc(meta.name)}</span>
+                      <span class="sd-row" style="gap:5px;">
+                        ${getResourceIconSvg(res, 13)}
+                        <span class="sd-title" style="font-size:12px;color:${esc(meta.color)};">${esc(meta.name)}</span>
+                      </span>
                       <span class="sd-badge ${esc(qMeta.badgeClass)}">${esc(qMeta.short)}</span>
                     </div>
-                    <div class="sd-sub" style="font-size:10px;">${Math.round(dep.probability * 100)}% chance</div>
+                    <div class="sd-sub" style="font-size:10px;">Yield ${Math.round(dep.probability * 100)}%</div>
                   </button>
                 `;
               }).join('')}
@@ -917,7 +1032,7 @@ export class PlanetDockSheet {
         <div class="sd-card amber">
           <div class="sd-title">Colonize ${esc(planet.name)}</div>
           <div class="sd-sub" style="margin:4px 0 8px;">
-            Choose a Colony Type. Continuous upkeep starts at 8 CR / ${COLONY_UPKEEP_INTERVAL}s.
+            Choose a Colony Type (switching later incurs a credit fee &amp; resets to Lv 1).
           </div>
           <div class="sd-grid-2">${focusCards}</div>
           ${initHarvestPicker}
@@ -928,7 +1043,7 @@ export class PlanetDockSheet {
       `;
     }
 
-    // Case 4: Active Raider Holdout (owner === 'bandit' && defenseHp > 0)
+    // Case 3: Active Raider Holdout
     return `
       ${depositsHtml}
       <div class="sd-card alert">
@@ -1007,7 +1122,7 @@ export class PlanetDockSheet {
         ? ` (${QUALITY_META[current.requiredQuality].label}+)`
         : '';
       statusDetail = `<div class="sd-sub" style="margin-top:6px;">
-        Required: <strong>${current.amountRequired} ${esc(resMeta.name)}${esc(qLabel)}</strong>
+        Required: ${getResourceIconSvg(current.resourceId, 13)} <strong>${current.amountRequired} ${esc(resMeta.name)}${esc(qLabel)}</strong>
         <span class="sd-mono" style="color:${heldForDelivery >= current.amountRequired ? '#7ea88e' : '#e8a863'};"> (${heldForDelivery}/${current.amountRequired} in hold)</span>
       </div>`;
     } else if (current.kind === 'bounty') {
@@ -1060,38 +1175,27 @@ export class PlanetDockSheet {
         : '';
 
     return `
-      <div class="sd-card">
+      <div class="sd-card ${current.isFinale ? 'amber' : canClaim ? 'sage' : ''}">
         <div class="sd-between">
-          <span class="sd-title">${esc(planet.name)} Quest Chain</span>
+          <span class="sd-section-hdr" style="margin:0;">${esc(planet.name)} Quest Chain</span>
           <div class="sd-row" style="gap:4px;">${stepPills}</div>
         </div>
-        <div class="sd-sub" style="font-size:11px;margin-top:4px;">
-          Complete each step and fly back to ${esc(planet.name)} to claim your reward.
+        <div class="sd-title" style="font-size:15px;margin-top:8px;">
+          ${current.isFinale ? '★ ' : ''}${esc(current.title)}
         </div>
-      </div>
-
-      <div class="sd-card ${canClaim ? 'sage' : current.isFinale ? 'amber' : ''}">
-        <div class="sd-between">
-          <div class="sd-title">${esc(current.title)}</div>
-          <span class="sd-badge ${current.isFinale ? 'amber' : 'ice'}">
-            Step ${current.chainIndex + 1}/${current.chainLength}${current.isFinale ? ' · FINALE' : ''}
-          </span>
-        </div>
-        <div class="sd-sub" style="margin-top:5px;">${esc(current.description)}</div>
+        <p class="sd-sub" style="margin:5px 0 0;">${esc(current.description)}</p>
         ${statusDetail}
-
         <div class="sd-row" style="margin-top:9px;gap:5px;">
           <span class="sd-badge amber">+${current.rewardCredits} CR</span>
           <span class="sd-badge sage">+${current.rewardRp} RP</span>
           ${relicBadge}
           ${partBadge}
         </div>
-
-        <div style="margin-top:10px;">
-          ${actionBtn}
+        <div style="margin-top:10px;">${actionBtn}</div>
+        <div class="sd-sub" style="font-size:10px;margin-top:7px;">
+          Return to ${esc(planet.name)} after finishing the objective to claim your reward and unlock the next step.
         </div>
       </div>
-
       ${finaleTeaser}
     `;
   }
@@ -1105,147 +1209,205 @@ export class PlanetDockSheet {
     maxHp: number,
   ): string {
     const needsRepair = player.hp < maxHp - 0.5;
+    const freeSpace = cargoCap - cargoUsed;
     const preview = getStationCargoPreview(state, station, player);
     const relicsHeld = player.cargo.relics ?? 0;
-    const freeSpace = cargoCap - cargoUsed;
+    const q = this.selectedStationQuality;
+    const qMeta = QUALITY_META[q];
 
-    // Quantum Relic -> RP Exchange Card
-    const relicCard = `
-      <div class="sd-card" style="border-color:rgba(136,183,196,0.55);">
-        <div class="sd-between">
-          <div>
-            <div class="sd-title" style="color:#a7d2de;">Quantum Relic Research Exchange</div>
-            <div class="sd-sub" style="font-size:11px;">Trade Quantum Relics from Science colonies for +${QUANTUM_RELIC_RP_VALUE} RP each.</div>
+    const qualityTabs = QUALITY_ORDER.map((qual) => `
+      <button type="button" class="sd-tab ${q === qual ? 'active' : ''}" data-station-quality="${esc(qual)}">
+        ${esc(QUALITY_META[qual].label)} Grade
+      </button>
+    `).join('');
+
+    // Always allow buying & selling ALL 4 Base Resources AND Refined Alloys at Trade Stations!
+    const marketRows = RATED_RESOURCES.map((resId) => {
+      const meta = RESOURCES[resId];
+      const buyPrice = getResourcePrice(state, station.id, resId, 'buy', player, q);
+      const sellPrice = getResourcePrice(state, station.id, resId, 'sell', player, q);
+      const heldAtQ = getResourceCount(player.cargo, resId, q);
+      const totalHeld = getResourceCount(player.cargo, resId);
+      const canBuy1 = freeSpace >= 1 && player.credits >= buyPrice;
+      const canBuy5 = freeSpace >= 5 && player.credits >= buyPrice * 5;
+      return `
+        <div class="sd-card" style="padding:10px 11px;">
+          <div class="sd-between">
+            <div class="sd-row" style="gap:6px;">
+              ${getResourceIconSvg(resId, 16)}
+              <span class="sd-title" style="color:${esc(meta.color)};">${esc(meta.name)}</span>
+              <span class="sd-badge ${esc(qMeta.badgeClass)}">${esc(qMeta.short)}</span>
+            </div>
+            <span class="sd-mono" style="font-size:11px;">Hold: <strong>${heldAtQ}</strong>${totalHeld > heldAtQ ? ` (${totalHeld} all)` : ''}</span>
           </div>
-          <span class="sd-mono" style="font-size:12px;">Held: <strong>${relicsHeld} QRL</strong></span>
+          <div class="sd-between" style="margin-top:8px;">
+            <div class="sd-mono" style="font-size:11px;">
+              <span style="color:#e8a863;">Buy ${buyPrice}</span> · <span style="color:#7ea88e;">Sell ${sellPrice} CR</span>
+            </div>
+            <div class="sd-row" style="gap:5px;">
+              <button type="button" class="sd-btn sm" data-trade-buy="${esc(resId)}" data-quality="${esc(q)}" data-amt="1" ${canBuy1 ? '' : 'disabled'}>+1</button>
+              <button type="button" class="sd-btn sm" data-trade-buy="${esc(resId)}" data-quality="${esc(q)}" data-amt="5" ${canBuy5 ? '' : 'disabled'}>+5</button>
+              <button type="button" class="sd-btn sm sage" data-trade-sell="${esc(resId)}" data-quality="${esc(q)}" data-amt="1" ${heldAtQ >= 1 ? '' : 'disabled'}>-1</button>
+              <button type="button" class="sd-btn sm sage" data-trade-sell="${esc(resId)}" data-quality="${esc(q)}" data-amt="${Math.max(1, heldAtQ)}" ${heldAtQ >= 1 ? '' : 'disabled'}>All</button>
+            </div>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    // Contraband row (buyable at Black Market, sellable anywhere)
+    const blkHeld = player.cargo.contraband ?? 0;
+    const blkBuy = getResourcePrice(state, station.id, 'contraband', 'buy', player);
+    const blkSell = getResourcePrice(state, station.id, 'contraband', 'sell', player);
+    const contrabandCard =
+      station.isBlackMarket || blkHeld > 0
+        ? `
+          <div class="sd-card alert" style="padding:10px 11px;">
+            <div class="sd-between">
+              <div class="sd-row" style="gap:6px;">
+                ${getResourceIconSvg('contraband', 16)}
+                <span class="sd-title" style="color:#d46b54;">Drift Contraband</span>
+              </div>
+              <span class="sd-mono" style="font-size:11px;">Hold: <strong>${blkHeld}</strong></span>
+            </div>
+            <div class="sd-between" style="margin-top:8px;">
+              <div class="sd-mono" style="font-size:11px;">
+                ${station.isBlackMarket ? `<span style="color:#e8a863;">Buy ${blkBuy}</span> · ` : ''}<span style="color:#7ea88e;">Sell ${blkSell} CR</span>
+              </div>
+              <div class="sd-row" style="gap:5px;">
+                ${
+                  station.isBlackMarket
+                    ? `<button type="button" class="sd-btn sm" data-trade-buy="contraband" data-amt="1" ${freeSpace >= 1 && player.credits >= blkBuy ? '' : 'disabled'}>+1</button>`
+                    : ''
+                }
+                <button type="button" class="sd-btn sm sage" data-trade-sell="contraband" data-amt="${Math.max(1, blkHeld)}" ${blkHeld >= 1 ? '' : 'disabled'}>Sell All</button>
+              </div>
+            </div>
+          </div>
+        `
+        : '';
+
+    const relicExchangeCard = `
+      <div class="sd-card" style="border-color:rgba(136,183,196,0.5);">
+        <div class="sd-between">
+          <div class="sd-row" style="gap:7px;">
+            ${getResourceIconSvg('relics', 17)}
+            <div>
+              <div class="sd-title">Quantum Relic Research Exchange</div>
+              <div class="sd-sub" style="font-size:11px;">
+                Trade Quantum Relics for Research Points (+${QUANTUM_RELIC_RP_VALUE} RP each).
+              </div>
+            </div>
+          </div>
+          <span class="sd-badge ice sd-mono">${relicsHeld} QRL</span>
         </div>
         <div class="sd-row" style="margin-top:8px;justify-content:flex-end;">
           <button type="button" class="sd-btn sm sage" data-exchange-relics="1" ${relicsHeld >= 1 ? '' : 'disabled'}>
             Trade 1 (+${QUANTUM_RELIC_RP_VALUE} RP)
           </button>
-          <button type="button" class="sd-btn sm primary" data-exchange-relics="${relicsHeld}" ${relicsHeld >= 1 ? '' : 'disabled'}>
+          <button type="button" class="sd-btn sm primary" data-exchange-relics="${Math.max(1, relicsHeld)}" ${relicsHeld >= 1 ? '' : 'disabled'}>
             Trade All (+${relicsHeld * QUANTUM_RELIC_RP_VALUE} RP)
           </button>
         </div>
       </div>
     `;
 
-    // Sellable cargo entries in player's hold
-    const heldEntries = listCargoEntries(player.cargo);
-    const sellRows =
-      heldEntries.length === 0
-        ? `<div class="sd-card"><div class="sd-sub">Cargo hold empty. Extract resources from your colonies and fly back here to sell them.</div></div>`
-        : heldEntries
-            .map((entry) => {
-              const meta = RESOURCES[entry.id];
-              const q = entry.quality ?? 'normal';
-              const qMeta = entry.quality ? QUALITY_META[entry.quality] : null;
-              const sellPrice = getResourcePrice(
-                state,
-                station.id,
-                entry.id,
-                'sell',
-                player,
-                q,
-              );
+    return `
+      <div class="sd-row">
+        <button type="button" class="sd-btn primary" style="flex:1;" id="dock-sell-all" ${preview.totalSellValue > 0 ? '' : 'disabled'}>
+          Sell All Cargo (+${preview.totalSellValue} CR)
+        </button>
+        <button type="button" class="sd-btn sage" id="dock-repair" ${needsRepair ? '' : 'disabled'}>
+          Repair (${Math.round(player.hp)}/${Math.round(maxHp)})
+        </button>
+      </div>
+
+      ${relicExchangeCard}
+
+      <div class="sd-section-hdr">Station Commodity Exchange (Base Ores &amp; Refined Alloys)</div>
+      <div class="sd-tabs">${qualityTabs}</div>
+      <div class="sd-stack">
+        ${marketRows}
+        ${contrabandCard}
+      </div>
+    `;
+  }
+
+  private renderStationSalvageTab(
+    player: PlayerShip,
+    station: Station,
+    cargoCap: number,
+    cargoUsed: number,
+  ): string {
+    const hasCargoSpace = cargoUsed < cargoCap;
+
+    const sellCards =
+      player.inventory.length === 0
+        ? `<div class="sd-card"><div class="sd-sub">No unequipped ship equipment in cargo hold to sell.</div></div>`
+        : player.inventory
+            .map((part) => {
+              const rarity = RARITY_META[part.rarity];
+              const sellPrice = Math.max(15, Math.round(part.value * 0.65));
               return `
-                <div class="sd-card ${meta.contraband ? 'alert' : ''}" style="padding:10px 11px;">
+                <div class="sd-card" style="padding:10px 11px;border-color:${esc(rarity.color)}55;">
                   <div class="sd-between">
-                    <div class="sd-row" style="gap:6px;">
-                      <span class="sd-title" style="color:${esc(meta.color)};">${esc(meta.name)}</span>
-                      ${qMeta ? `<span class="sd-badge ${esc(qMeta.badgeClass)}">${esc(qMeta.label)}</span>` : ''}
-                      ${meta.contraband ? `<span class="sd-badge terra">CONTRABAND</span>` : ''}
+                    <div>
+                      <div class="sd-title" style="color:${esc(rarity.color)};">${esc(part.name)}</div>
+                      <div class="sd-sub" style="font-size:11px;text-transform:uppercase;">${esc(part.slot)} · Tier ${part.tier}</div>
                     </div>
-                    <span class="sd-mono" style="font-size:12px;">Held: <strong>${entry.amount}</strong></span>
+                    <span class="sd-badge" style="color:${esc(rarity.color)};border-color:${esc(rarity.color)};">${esc(rarity.name)}</span>
                   </div>
-                  <div class="sd-between" style="margin-top:8px;">
-                    <span class="sd-mono" style="font-size:11px;color:#e8a863;">
-                      Sell ${sellPrice} CR/u (Total ${sellPrice * entry.amount} CR)
-                    </span>
-                    <div class="sd-row" style="gap:5px;">
-                      <button type="button" class="sd-btn sm sage" data-trade-sell="${esc(entry.id)}" data-quality="${esc(q)}" data-amt="1">Sell 1</button>
-                      <button type="button" class="sd-btn sm amber" data-trade-sell="${esc(entry.id)}" data-quality="${esc(q)}" data-amt="${entry.amount}">Sell All</button>
-                    </div>
+                  <div class="sd-between" style="margin-top:7px;">
+                    <span class="sd-mono" style="font-size:11px;color:#d6d0c4;">${esc(formatPartSummary(part))}</span>
+                    <button type="button" class="sd-btn sm sage" data-sell-part="${esc(part.id)}">
+                      Sell (+${sellPrice} CR)
+                    </button>
                   </div>
                 </div>
               `;
             })
             .join('');
 
-    // Black Market Contraband purchase option
-    const blackMarketBuy = station.isBlackMarket
-      ? (() => {
-          const price = getResourcePrice(state, station.id, 'contraband', 'buy', player);
-          const canBuy1 = freeSpace >= 1 && player.credits >= price;
-          const canBuy5 = freeSpace >= 5 && player.credits >= price * 5;
-          return `
-            <div class="sd-card alert" style="padding:10px 11px;">
-              <div class="sd-between">
-                <div class="sd-row" style="gap:6px;">
-                  <span class="sd-title" style="color:#d46b54;">Drift Contraband</span>
-                  <span class="sd-badge terra">BLACK MARKET BUY</span>
+    const buyCards =
+      station.shopParts.length === 0
+        ? `<div class="sd-card"><div class="sd-sub">No station parts currently in stock.</div></div>`
+        : station.shopParts
+            .map((part) => {
+              const rarity = RARITY_META[part.rarity];
+              const canBuy = hasCargoSpace && player.credits >= part.value;
+              return `
+                <div class="sd-card" style="padding:10px 11px;border-color:${esc(rarity.color)}55;">
+                  <div class="sd-between">
+                    <div>
+                      <div class="sd-title" style="color:${esc(rarity.color)};">${esc(part.name)}</div>
+                      <div class="sd-sub" style="font-size:11px;text-transform:uppercase;">${esc(part.slot)} · Tier ${part.tier} · 1 Cargo Slot</div>
+                    </div>
+                    <div class="sd-row" style="gap:5px;">
+                      <span class="sd-badge amber sd-mono">⚡${part.energyCost}</span>
+                      <span class="sd-badge" style="color:${esc(rarity.color)};border-color:${esc(rarity.color)};">${esc(rarity.name)}</span>
+                    </div>
+                  </div>
+                  <div class="sd-mono" style="font-size:11px;color:#d6d0c4;margin-top:5px;">
+                    ${esc(formatPartSummary(part))}
+                  </div>
+                  <div class="sd-between" style="margin-top:8px;">
+                    <span class="sd-mono" style="font-size:12px;color:#e8a863;">${part.value} CR</span>
+                    <button type="button" class="sd-btn sm primary" data-buy-part="${esc(part.id)}" ${canBuy ? '' : 'disabled'}>
+                      ${hasCargoSpace ? 'Buy Part' : 'Hold Full'}
+                    </button>
+                  </div>
                 </div>
-                <span class="sd-mono" style="font-size:12px;">Buy ${price} CR</span>
-              </div>
-              <div class="sd-row" style="margin-top:8px;justify-content:flex-end;">
-                <button type="button" class="sd-btn sm" data-trade-buy="contraband" data-amt="1" ${canBuy1 ? '' : 'disabled'}>+1</button>
-                <button type="button" class="sd-btn sm" data-trade-buy="contraband" data-amt="5" ${canBuy5 ? '' : 'disabled'}>+5</button>
-              </div>
-            </div>
-          `;
-        })()
-      : '';
+              `;
+            })
+            .join('');
 
     return `
-      <div class="sd-grid-2">
-        <button type="button" class="sd-btn primary" id="dock-sell-all" ${preview.totalSellValue > 0 ? '' : 'disabled'}>
-          Sell Cargo (+${preview.totalSellValue} CR)
-        </button>
-        <button type="button" class="sd-btn sage" id="dock-repair" ${needsRepair ? '' : 'disabled'}>
-          Repair Hull (${Math.round(player.hp)}/${Math.round(maxHp)})
-        </button>
-      </div>
-      ${relicCard}
-      ${blackMarketBuy}
-      <div class="sd-section-hdr">Cargo Hold Sell Prices</div>
-      <div class="sd-stack">${sellRows}</div>
+      <div class="sd-section-hdr">Sell Ship Equipment (Station Exclusive · ${player.inventory.length} in Hold)</div>
+      <div class="sd-stack">${sellCards}</div>
+
+      <div class="sd-section-hdr" style="margin-top:8px;">Buy Station Equipment (${station.shopParts.length})</div>
+      <div class="sd-stack">${buyCards}</div>
     `;
-  }
-
-  private renderStationSalvageTab(player: PlayerShip, parts: ShipPart[]): string {
-    if (parts.length === 0) {
-      return `<div class="sd-card"><div class="sd-sub">No salvage parts currently stocked at this station.</div></div>`;
-    }
-
-    return parts
-      .map((part) => {
-        const rarity = RARITY_META[part.rarity];
-        const canAfford = player.credits >= part.value;
-        return `
-          <div class="sd-card" style="border-color:${esc(rarity.color)}55;">
-            <div class="sd-between">
-              <div>
-                <div class="sd-title" style="color:${esc(rarity.color)};">${esc(part.name)}</div>
-                <div class="sd-sub" style="text-transform:uppercase;font-size:11px;">${esc(part.slot)} · Tier ${part.tier}</div>
-              </div>
-              <div class="sd-row" style="gap:5px;">
-                <span class="sd-badge amber sd-mono">⚡${part.energyCost}</span>
-                <span class="sd-badge" style="color:${esc(rarity.color)};border-color:${esc(rarity.color)};">${esc(rarity.name)}</span>
-              </div>
-            </div>
-            <div class="sd-mono" style="font-size:11px;color:#d6d0c4;margin-top:6px;">
-              ${esc(formatPartSummary(part))}
-            </div>
-            <div class="sd-between" style="margin-top:8px;">
-              <span class="sd-mono" style="font-size:12px;color:#e8a863;">${part.value} CR</span>
-              <button type="button" class="sd-btn sm primary" data-buy-part="${esc(part.id)}" ${canAfford ? '' : 'disabled'}>
-                Buy Part
-              </button>
-            </div>
-          </div>
-        `;
-      })
-      .join('');
   }
 
   private dispatchAndRefresh(
@@ -1260,7 +1422,11 @@ export class PlanetDockSheet {
     }
   }
 
-  private bindEvents(container: HTMLElement, state: GameState, locationId: string): void {
+  private bindEvents(
+    container: HTMLElement,
+    state: GameState,
+    locationId: string,
+  ): void {
     const pid = state.localPlayerId;
 
     container.querySelectorAll<HTMLElement>('[data-dock-tab]').forEach((btn) => {
@@ -1268,58 +1434,32 @@ export class PlanetDockSheet {
         const tab = btn.dataset.dockTab as DockTab | undefined;
         if (!tab) return;
         this.activeTab = tab;
+        this.pendingFocusSwitch = null;
         this.lastSig = '';
         this.lastRenderMs = 0;
         this.render(container, this.transport.getState(), locationId);
       });
     });
 
-    container.querySelectorAll<HTMLElement>('[data-trade-buy]').forEach((btn) => {
+    container.querySelectorAll<HTMLElement>('[data-mfg-quality]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const resourceId = btn.dataset.tradeBuy as ResourceId | undefined;
-        const quality = (btn.dataset.quality as ResourceQuality | undefined) || undefined;
-        const amount = Number(btn.dataset.amt ?? '1');
-        if (!resourceId) return;
-        this.dispatchAndRefresh(state, {
-          type: 'trade_resource',
-          playerId: pid,
-          locationId,
-          resourceId,
-          quality,
-          amount,
-          action: 'buy',
-        });
+        const q = btn.dataset.mfgQuality as ResourceQuality | undefined;
+        if (!q) return;
+        this.selectedMfgQuality = q;
+        this.lastSig = '';
+        this.lastRenderMs = 0;
+        this.render(container, this.transport.getState(), locationId);
       });
     });
 
-    container.querySelectorAll<HTMLElement>('[data-trade-sell]').forEach((btn) => {
+    container.querySelectorAll<HTMLElement>('[data-station-quality]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const resourceId = btn.dataset.tradeSell as ResourceId | undefined;
-        const quality = (btn.dataset.quality as ResourceQuality | undefined) || undefined;
-        const amount = Number(btn.dataset.amt ?? '1');
-        if (!resourceId || amount <= 0) return;
-        this.dispatchAndRefresh(state, {
-          type: 'trade_resource',
-          playerId: pid,
-          locationId,
-          resourceId,
-          quality,
-          amount,
-          action: 'sell',
-        });
-      });
-    });
-
-    container.querySelectorAll<HTMLElement>('[data-exchange-relics]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const amount = Number(btn.dataset.exchangeRelics ?? '1');
-        if (amount <= 0) return;
-        this.dispatchAndRefresh(state, {
-          type: 'exchange_relics_for_rp',
-          playerId: pid,
-          locationId,
-          amount,
-        });
+        const q = btn.dataset.stationQuality as ResourceQuality | undefined;
+        if (!q) return;
+        this.selectedStationQuality = q;
+        this.lastSig = '';
+        this.lastRenderMs = 0;
+        this.render(container, this.transport.getState(), locationId);
       });
     });
 
@@ -1339,6 +1479,131 @@ export class PlanetDockSheet {
       });
     });
 
+    container.querySelectorAll<HTMLElement>('[data-harvest-buy]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const resourceId = btn.dataset.harvestBuy as RawResourceId | undefined;
+        const bidTier = btn.dataset.bid as HarvestBidTier | undefined;
+        const amount = Number(btn.dataset.amt ?? '1');
+        if (!resourceId || !bidTier) return;
+        this.dispatchAndRefresh(state, {
+          type: 'buy_harvest_conversion',
+          playerId: pid,
+          planetId: locationId,
+          resourceId,
+          bidTier,
+          amount,
+        });
+      });
+    });
+
+    container.querySelectorAll<HTMLElement>('[data-trade-buy]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const resourceId = btn.dataset.tradeBuy as ResourceId | undefined;
+        const quality = (btn.dataset.quality || undefined) as ResourceQuality | undefined;
+        const amount = Number(btn.dataset.amt ?? '1');
+        if (!resourceId) return;
+        this.dispatchAndRefresh(state, {
+          type: 'trade_resource',
+          playerId: pid,
+          locationId,
+          resourceId,
+          quality,
+          amount,
+          action: 'buy',
+        });
+      });
+    });
+
+    container.querySelectorAll<HTMLElement>('[data-trade-sell]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const resourceId = btn.dataset.tradeSell as ResourceId | undefined;
+        const quality = (btn.dataset.quality || undefined) as ResourceQuality | undefined;
+        const amount = Number(btn.dataset.amt ?? '1');
+        if (!resourceId) return;
+        this.dispatchAndRefresh(state, {
+          type: 'trade_resource',
+          playerId: pid,
+          locationId,
+          resourceId,
+          quality,
+          amount,
+          action: 'sell',
+        });
+      });
+    });
+
+    container.querySelectorAll<HTMLElement>('[data-exchange-relics]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const amount = Number(btn.dataset.exchangeRelics ?? '1');
+        this.dispatchAndRefresh(state, {
+          type: 'exchange_relics_for_rp',
+          playerId: pid,
+          locationId,
+          amount,
+        });
+      });
+    });
+
+    container.querySelectorAll<HTMLElement>('[data-purify-res]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const resourceId = btn.dataset.purifyRes as RatedResourceId | undefined;
+        const fromQuality = btn.dataset.purifyFrom as 'low' | 'normal' | undefined;
+        const batches = Number(btn.dataset.purifyBatches ?? '1');
+        if (!resourceId || !fromQuality) return;
+        this.dispatchAndRefresh(state, {
+          type: 'upgrade_resource_quality',
+          playerId: pid,
+          planetId: locationId,
+          resourceId,
+          fromQuality,
+          batches,
+        });
+      });
+    });
+
+    container.querySelectorAll<HTMLElement>('[data-deposit-res]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const resourceId = btn.dataset.depositRes as ResourceId | undefined;
+        const quality = (btn.dataset.depositQ || undefined) as ResourceQuality | undefined;
+        const amount = Number(btn.dataset.depositAmt ?? '1');
+        if (!resourceId) return;
+        this.dispatchAndRefresh(state, {
+          type: 'deposit_colony_cargo',
+          playerId: pid,
+          planetId: locationId,
+          resourceId,
+          quality,
+          amount,
+        });
+      });
+    });
+
+    container.querySelectorAll<HTMLInputElement>('[data-toggle-qrl]').forEach((chk) => {
+      chk.addEventListener('change', () => {
+        const slot = chk.dataset.toggleQrl as PartSlotType | undefined;
+        if (!slot) return;
+        this.useQuantumRelicForCrate[slot] = chk.checked;
+        this.lastSig = '';
+        this.lastRenderMs = 0;
+        this.render(container, this.transport.getState(), locationId);
+      });
+    });
+
+    container.querySelectorAll<HTMLElement>('[data-craft-box]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const slot = btn.dataset.craftBox as PartSlotType | undefined;
+        if (!slot) return;
+        this.dispatchAndRefresh(state, {
+          type: 'craft_equipment_box',
+          playerId: pid,
+          planetId: locationId,
+          slot,
+          quality: this.selectedMfgQuality,
+          useQuantumRelic: this.useQuantumRelicForCrate[slot],
+        });
+      });
+    });
+
     container.querySelector('#dock-launch-probe')?.addEventListener('click', () => {
       this.dispatchAndRefresh(state, {
         type: 'launch_probe',
@@ -1349,9 +1614,9 @@ export class PlanetDockSheet {
 
     container.querySelectorAll<HTMLElement>('[data-pick-focus]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const f = btn.dataset.pickFocus as ColonyFocus | undefined;
-        if (!f) return;
-        this.selectedFocus = f;
+        const focus = btn.dataset.pickFocus as ColonyFocus | undefined;
+        if (!focus) return;
+        this.selectedFocus = focus;
         this.lastSig = '';
         this.lastRenderMs = 0;
         this.render(container, this.transport.getState(), locationId);
@@ -1360,9 +1625,9 @@ export class PlanetDockSheet {
 
     container.querySelectorAll<HTMLElement>('[data-pick-harvest]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const r = btn.dataset.pickHarvest as RawResourceId | undefined;
-        if (!r) return;
-        this.selectedHarvestRes = r;
+        const res = btn.dataset.pickHarvest as RawResourceId | undefined;
+        if (!res) return;
+        this.selectedHarvestRes = res;
         this.lastSig = '';
         this.lastRenderMs = 0;
         this.render(container, this.transport.getState(), locationId);
@@ -1379,18 +1644,22 @@ export class PlanetDockSheet {
       });
     });
 
-    container.querySelector('#dock-pay-debt')?.addEventListener('click', () => {
-      this.dispatchAndRefresh(state, {
-        type: 'pay_colony_debt',
-        playerId: pid,
-        planetId: locationId,
+    container.querySelectorAll<HTMLElement>('[data-stage-focus]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const focus = btn.dataset.stageFocus as ColonyFocus | undefined;
+        if (!focus) return;
+        this.pendingFocusSwitch = focus;
+        this.lastSig = '';
+        this.lastRenderMs = 0;
+        this.render(container, this.transport.getState(), locationId);
       });
     });
 
-    container.querySelectorAll<HTMLElement>('[data-set-focus]').forEach((btn) => {
+    container.querySelectorAll<HTMLElement>('[data-confirm-focus]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const focus = btn.dataset.setFocus as ColonyFocus | undefined;
+        const focus = btn.dataset.confirmFocus as ColonyFocus | undefined;
         if (!focus) return;
+        this.pendingFocusSwitch = null;
         this.dispatchAndRefresh(state, {
           type: 'set_colony_focus',
           playerId: pid,
@@ -1400,12 +1669,12 @@ export class PlanetDockSheet {
       });
     });
 
-    container.querySelectorAll<HTMLElement>('[data-set-harvest]').forEach((btn) => {
+    container.querySelectorAll<HTMLElement>('[data-toggle-harvest]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const resourceId = btn.dataset.setHarvest as RawResourceId | undefined;
+        const resourceId = btn.dataset.toggleHarvest as RawResourceId | undefined;
         if (!resourceId) return;
         this.dispatchAndRefresh(state, {
-          type: 'set_harvest_resource',
+          type: 'toggle_harvest_resource',
           playerId: pid,
           planetId: locationId,
           resourceId,
@@ -1429,74 +1698,37 @@ export class PlanetDockSheet {
       });
     });
 
-    container.querySelector('#dock-extract-stock')?.addEventListener('click', () => {
-      this.dispatchAndRefresh(state, {
-        type: 'extract_colony_cargo',
-        playerId: pid,
-        planetId: locationId,
-      });
-    });
-
-    container.querySelectorAll<HTMLElement>('[data-deposit-res]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const resourceId = btn.dataset.depositRes as ResourceId | undefined;
-        const quality = (btn.dataset.depositQ as ResourceQuality | undefined) || undefined;
-        const amount = Number(btn.dataset.depositAmt ?? '1');
-        if (!resourceId || amount <= 0) return;
-        this.dispatchAndRefresh(state, {
-          type: 'deposit_colony_cargo',
-          playerId: pid,
-          planetId: locationId,
-          resourceId,
-          quality,
-          amount,
-        });
-      });
-    });
-
-    container.querySelectorAll<HTMLElement>('[data-toggle-qrl]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const q = btn.dataset.toggleQrl as ResourceQuality | undefined;
-        if (!q) return;
-        this.useQuantumRelicForBox[q] = !this.useQuantumRelicForBox[q];
-        this.lastSig = '';
-        this.lastRenderMs = 0;
-        this.render(container, this.transport.getState(), locationId);
-      });
-    });
-
-    container.querySelectorAll<HTMLElement>('[data-craft-box]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const quality = btn.dataset.craftBox as ResourceQuality | undefined;
-        if (!quality) return;
-        this.dispatchAndRefresh(state, {
-          type: 'craft_equipment_box',
-          playerId: pid,
-          planetId: locationId,
-          quality,
-          useQuantumRelic: this.useQuantumRelicForBox[quality],
-        });
-      });
-    });
-
-    container.querySelectorAll<HTMLElement>('[data-upgrade-part]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const partId = btn.dataset.upgradePart;
-        if (!partId) return;
-        this.dispatchAndRefresh(state, {
-          type: 'upgrade_equipment',
-          playerId: pid,
-          planetId: locationId,
-          partId,
-        });
-      });
-    });
-
     container.querySelector('#dock-build-relay')?.addEventListener('click', () => {
       this.dispatchAndRefresh(state, {
         type: 'build_relay',
         playerId: pid,
         planetId: locationId,
+      });
+    });
+
+    container.querySelectorAll<HTMLElement>('[data-buy-part]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const partId = btn.dataset.buyPart;
+        if (!partId) return;
+        this.dispatchAndRefresh(state, {
+          type: 'buy_shop_part',
+          playerId: pid,
+          locationId,
+          partId,
+        });
+      });
+    });
+
+    container.querySelectorAll<HTMLElement>('[data-sell-part]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const partId = btn.dataset.sellPart;
+        if (!partId) return;
+        this.dispatchAndRefresh(state, {
+          type: 'sell_part',
+          playerId: pid,
+          locationId,
+          partId,
+        });
       });
     });
 
@@ -1527,23 +1759,12 @@ export class PlanetDockSheet {
         });
       });
     });
-
-    container.querySelectorAll<HTMLElement>('[data-buy-part]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const partId = btn.dataset.buyPart;
-        if (!partId) return;
-        this.dispatchAndRefresh(state, {
-          type: 'buy_shop_part',
-          playerId: pid,
-          locationId,
-          partId,
-        });
-      });
-    });
   }
 
   destroy(): void {
     this.container = null;
+    this.locationId = null;
+    this.pendingFocusSwitch = null;
     this.lastSig = '';
     this.lastRenderMs = 0;
   }

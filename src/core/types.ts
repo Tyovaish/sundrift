@@ -182,7 +182,7 @@ export interface Planet {
   probed: boolean;
   owner: OwnerFactionId;
   focus: ColonyFocus;
-  harvestResource: RawResourceId;
+  harvestResources: RawResourceId[];
   colonyTier: number; // 1..3
   defenseLevel: number; // 0..4 per-planet defense investment (Lv 3-4 spawn defense ships)
   defenseHp: number;
@@ -195,8 +195,6 @@ export interface Planet {
   stockpile: CargoManifest;
   productionTimer: number;
   refiningCycleCount: number;
-  upkeepTimer: number;
-  debt: number; // > 0 when colony defaulted to neutral; pay off to restart
   supplyBonus: number; // 0..2 boosted by active inbound logistics routes
   shopParts: ShipPart[];
   hasRuins: boolean;
@@ -459,6 +457,8 @@ export interface GameState {
   patrolSpawnCooldown: number;
 }
 
+export type HarvestBidTier = 'standard' | 'overclocked';
+
 export type GameCommand =
   | { type: 'set_input'; playerId: PlayerId; input: ShipInputState }
   | { type: 'attack_ship'; playerId: PlayerId; shipId: string }
@@ -472,11 +472,10 @@ export type GameCommand =
       harvestResource?: RawResourceId;
     }
   | { type: 'set_colony_focus'; playerId: PlayerId; planetId: string; focus: ColonyFocus }
-  | { type: 'set_harvest_resource'; playerId: PlayerId; planetId: string; resourceId: RawResourceId }
+  | { type: 'toggle_harvest_resource'; playerId: PlayerId; planetId: string; resourceId: RawResourceId }
   | { type: 'upgrade_colony'; playerId: PlayerId; planetId: string }
   | { type: 'upgrade_planet_defense'; playerId: PlayerId; planetId: string }
-  | { type: 'pay_colony_debt'; playerId: PlayerId; planetId: string }
-  | { type: 'extract_colony_cargo'; playerId: PlayerId; planetId: string }
+  | { type: 'toggle_extraction'; playerId: PlayerId; planetId: string }
   | {
       type: 'deposit_colony_cargo';
       playerId: PlayerId;
@@ -489,10 +488,26 @@ export type GameCommand =
       type: 'craft_equipment_box';
       playerId: PlayerId;
       planetId: string;
+      slot: PartSlotType;
       quality: ResourceQuality;
       useQuantumRelic: boolean;
     }
-  | { type: 'upgrade_equipment'; playerId: PlayerId; planetId: string; partId: string }
+  | {
+      type: 'upgrade_resource_quality';
+      playerId: PlayerId;
+      planetId: string;
+      resourceId: RatedResourceId;
+      fromQuality: 'low' | 'normal';
+      batches?: number;
+    }
+  | {
+      type: 'buy_harvest_conversion';
+      playerId: PlayerId;
+      planetId: string;
+      resourceId: RawResourceId;
+      bidTier: HarvestBidTier;
+      amount: number;
+    }
   | {
       type: 'trade_resource';
       playerId: PlayerId;
@@ -508,6 +523,7 @@ export type GameCommand =
   | { type: 'equip_part'; playerId: PlayerId; partId: string; slotIndex?: number }
   | { type: 'unequip_part'; playerId: PlayerId; slot: PartSlotType; slotIndex: number }
   | { type: 'scrap_part'; playerId: PlayerId; partId: string }
+  | { type: 'sell_part'; playerId: PlayerId; locationId: string; partId: string }
   | { type: 'buy_shop_part'; playerId: PlayerId; locationId: string; partId: string }
   | {
       type: 'create_route';

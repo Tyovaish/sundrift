@@ -1,3 +1,9 @@
+import {
+  addCargo,
+  getPlayerCargoUsed,
+  QUALITY_META,
+  RESOURCES,
+} from '../core/constants';
 import { SeededRng } from '../core/rng';
 import type {
   GameCommand,
@@ -12,26 +18,32 @@ import {
   colonizePlanet,
   craftEquipmentBox,
   depositColonyCargo,
-  extractColonyCargo,
   launchProbe,
-  payColonyDebt,
   setColonyFocus,
-  setHarvestResource,
   tickColonies,
+  tickColonyExtraction,
   tickProbes,
+  toggleColonyExtraction,
+  toggleHarvestResource,
   upgradeColony,
-  upgradeEquipmentAtColony,
   upgradePlanetDefense,
+  upgradeResourceQualityAtColony,
 } from './colonies';
 import { tickCombat } from './combat';
 import {
   exchangeRelicsForRp,
+  executeHarvestConversion,
   executeTrade,
   getLocationById,
   sellAllCargo,
+  sellShipPartAtStation,
 } from './economy';
 import { createPlayerShip, revealFogAt } from './galaxyGen';
-import { canEquipPart, computeShipStats } from './lootGen';
+import {
+  canEquipPart,
+  computeShipStats,
+  getPartSalvageYield,
+} from './lootGen';
 import {
   acceptPlanetQuest,
   claimPlanetQuest,
@@ -152,7 +164,7 @@ export class GameEngine {
           player.input.focusEnemyId = ship.id;
           emit({
             kind: 'combat',
-            text: `Engaging ${ship.name}! Destroy to claim cargo.`,
+            text: `Engaging ${ship.name}!`,
             sfx: 'alert',
             worldX: ship.x,
             worldY: ship.y,
@@ -198,8 +210,8 @@ export class GameEngine {
         break;
       }
 
-      case 'set_harvest_resource': {
-        setHarvestResource(this.state, player, cmd.planetId, cmd.resourceId, emit);
+      case 'toggle_harvest_resource': {
+        toggleHarvestResource(this.state, player, cmd.planetId, cmd.resourceId, emit);
         break;
       }
 
@@ -220,13 +232,8 @@ export class GameEngine {
         break;
       }
 
-      case 'pay_colony_debt': {
-        payColonyDebt(this.state, player, cmd.planetId, emit);
-        break;
-      }
-
-      case 'extract_colony_cargo': {
-        extractColonyCargo(this.state, player, cmd.planetId, emit);
+      case 'toggle_extraction': {
+        toggleColonyExtraction(this.state, player, cmd.planetId, emit);
         break;
       }
 
@@ -248,6 +255,7 @@ export class GameEngine {
           this.state,
           player,
           cmd.planetId,
+          cmd.slot,
           cmd.quality,
           cmd.useQuantumRelic,
           this.rng,
@@ -257,8 +265,30 @@ export class GameEngine {
         break;
       }
 
-      case 'upgrade_equipment': {
-        upgradeEquipmentAtColony(this.state, player, cmd.planetId, cmd.partId, emit);
+      case 'upgrade_resource_quality': {
+        upgradeResourceQualityAtColony(
+          this.state,
+          player,
+          cmd.planetId,
+          cmd.resourceId,
+          cmd.fromQuality,
+          cmd.batches ?? 1,
+          emit,
+        );
+        break;
+      }
+
+      case 'buy_harvest_conversion': {
+        executeHarvestConversion(
+          this.state,
+          player,
+          cmd.planetId,
+          cmd.resourceId,
+          cmd.bidTier,
+          cmd.amount,
+          this.rng,
+          emit,
+        );
         break;
       }
 
@@ -400,6 +430,18 @@ export class GameEngine {
         const prev = arr[cmd.slotIndex];
         if (!prev) break;
 
+        // Unequipped items occupy 1 cargo slot — ensure ship has capacity after removing this module
+        const currentStats = computeShipStats(player, this.state.unlockedTechs);
+        const projectedCap = currentStats.cargoCapacity - (prev.stats.cargoCapacity ?? 0);
+        if (getPlayerCargoUsed(player) + 1 > projectedCap) {
+          emit({
+            kind: 'alert',
+            text: `Not enough cargo space to unequip ${prev.name} (items count as cargo).`,
+            sfx: 'alert',
+          });
+          break;
+        }
+
         arr[cmd.slotIndex] = null;
         player.inventory.push(prev);
 
@@ -410,23 +452,49 @@ export class GameEngine {
 
         emit({
           kind: 'info',
-          text: `Unequipped ${prev.name}.`,
+          text: `Unequipped ${prev.name} into cargo hold.`,
         });
         break;
       }
 
       case 'scrap_part': {
+        // On-ship Salvage strictly breaks down equipment into resources (NOT credits!)
         const idx = player.inventory.findIndex((p) => p.id === cmd.partId);
         if (idx === -1) break;
         const [part] = player.inventory.splice(idx, 1);
-        const scrapValue = Math.max(10, Math.round(part.value * 0.45));
-        player.credits += scrapValue;
-        player.stats.creditsEarned += scrapValue;
+        const yieldSpec = getPartSalvageYield(part);
+        const stats = computeShipStats(player, this.state.unlockedTechs);
+        // Removing part freed 1 slot; clamp salvaged resources into available cargo space
+        let freeSpace = Math.max(0, stats.cargoCapacity - getPlayerCargoUsed(player));
+        const alloyAdd = Math.min(freeSpace, yieldSpec.alloyQty);
+        freeSpace -= alloyAdd;
+        const baseAdd = Math.min(freeSpace, yieldSpec.baseQty);
+
+        if (alloyAdd > 0) {
+          addCargo(player.cargo, 'alloys', alloyAdd, yieldSpec.quality);
+        }
+        if (baseAdd > 0) {
+          addCargo(player.cargo, yieldSpec.baseRes, baseAdd, yieldSpec.quality);
+        }
+
+        const qTag = `[${QUALITY_META[yieldSpec.quality].short}]`;
+        const partsText = [
+          baseAdd > 0 ? `+${baseAdd} ${RESOURCES[yieldSpec.baseRes].short}${qTag}` : '',
+          alloyAdd > 0 ? `+${alloyAdd} ALY${qTag}` : '',
+        ]
+          .filter(Boolean)
+          .join(', ');
+
         emit({
           kind: 'info',
-          text: `Scrapped ${part.name} for +${scrapValue} CR.`,
+          text: `Salvaged ${part.name} → ${partsText || 'hold full'}.`,
           sfx: 'trade',
         });
+        break;
+      }
+
+      case 'sell_part': {
+        sellShipPartAtStation(this.state, player, cmd.locationId, cmd.partId, emit);
         break;
       }
 
@@ -442,6 +510,15 @@ export class GameEngine {
         const idx = loc.shopParts.findIndex((p) => p.id === cmd.partId);
         if (idx === -1) break;
         const part = loc.shopParts[idx];
+        const stats = computeShipStats(player, this.state.unlockedTechs);
+        if (getPlayerCargoUsed(player) >= stats.cargoCapacity) {
+          emit({
+            kind: 'alert',
+            text: `Cargo hold full (${getPlayerCargoUsed(player)}/${stats.cargoCapacity}) — free 1 slot to buy ${part.name}.`,
+            sfx: 'alert',
+          });
+          break;
+        }
         if (player.credits < part.value) break;
 
         player.credits -= part.value;
@@ -549,7 +626,8 @@ export class GameEngine {
 
     tickCombat(this.state, dt, this.rng, this.nextId, emit);
     tickProbes(this.state, dt, this.nextId, this.rng, emit);
-    tickColonies(this.state, dt, this.nextId, this.rng, emit);
+    tickColonies(this.state, dt, this.rng, this.nextId, emit);
+    tickColonyExtraction(this.state, dt, emit);
     tickRoutes(this.state, dt, this.nextId, this.rng, emit);
     tickQuests(this.state, this.rng, this.nextId, emit);
     checkVictory(this.state, emit);

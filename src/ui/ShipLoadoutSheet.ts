@@ -1,4 +1,9 @@
-import { RARITY_META } from '../core/constants';
+import {
+  getCargoUsed,
+  getPlayerCargoUsed,
+  QUALITY_META,
+  RARITY_META,
+} from '../core/constants';
 import type {
   ComputedShipStats,
   GameState,
@@ -8,11 +13,12 @@ import type {
   ShipPart,
 } from '../core/types';
 import type { IGameTransport } from '../net/transport';
+import { getResourceIconSvg } from '../render/resourceIcons';
 import {
   canEquipPart,
   computeShipStats,
   formatPartSummary,
-  getCargoUsed,
+  getPartSalvageYield,
 } from '../sim/lootGen';
 
 const RARITY_ORDER: Record<Rarity, number> = {
@@ -66,7 +72,8 @@ export class ShipLoadoutSheet {
     const prevScroll = container.scrollTop;
 
     const stats = computeShipStats(player, state.unlockedTechs);
-    const cargoUsed = getCargoUsed(player.cargo);
+    const resCargoUsed = getCargoUsed(player.cargo);
+    const totalCargoUsed = getPlayerCargoUsed(player);
     const firepowerDps = stats.weapons.reduce(
       (sum, w) => sum + (w.stats.damage ?? 0) * (w.stats.fireRate ?? 1),
       0,
@@ -156,6 +163,8 @@ export class ShipLoadoutSheet {
           }
 
           const rarity = RARITY_META[equipped.rarity];
+          const canUnequip =
+            totalCargoUsed + 1 <= stats.cargoCapacity - (equipped.stats.cargoCapacity ?? 0);
           items.push(`
             <div class="sd-card" style="padding:9px 10px;border-color:${esc(rarity.color)}66;">
               <div class="sd-between">
@@ -166,8 +175,8 @@ export class ShipLoadoutSheet {
                   </div>
                   <div class="sd-mono" style="font-size:11px;color:#d6d0c4;margin-top:3px;">${esc(formatPartSummary(equipped))}</div>
                 </div>
-                <button type="button" class="sd-btn sm" data-unequip-slot="${esc(spec.slot)}" data-unequip-idx="${i}">
-                  Unequip
+                <button type="button" class="sd-btn sm" data-unequip-slot="${esc(spec.slot)}" data-unequip-idx="${i}" ${canUnequip ? '' : 'disabled'}>
+                  ${canUnequip ? 'Unequip' : 'Hold Full'}
                 </button>
               </div>
             </div>
@@ -189,11 +198,13 @@ export class ShipLoadoutSheet {
 
     const invHtml =
       sortedInventory.length === 0
-        ? `<div class="sd-card"><div class="sd-sub">Loot inventory empty. Destroy hostile ships, raid trade lanes, or visit Manufacturing & Salvage ports to find ship parts.</div></div>`
+        ? `<div class="sd-card"><div class="sd-sub">No unequipped gear in cargo hold. Fabricate slot-specific Loot Crates at Manufacturing colonies or visit Trade Space Stations.</div></div>`
         : sortedInventory
             .map((part: ShipPart) => {
               const rarity = RARITY_META[part.rarity];
               const check = canEquipPart(player, state.unlockedTechs, part);
+              const salvage = getPartSalvageYield(part);
+              const qMeta = QUALITY_META[salvage.quality];
               const equipText = check.ok
                 ? 'Equip'
                 : `Need ${check.resultingEnergy}/${check.maxEnergy}⚡`;
@@ -202,7 +213,7 @@ export class ShipLoadoutSheet {
                   <div class="sd-between">
                     <div>
                       <div class="sd-title" style="color:${esc(rarity.color)};">${esc(part.name)}</div>
-                      <div class="sd-sub" style="font-size:11px;text-transform:uppercase;">${esc(part.slot)} · Tier ${part.tier}</div>
+                      <div class="sd-sub" style="font-size:11px;text-transform:uppercase;">${esc(part.slot)} · Tier ${part.tier} · 1 Cargo Slot</div>
                     </div>
                     <div class="sd-row" style="gap:5px;">
                       <span class="sd-badge amber sd-mono">⚡${part.energyCost}</span>
@@ -212,13 +223,16 @@ export class ShipLoadoutSheet {
                   <div class="sd-mono" style="font-size:11px;color:#d6d0c4;margin-top:5px;">
                     ${esc(formatPartSummary(part))}
                   </div>
-                  <div class="sd-row" style="margin-top:8px;justify-content:flex-end;">
-                    <button type="button" class="sd-btn sm danger" data-scrap-part="${esc(part.id)}">
-                      Scrap (+CR)
-                    </button>
-                    <button type="button" class="sd-btn sm primary" data-equip-part="${esc(part.id)}" ${check.ok ? '' : 'disabled'}>
-                      ${esc(equipText)}
-                    </button>
+                  <div class="sd-between" style="margin-top:8px;">
+                    <span class="sd-sub" style="font-size:10px;">Sell for CR at Trade Stations only</span>
+                    <div class="sd-row" style="gap:6px;">
+                      <button type="button" class="sd-btn sm danger" data-scrap-part="${esc(part.id)}" title="Break down into resources">
+                        Salvage → ${getResourceIconSvg(salvage.baseRes, 13)}${salvage.baseQty} ${getResourceIconSvg('alloys', 13)}${salvage.alloyQty} <span style="opacity:0.85;">[${esc(qMeta.short)}]</span>
+                      </button>
+                      <button type="button" class="sd-btn sm primary" data-equip-part="${esc(part.id)}" ${check.ok ? '' : 'disabled'}>
+                        ${esc(equipText)}
+                      </button>
+                    </div>
                   </div>
                 </div>
               `;
@@ -238,7 +252,7 @@ export class ShipLoadoutSheet {
             <div class="sd-bar-fill" style="width:${energyPct}%;background:${esc(energyColor)};"></div>
           </div>
           <div class="sd-sub" style="font-size:11px;margin-top:6px;">
-            Balance weapons, cargo bays, and thrusters within your reactor limit.
+            Balance weapons, cargo bays, and thrusters within your reactor limit. Unequipped gear uses 1 cargo slot each.
           </div>
         </div>
 
@@ -264,7 +278,11 @@ export class ShipLoadoutSheet {
           </div>
           <div class="sd-stat-box">
             <div class="sd-stat-k">Cargo Hold</div>
-            <div class="sd-stat-v">${cargoUsed} / ${stats.cargoCapacity}</div>
+            <div class="sd-stat-v">${totalCargoUsed} / ${stats.cargoCapacity}</div>
+          </div>
+          <div class="sd-stat-box">
+            <div class="sd-stat-k">Resources / Gear</div>
+            <div class="sd-stat-v">${resCargoUsed} + ${player.inventory.length}</div>
           </div>
           <div class="sd-stat-box">
             <div class="sd-stat-k">Firepower</div>
@@ -379,7 +397,7 @@ export class ShipLoadoutSheet {
       .map((slot) => (player.loadout[slot] ?? []).map((p) => p?.id ?? '-').join(','))
       .join('|');
     const invSig = player.inventory.map((p) => p.id).join(',');
-    const cargoUsed = getCargoUsed(player.cargo);
+    const cargoUsed = getPlayerCargoUsed(player);
     return `${Math.round(player.hp)}:${Math.round(player.shield)}:${Math.round(player.fuel)}:${cargoUsed}:${state.unlockedTechs.join(',')}:${loadoutSig}:${invSig}`;
   }
 

@@ -429,7 +429,7 @@ export function createInitialGameState(
         probed,
         owner,
         focus,
-        harvestResource: 'silica',
+        harvestResources: ['silica'],
         colonyTier: 1,
         defenseLevel,
         defenseHp,
@@ -442,16 +442,14 @@ export function createInitialGameState(
         stockpile: initialStockpile,
         productionTimer: 0,
         refiningCycleCount: 0,
-        upkeepTimer: 0,
-        debt: 0,
         supplyBonus: 0,
         shopParts: [],
         hasRuins: !isHomeworld && rng.next() < 0.36,
         ruinsClaimed: false,
       };
-      planetObj.harvestResource = isHomeworld
-        ? 'silica'
-        : getBestDepositResource(planetObj);
+      planetObj.harvestResources = [
+        isHomeworld ? 'silica' : getBestDepositResource(planetObj),
+      ];
       planets.push(planetObj);
     }
   }
@@ -742,7 +740,7 @@ export function createInitialGameState(
           tier,
           homeX: planet.x,
           homeY: planet.y,
-          stolenCargo: [{ id: 'alloys', quality: qualityForRing(tier), amount: rng.int(1, 2) }],
+          stolenCargo: [],
         }),
       );
     }
@@ -755,7 +753,7 @@ export function createInitialGameState(
     const r = rng.range(1150 + (ring - 2) * 800, 1650 + (ring - 2) * 850);
     const ex = Math.round(Math.cos(a) * r);
     const ey = Math.round(Math.sin(a) * r);
-    const dest = pickDest();
+    const dest = pickHostileDest();
     const isSmuggler = rng.next() < 0.45;
     const hp = 75 + ring * 42;
     const useAoeFallback = i === 0 && !gaveAoeMissile;
@@ -790,13 +788,15 @@ export function createInitialGameState(
         destY: dest.y,
         stolenCargo: isSmuggler
           ? [{ id: 'contraband', amount: rng.int(1, 3) }]
-          : [
-              {
-                id: rng.pick(['silica', 'aether', 'alloys'] as const),
-                quality: qualityForRing(ring),
-                amount: rng.int(1, 3),
-              },
-            ],
+          : rng.next() < 0.35
+            ? [
+                {
+                  id: rng.pick(['silica', 'aether', 'alloys'] as const),
+                  quality: qualityForRing(ring),
+                  amount: rng.int(1, 2),
+                },
+              ]
+            : [],
       }),
     );
   }

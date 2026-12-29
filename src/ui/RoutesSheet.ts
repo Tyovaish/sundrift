@@ -31,6 +31,8 @@ function hasSupplyChainBonus(state: GameState, fromId: string, toId: string): bo
   }
   return (
     (fromLoc.focus === 'harvesting' && toLoc.focus === 'refining') ||
+    ((fromLoc.focus === 'harvesting' || fromLoc.focus === 'refining') &&
+      toLoc.focus === 'science') ||
     ((fromLoc.focus === 'refining' || fromLoc.focus === 'harvesting' || fromLoc.focus === 'science') &&
       toLoc.focus === 'manufacturing')
   );

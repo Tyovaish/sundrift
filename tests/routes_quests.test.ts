@@ -68,19 +68,19 @@ describe('SUNDRIFT V4 Routes, Colonies, Tech, Planet Quest Chains & Victory', ()
       expect(target.owner).toBe('player');
       expect(target.focus).toBe('harvesting');
       expect(target.colonyTier).toBe(1);
-      expect(target.harvestResource).not.toBeNull();
+      expect(target.harvestResources.length).toBe(1);
 
       // Switch selected harvest resource to another resource present on this planet
       const availableRaw = RAW_RESOURCES.filter((r) => (target.deposits[r]?.probability ?? 0) > 0);
       if (availableRaw.length > 1) {
-        const alt = availableRaw.find((r) => r !== target.harvestResource)!;
+        const alt = availableRaw.find((r) => !target.harvestResources.includes(r))!;
         engine.dispatch({
-          type: 'set_harvest_resource',
+          type: 'toggle_harvest_resource',
           playerId: player.id,
           planetId: target.id,
           resourceId: alt,
         });
-        expect(target.harvestResource).toBe(alt);
+        expect(target.harvestResources).toEqual([alt]);
       }
 
       // Switch focus through all 4 options
@@ -129,7 +129,7 @@ describe('SUNDRIFT V4 Routes, Colonies, Tech, Planet Quest Chains & Victory', ()
         focus: 'harvesting',
       });
       engine.dispatch({
-        type: 'set_harvest_resource',
+        type: 'toggle_harvest_resource',
         playerId: player.id,
         planetId: colony.id,
         resourceId: 'helium',
@@ -141,7 +141,7 @@ describe('SUNDRIFT V4 Routes, Colonies, Tech, Planet Quest Chains & Victory', ()
       expect(getResourceCount(colony.stockpile, 'helium', 'high')).toBeGreaterThan(0);
       expect(getResourceCount(colony.stockpile, 'silica')).toBe(0);
 
-      // 2. Refining -> produces Refined Alloys in stockpile
+      // 2. Refining -> produces Refined Alloys in stockpile from quality base ores
       engine.dispatch({
         type: 'set_colony_focus',
         playerId: player.id,
@@ -155,7 +155,7 @@ describe('SUNDRIFT V4 Routes, Colonies, Tech, Planet Quest Chains & Victory', ()
       for (let i = 0; i < 120; i++) engine.step(0.05);
       expect(getResourceCount(colony.stockpile, 'alloys', 'normal')).toBeGreaterThan(0);
 
-      // 3. Science -> synthesizes Quantum Relics into storage
+      // 3. Science -> synthesizes Quantum Relics from stored base ores + alloys
       engine.dispatch({
         type: 'set_colony_focus',
         playerId: player.id,
@@ -163,6 +163,9 @@ describe('SUNDRIFT V4 Routes, Colonies, Tech, Planet Quest Chains & Victory', ()
         focus: 'science',
       });
       colony.colonyTier = 3;
+      colony.stockpile = emptyCargo();
+      addCargo(colony.stockpile, 'silica', 16, 'high');
+      addCargo(colony.stockpile, 'alloys', 8, 'high');
       const relicsBefore = colony.stockpile.relics;
       colony.productionTimer = 0;
       for (let i = 0; i < 500; i++) {
@@ -222,9 +225,6 @@ describe('SUNDRIFT V4 Routes, Colonies, Tech, Planet Quest Chains & Victory', ()
 
       const creditsBeforeTrade = player.credits;
       for (let i = 0; i < 400; i++) {
-        harvestPlanet.upkeepTimer = 0;
-        refinePlanet.upkeepTimer = 0;
-        mfgPlanet.upkeepTimer = 0;
         engine.step(0.05);
         if (tradeRoute.totalGenerated > 0) break;
       }
@@ -244,11 +244,12 @@ describe('SUNDRIFT V4 Routes, Colonies, Tech, Planet Quest Chains & Victory', ()
       const refiningRoute = state.routes[1];
 
       for (let i = 0; i < 600; i++) {
-        harvestPlanet.upkeepTimer = 0;
-        refinePlanet.upkeepTimer = 0;
-        mfgPlanet.upkeepTimer = 0;
         engine.step(0.05);
         if (refiningRoute.totalGenerated > 0) break;
+      }
+      // Run one smelting cycle after the courier delivers ores (no free fallback before delivery!)
+      for (let i = 0; i < 100; i++) {
+        engine.step(0.05);
       }
       expect(refinePlanet.supplyBonus).toBeGreaterThanOrEqual(1.0);
       expect(getResourceCount(refinePlanet.stockpile, 'alloys')).toBeGreaterThan(0);
@@ -266,9 +267,6 @@ describe('SUNDRIFT V4 Routes, Colonies, Tech, Planet Quest Chains & Victory', ()
       const mfgRoute = state.routes[2];
 
       for (let i = 0; i < 600; i++) {
-        harvestPlanet.upkeepTimer = 0;
-        refinePlanet.upkeepTimer = 0;
-        mfgPlanet.upkeepTimer = 0;
         engine.step(0.05);
         if (mfgRoute.totalGenerated > 0) break;
       }

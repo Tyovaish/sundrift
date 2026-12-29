@@ -3,6 +3,7 @@ import {
   cloneCargo,
   emptyCargo,
   getCargoUsed,
+  getPlayerCargoUsed,
   listCargoEntries,
   MINE_DEFAULTS,
   PLANET_DEFENSE_LEVELS,
@@ -19,7 +20,6 @@ import type {
   Planet,
   PlayerShip,
   Projectile,
-  ResourceId,
   ShipPart,
   SpaceMine,
 } from '../core/types';
@@ -250,10 +250,8 @@ function spawnEnemyDrops(
     credits: baseCredits,
   });
 
-  let droppedCargo = false;
   for (const entry of enemy.stolenCargo ?? []) {
     if (entry.amount <= 0) continue;
-    droppedCargo = true;
     const a = rng.range(0, Math.PI * 2);
     state.lootDrops.push({
       id: nextId('loot'),
@@ -270,39 +268,15 @@ function spawnEnemyDrops(
     });
   }
 
-  if (enemy.kind === 'smuggler' && rng.next() < 0.65) {
-    const a = rng.range(0, Math.PI * 2);
-    state.lootDrops.push({
-      id: nextId('loot'),
-      x: enemy.x,
-      y: enemy.y,
-      vx: Math.cos(a) * 50,
-      vy: Math.sin(a) * 50,
-      ttl: 65,
-      resource: { id: 'contraband', amount: rng.int(1, 2) },
-    });
-  } else if (!droppedCargo && rng.next() < 0.42) {
-    const res: ResourceId = rng.pick(['silica', 'helium', 'alloys']);
-    const a = rng.range(0, Math.PI * 2);
-    state.lootDrops.push({
-      id: nextId('loot'),
-      x: enemy.x,
-      y: enemy.y,
-      vx: Math.cos(a) * 45,
-      vy: Math.sin(a) * 45,
-      ttl: 65,
-      resource: { id: res, quality: qualityForRing(enemy.tier), amount: rng.int(1, 2) },
-    });
-  }
-
+  // Regular kills typically drop credits only; part drops are rare outside Bounty bosses & Dreadnoughts
   const partChance =
     enemy.kind === 'bounty'
-      ? 0.9
+      ? 0.85
       : enemy.kind === 'mercenary'
-        ? 0.45
+        ? 0.1
         : enemy.kind === 'patrol'
-          ? 0.35
-          : 0.28;
+          ? 0.06
+          : 0.04;
   if (rng.next() < partChance) {
     const part = generateShipPart(
       rng,
@@ -644,13 +618,15 @@ function maintainAmbientEnemies(
       destY: dest.y,
       stolenCargo: isSmuggler
         ? [{ id: 'contraband', amount: rng.int(1, 2) }]
-        : [
-            {
-              id: rng.pick(['silica', 'helium', 'alloys'] as const),
-              quality: qualityForRing(ring),
-              amount: rng.int(1, 3),
-            },
-          ],
+        : rng.next() < 0.25
+          ? [
+              {
+                id: rng.pick(['silica', 'helium', 'alloys'] as const),
+                quality: qualityForRing(ring),
+                amount: rng.int(1, 2),
+              },
+            ]
+          : [],
     }),
   );
 }
@@ -2012,6 +1988,11 @@ export function tickCombat(
           worldY: drop.y,
         });
       } else if (drop.part) {
+        const stats = computeShipStats(pl, state.unlockedTechs);
+        if (getPlayerCargoUsed(pl) >= stats.cargoCapacity) {
+          remainingLoot.push(drop);
+          continue;
+        }
         pl.inventory.push(drop.part);
         emit({
           kind: 'loot',
@@ -2022,7 +2003,7 @@ export function tickCombat(
         });
       } else if (drop.resource) {
         const stats = computeShipStats(pl, state.unlockedTechs);
-        const space = Math.max(0, stats.cargoCapacity - getCargoUsed(pl.cargo));
+        const space = Math.max(0, stats.cargoCapacity - getPlayerCargoUsed(pl));
         if (space <= 0) {
           remainingLoot.push(drop);
           continue;
