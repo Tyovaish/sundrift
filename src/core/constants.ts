@@ -622,9 +622,18 @@ export const TECH_TREE: TechNodeDef[] = [
     id: 'col_logistics',
     branch: 'colony',
     name: 'Automated Logistics',
-    description: '+2 maximum active trade routes.',
-    costRelics: 4,
-    requires: ['col_drills'],
+    description: 'Unlocks Automated Trade Routes (+3 maximum active trade routes).',
+    costRelics: 3,
+    requires: [],
+    tier: 1,
+  },
+  {
+    id: 'col_freight_grid',
+    branch: 'colony',
+    name: 'Sector Freight Grid',
+    description: '+2 maximum active trade routes for multi-colony supply chains.',
+    costRelics: 5,
+    requires: ['col_logistics'],
     tier: 2,
   },
   {
@@ -640,7 +649,7 @@ export const TECH_TREE: TechNodeDef[] = [
     id: 'col_refining',
     branch: 'colony',
     name: 'Catalytic Refineries',
-    description: '+40% Refining alloy output & faster Quantum Relic synthesis.',
+    description: '+40% Refining alloy output, faster Quantum Relic synthesis, and +2 max active trade routes.',
     costRelics: 7,
     requires: ['col_logistics'],
     tier: 3,
@@ -725,7 +734,7 @@ export const TECH_TREE: TechNodeDef[] = [
     id: 'rel_convoys',
     branch: 'relay',
     name: 'Long-Haul Convoys',
-    description: '+50% courier speed & +25% supply-chain route yield.',
+    description: '+50% courier speed, +25% supply-chain route yield, and +3 max active trade routes.',
     costRelics: 7,
     requires: ['rel_network'],
     tier: 3,
@@ -744,7 +753,7 @@ export const TECH_TREE: TechNodeDef[] = [
 export const PROBE_COST = 45;
 export const RELAY_BUILD_COST = 240;
 export const RELAY_WARP_FUEL_COST = 25;
-export const BASE_MAX_ROUTES = 3;
+export const BASE_MAX_ROUTES = 0;
 export const ESCORT_CLEAR_COST = 140;
 
 export const MIN_STEALTH_FACTOR = 0.35;

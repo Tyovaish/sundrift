@@ -19,6 +19,10 @@ import type { IGameTransport } from '../net/transport';
 import { getColonyFocusIconSvg } from '../render/colonyIcons';
 import { drawFactionIconCanvas, getFactionIconSvg } from '../render/factionIcons';
 import { getResourceIconSvg } from '../render/resourceIcons';
+import {
+  getCampaignGuide,
+  getUnchartedSignalArcs,
+} from '../sim/campaignGuide';
 import { getColonyProductionSummary, getColonyStorageCap } from '../sim/colonies';
 import { getLocationById } from '../sim/economy';
 import { getCurrentPlanetQuest } from '../sim/quests';
@@ -36,6 +40,8 @@ export interface StarMapCallbacks {
   onDock?: (locationId: string) => void;
   onTrackLocation?: (locationId: string | null) => void;
   getTrackedLocationId?: () => string | null;
+  onPingUnchartedRing?: (ring?: number) => { planetId: string; ring: number } | null;
+  getActiveSignalRing?: () => number | null;
   getUnseenShipItemCount?: () => number;
   onViewShip?: () => void;
   onSaveCampaign?: () => void;
@@ -113,18 +119,34 @@ function biomeLabel(biome: Planet['biome']): string {
   }
 }
 
+const RING_MID_RADIUS: Record<number, number> = {
+  1: 620,
+  2: 1450,
+  3: 2375,
+  4: 3275,
+};
+
+const RING_FOCUS_ZOOM: Record<number, number> = {
+  1: 0.11,
+  2: 0.068,
+  3: 0.045,
+  4: 0.032,
+};
+
 export class StarMapSheet {
   private container: HTMLElement | null = null;
   private tabBarEl: HTMLElement | null = null;
   private contentEl: HTMLElement | null = null;
   private canvas: HTMLCanvasElement | null = null;
   private fogCanvas: HTMLCanvasElement | null = null;
+  private ringStripEl: HTMLElement | null = null;
   private inspectorEl: HTMLElement | null = null;
   private latestState: GameState | null = null;
 
   private activeTab: MapTab = 'starmap';
   private lastTabSig = '';
   private lastSystemSig = '';
+  private lastRingSig = '';
   private confirmNewCampaign = false;
   private readonly shipLoadoutSheet: ShipLoadoutSheet;
   private readonly routesSheet: RoutesSheet;
@@ -151,10 +173,29 @@ export class StarMapSheet {
     private readonly transport: IGameTransport,
     private readonly callbacks: StarMapCallbacks = {},
   ) {
+    const trackAndClose = (locationId: string) => {
+      this.callbacks.onTrackLocation?.(locationId);
+      this.callbacks.onClose?.();
+    };
     this.shipLoadoutSheet = new ShipLoadoutSheet(transport);
-    this.routesSheet = new RoutesSheet(transport);
-    this.techTreeSheet = new TechTreeSheet(transport);
-    this.questsSheet = new QuestsSheet(transport);
+    this.routesSheet = new RoutesSheet(transport, {
+      onOpenTech: () => this.switchHubTab('tech'),
+      onTrackLocation: trackAndClose,
+    });
+    this.techTreeSheet = new TechTreeSheet(transport, {
+      onTrackLocation: trackAndClose,
+    });
+    this.questsSheet = new QuestsSheet(transport, {
+      onTrackLocation: trackAndClose,
+    });
+  }
+
+  private switchHubTab(tab: MapTab): void {
+    this.setActiveTab(tab);
+    if (this.container) {
+      this.container.scrollTop = 0;
+      this.render(this.container, this.transport.getState());
+    }
   }
 
   getActiveTab(): MapTab {
@@ -167,6 +208,7 @@ export class StarMapSheet {
     this.activeTab = tab;
     this.lastTabSig = '';
     this.lastSystemSig = '';
+    this.lastRingSig = '';
     this.confirmNewCampaign = false;
     this.lastInspectorSig = '';
     this.lastRenderMs = 0;
@@ -184,7 +226,9 @@ export class StarMapSheet {
     }
     this.confirmNewCampaign = false;
     this.lastSystemSig = '';
+    this.lastRingSig = '';
     this.canvas = null;
+    this.ringStripEl = null;
     this.inspectorEl = null;
   }
 
@@ -206,8 +250,10 @@ export class StarMapSheet {
       this.container = container;
       this.lastTabSig = '';
       this.lastSystemSig = '';
+      this.lastRingSig = '';
       this.lastInspectorSig = '';
       this.canvas = null;
+      this.ringStripEl = null;
       this.inspectorEl = null;
       container.innerHTML = `
         <div class="sd-stack sd-map-hub">
@@ -252,6 +298,7 @@ export class StarMapSheet {
     const needsMapShell = !content.querySelector('.sd-map-root');
     if (needsMapShell) {
       this.lastInspectorSig = '';
+      this.lastRingSig = '';
       content.innerHTML = `
         <div class="sd-stack sd-map-root">
           <div class="sd-map-wrap">
@@ -262,24 +309,27 @@ export class StarMapSheet {
               <button type="button" class="sd-btn sm amber" id="map-center">Center</button>
             </div>
           </div>
+          <div id="starmap-ring-strip" class="sd-ring-pills"></div>
           <div class="sd-row" style="justify-content:space-between;font-size:11px;color:#a9b0c2;">
-            <span>Drag to pan · Tap discovered worlds</span>
-            <span id="starmap-worlds-count" class="sd-mono">${state.planets.filter((p) => p.discovered).length}/${state.planets.length} Worlds</span>
+            <span>Drag to pan · Tap worlds or ring chips · Dashed arcs = uncharted signals</span>
+            <span id="starmap-worlds-count" class="sd-mono">${state.planets.filter((p) => p.discovered).length}/${state.planets.length} Charted</span>
           </div>
           <div id="starmap-inspector"></div>
         </div>
       `;
 
       this.canvas = content.querySelector<HTMLCanvasElement>('#starmap-canvas');
+      this.ringStripEl = content.querySelector<HTMLElement>('#starmap-ring-strip');
       this.inspectorEl = content.querySelector<HTMLElement>('#starmap-inspector');
       this.bindCanvasEvents(content);
     } else {
       const worldsEl = content.querySelector('#starmap-worlds-count');
       if (worldsEl) {
-        worldsEl.textContent = `${state.planets.filter((p) => p.discovered).length}/${state.planets.length} Worlds`;
+        worldsEl.textContent = `${state.planets.filter((p) => p.discovered).length}/${state.planets.length} Charted`;
       }
     }
 
+    this.renderRingStrip(state);
     this.drawMap();
 
     const now = performance.now();
@@ -287,6 +337,55 @@ export class StarMapSheet {
       this.lastRenderMs = now;
       this.renderInspector();
     }
+  }
+
+  private renderRingStrip(state: GameState): void {
+    const el = this.ringStripEl;
+    if (!el) return;
+    const guide = getCampaignGuide(state);
+    const activeSignalRing = this.callbacks.getActiveSignalRing?.() ?? null;
+    const sig =
+      guide.rings
+        .map((r) => `${r.ring}:${r.owned}/${r.total}:${r.discovered}`)
+        .join('|') + `::${guide.currentAct}:${activeSignalRing ?? ''}`;
+    if (sig === this.lastRingSig) return;
+    this.lastRingSig = sig;
+
+    el.innerHTML = guide.rings
+      .map((r) => {
+        const cls = r.complete
+          ? 'complete'
+          : r.ring === guide.currentAct
+            ? 'active'
+            : '';
+        const pingTag =
+          activeSignalRing === r.ring
+            ? `<span class="sd-ring-sub" style="color:#88b7c4;">◎ PING</span>`
+            : r.undiscoveredCount > 0
+              ? `<span class="sd-ring-sub">${r.undiscoveredCount} ?</span>`
+              : `<span class="sd-ring-sub" style="color:#7ea88e;">${r.complete ? '✓' : '100%'}</span>`;
+        return `
+          <button type="button" class="sd-ring-pill ${cls}" data-focus-ring="${r.ring}" title="Focus Ring ${r.ring} (${r.owned}/${r.total} owned, ${r.discovered}/${r.total} charted)">
+            <span class="sd-mono" style="font-weight:700;">R${r.ring}</span>
+            <span class="sd-mono">${r.owned}/${r.total}</span>
+            ${pingTag}
+          </button>
+        `;
+      })
+      .join('');
+
+    el.querySelectorAll<HTMLElement>('[data-focus-ring]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const ring = Number(btn.dataset.focusRing ?? '1');
+        this.panX = 0;
+        this.panY = 0;
+        this.zoom = RING_FOCUS_ZOOM[ring] ?? 0.044;
+        this.selectedId = null;
+        this.lastInspectorSig = '';
+        this.drawMap();
+        this.renderInspector();
+      });
+    });
   }
 
   private renderHubTabs(state: GameState): void {
@@ -737,6 +836,34 @@ export class StarMapSheet {
       ctx.drawImage(this.fogCanvas, 0, 0, w, h);
     }
 
+    // Uncharted Signal Arcs (long-range directional bands along ring perimeters)
+    const signalArcs = getUnchartedSignalArcs(state);
+    if (signalArcs.length > 0) {
+      ctx.save();
+      for (const arc of signalArcs) {
+        const ringR = (RING_MID_RADIUS[arc.ring] ?? 1450) * this.zoom;
+        // Canvas Y is inverted relative to world Y, so world angle -> -angle
+        const screenCenter = -arc.centerAngle;
+        const halfSpan = arc.arcSpan * 0.5;
+        ctx.beginPath();
+        ctx.arc(cx0, cy0, ringR, screenCenter - halfSpan, screenCenter + halfSpan);
+        ctx.strokeStyle = `rgba(136, 183, 196, ${(0.42 + 0.36 * pulse).toFixed(2)})`;
+        ctx.lineWidth = 3.2;
+        ctx.setLineDash([7, 5]);
+        ctx.stroke();
+
+        // Subtle center ping dot on the arc band
+        const mx = cx0 + Math.cos(screenCenter) * ringR;
+        const my = cy0 + Math.sin(screenCenter) * ringR;
+        ctx.setLineDash([]);
+        ctx.beginPath();
+        ctx.arc(mx, my, 2.8, 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(167, 210, 222, ${(0.55 + 0.4 * pulse).toFixed(2)})`;
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
     const placedLabels: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
     const placeLabel = (text: string, sx: number, baseY: number): number => {
       ctx.font = '500 10px "Space Grotesk", sans-serif';
@@ -954,13 +1081,170 @@ export class StarMapSheet {
     if (!player) return;
 
     if (!this.selectedId) {
-      if (this.lastInspectorSig !== 'empty') {
-        this.lastInspectorSig = 'empty';
+      const guide = getCampaignGuide(state);
+      const activeSignalRing = this.callbacks.getActiveSignalRing?.() ?? null;
+      const readyQuests = state.quests.filter((q) => q.status === 'ready_to_turn_in');
+      const neutralWorlds = state.planets.filter(
+        (p) => p.discovered && p.owner === 'neutral',
+      );
+      const holdoutWorlds = state.planets.filter(
+        (p) => p.discovered && p.owner === 'bandit',
+      );
+      const lowestUnchartedRing = guide.rings.find((r) => r.undiscoveredCount > 0);
+
+      const emptySig =
+        `overview:${guide.currentAct}:${guide.ownedCount}:${guide.discoveredCount}:${guide.nextDirective.id}:${activeSignalRing ?? ''}:` +
+        `${readyQuests.map((q) => q.planetId).join(',')}:${guide.alerts.map((a) => `${a.planetId}:${a.kind}`).join(',')}:` +
+        `${neutralWorlds.map((p) => `${p.id}:${p.probed ? 1 : 0}`).join(',')}:${holdoutWorlds.map((p) => p.id).join(',')}`;
+
+      if (this.lastInspectorSig !== emptySig) {
+        this.lastInspectorSig = emptySig;
+        const dir = guide.nextDirective;
+
+        const quickGroups: string[] = [];
+        if (readyQuests.length > 0) {
+          quickGroups.push(`
+            <div class="sd-quick-group">
+              <div class="sd-sub" style="font-size:10px;color:#7ea88e;margin-bottom:4px;">★ Quests Ready to Claim</div>
+              <div class="sd-quick-targets">
+                ${readyQuests
+                  .map((q) => {
+                    const p = state.planets.find((pl) => pl.id === q.planetId);
+                    if (!p) return '';
+                    return `<button type="button" class="sd-btn sm sage" data-focus-loc="${esc(p.id)}">★ ${esc(p.name)}</button>`;
+                  })
+                  .join('')}
+              </div>
+            </div>
+          `);
+        }
+
+        if (guide.alerts.length > 0) {
+          quickGroups.push(`
+            <div class="sd-quick-group">
+              <div class="sd-sub" style="font-size:10px;color:#e8a863;margin-bottom:4px;">⚠ Colony Attention Needed</div>
+              <div class="sd-quick-targets">
+                ${guide.alerts
+                  .slice(0, 6)
+                  .map(
+                    (a) =>
+                      `<button type="button" class="sd-btn sm amber" data-focus-loc="${esc(a.planetId)}">${esc(a.planetName)} · ${esc(a.label)}</button>`,
+                  )
+                  .join('')}
+              </div>
+            </div>
+          `);
+        }
+
+        if (neutralWorlds.length > 0) {
+          quickGroups.push(`
+            <div class="sd-quick-group">
+              <div class="sd-sub" style="font-size:10px;color:#a9b0c2;margin-bottom:4px;">○ Neutral Frontier Worlds (${neutralWorlds.length})</div>
+              <div class="sd-quick-targets">
+                ${neutralWorlds
+                  .slice(0, 8)
+                  .map(
+                    (p) =>
+                      `<button type="button" class="sd-btn sm" data-focus-loc="${esc(p.id)}">R${p.ring} · ${esc(p.name)}${p.probed ? '' : ' (Unprobed)'}</button>`,
+                  )
+                  .join('')}
+              </div>
+            </div>
+          `);
+        }
+
+        if (holdoutWorlds.length > 0) {
+          quickGroups.push(`
+            <div class="sd-quick-group">
+              <div class="sd-sub" style="font-size:10px;color:#f0957f;margin-bottom:4px;">☠ Raider Holdouts (${holdoutWorlds.length})</div>
+              <div class="sd-quick-targets">
+                ${holdoutWorlds
+                  .slice(0, 8)
+                  .map(
+                    (p) =>
+                      `<button type="button" class="sd-btn sm danger" data-focus-loc="${esc(p.id)}">R${p.ring} · ${esc(p.name)}${p.defenseHp <= 0 ? ' (Cleared)' : ''}</button>`,
+                  )
+                  .join('')}
+              </div>
+            </div>
+          `);
+        }
+
+        const pingBtnHtml = lowestUnchartedRing
+          ? `<button type="button" class="sd-btn sm ${activeSignalRing === lowestUnchartedRing.ring ? 'sage' : ''}" id="map-btn-ping-uncharted" data-ping-ring="${lowestUnchartedRing.ring}">
+              ${
+                activeSignalRing === lowestUnchartedRing.ring
+                  ? `◎ Signal Active (R${activeSignalRing})`
+                  : `◎ Deep-Space Ping (R${lowestUnchartedRing.ring} · ${lowestUnchartedRing.undiscoveredCount}?)`
+              }
+            </button>`
+          : '';
+
         el.innerHTML = `
-          <div class="sd-card">
-            <div class="sd-sub">Select any discovered planet or Trade Station on the star map to inspect deposit purity, colony storage, quests, or engage a Subspace Relay Warp.</div>
+          <div class="sd-stack">
+            <div class="sd-card amber">
+              <div class="sd-between">
+                <span class="sd-badge amber">${esc(guide.actTitle)}</span>
+                <span class="sd-mono" style="font-size:11px;color:#e8a863;">${guide.ownedCount}/${guide.totalCount} Unified</span>
+              </div>
+              <div class="sd-title" style="margin-top:6px;">${esc(dir.headline)}</div>
+              <div class="sd-sub" style="margin-top:3px;">${esc(dir.detail)}</div>
+              <div class="sd-row" style="margin-top:9px;">
+                <button type="button" class="sd-btn sm primary" id="map-btn-directive-cta">
+                  ${esc(dir.ctaLabel)}
+                </button>
+                ${pingBtnHtml}
+              </div>
+            </div>
+            ${
+              quickGroups.length > 0
+                ? `<div class="sd-card">
+                    <div class="sd-section-hdr" style="margin:0 0 6px;">Frontier Quick-Targets</div>
+                    <div class="sd-stack" style="gap:8px;">${quickGroups.join('')}</div>
+                  </div>`
+                : ''
+            }
           </div>
         `;
+
+        el.querySelector('#map-btn-directive-cta')?.addEventListener('click', () => {
+          if (dir.actionKind === 'waypoint' && dir.targetLocationId) {
+            this.callbacks.onTrackLocation?.(dir.targetLocationId);
+            this.callbacks.onClose?.();
+          } else if (dir.actionKind === 'ping_ring') {
+            this.callbacks.onPingUnchartedRing?.(dir.targetRing);
+            this.callbacks.onClose?.();
+          } else if (dir.actionKind === 'open_routes') {
+            this.switchHubTab('routes');
+          } else if (dir.actionKind === 'open_tech') {
+            this.switchHubTab('tech');
+          } else if (dir.actionKind === 'open_quests') {
+            this.switchHubTab('quests');
+          }
+        });
+
+        el.querySelector('#map-btn-ping-uncharted')?.addEventListener('click', (ev) => {
+          const btn = ev.currentTarget as HTMLElement;
+          const ring = btn.dataset.pingRing ? Number(btn.dataset.pingRing) : undefined;
+          this.callbacks.onPingUnchartedRing?.(ring);
+          this.callbacks.onClose?.();
+        });
+
+        el.querySelectorAll<HTMLElement>('[data-focus-loc]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const locId = btn.dataset.focusLoc;
+            if (!locId) return;
+            const target = getLocationById(state, locId);
+            if (!target) return;
+            this.selectedId = target.id;
+            this.panX = target.x;
+            this.panY = target.y;
+            this.zoom = Math.max(this.zoom, 0.068);
+            this.lastInspectorSig = '';
+            this.drawMap();
+            this.renderInspector();
+          });
+        });
       }
       return;
     }
@@ -1180,9 +1464,11 @@ export class StarMapSheet {
     this.tabBarEl = null;
     this.contentEl = null;
     this.canvas = null;
+    this.ringStripEl = null;
     this.inspectorEl = null;
     this.lastTabSig = '';
     this.lastSystemSig = '';
+    this.lastRingSig = '';
     this.confirmNewCampaign = false;
     this.lastInspectorSig = '';
     this.lastRenderMs = 0;

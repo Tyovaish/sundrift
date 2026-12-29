@@ -235,6 +235,7 @@ describe('SUNDRIFT V4 Routes, Colonies, Tech, Planet Quest Chains & Victory', ()
 
       const station = state.stations[0];
       station.discovered = true;
+      state.unlockedTechs.push('col_logistics');
 
       // 1. Unified trade route (Planet -> Station)
       engine.dispatch({
@@ -302,6 +303,7 @@ describe('SUNDRIFT V4 Routes, Colonies, Tech, Planet Quest Chains & Victory', ()
       const player = state.players[state.localPlayerId];
       state.enemies = [];
       state.raidCooldown = 9999;
+      state.unlockedTechs.push('col_logistics');
 
       const source = state.planets[0];
       source.focus = 'harvesting';
@@ -371,6 +373,7 @@ describe('SUNDRIFT V4 Routes, Colonies, Tech, Planet Quest Chains & Victory', ()
       const player = state.players[state.localPlayerId];
       state.enemies = [];
       state.raidCooldown = 9999;
+      state.unlockedTechs.push('col_logistics');
 
       const homeworld = state.planets[0];
       const secondPlanet = state.planets.find(

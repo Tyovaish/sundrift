@@ -31,6 +31,10 @@ import { getColonyFocusIconSvg } from '../render/colonyIcons';
 import { getFactionIconSvg } from '../render/factionIcons';
 import { getResourceIconSvg } from '../render/resourceIcons';
 import {
+  getCampaignGuide,
+  getNearestUnchartedBearing,
+} from '../sim/campaignGuide';
+import {
   getColonyOrbitNeedsStatus,
   getColonyStorageCap,
   getDepositableCargoCount,
@@ -230,7 +234,7 @@ interface WaypointItem {
   y: number;
   label: string;
   glyph: string;
-  kind: 'quest' | 'raid' | 'cargo' | 'pin';
+  kind: 'quest' | 'raid' | 'cargo' | 'pin' | 'signal';
 }
 
 function esc(value: string | number): string {
@@ -411,6 +415,13 @@ function injectUiStyles(): void {
     :where(.hud-banner-chip.quest) {
       background: rgba(29, 39, 46, 0.88); border-color: rgba(232, 168, 99, 0.55); color: #f6dfc0;
     }
+    :where(.hud-banner-chip.directive) {
+      background: rgba(22, 28, 42, 0.88); border-color: rgba(136, 183, 196, 0.45); color: #e8eef5;
+    }
+    :where(.hud-banner-chip.directive-mini) {
+      align-self: flex-start; padding: 3px 8px; font-size: 10px;
+      background: rgba(20, 23, 34, 0.78); border-color: rgba(136, 183, 196, 0.35); color: #a7d2de;
+    }
     :where(.sd-waypoint-pin) {
       position: absolute; top: 0; left: 0; pointer-events: none;
       display: inline-flex; align-items: center; gap: 4px;
@@ -424,6 +435,10 @@ function injectUiStyles(): void {
     :where(.sd-waypoint-pin.quest) { border-color: #e8a863; color: #f5ce9b; }
     :where(.sd-waypoint-pin.cargo) { border-color: #7ea88e; color: #b5dfc4; }
     :where(.sd-waypoint-pin.pin) { border-color: #88b7c4; color: #bce2ec; }
+    :where(.sd-waypoint-pin.signal) {
+      border-color: #88b7c4; border-style: dashed; color: #ccebf4;
+      background: rgba(18, 30, 42, 0.9); box-shadow: 0 0 12px rgba(136, 183, 196, 0.42);
+    }
     :where(.sd-enemy-edge-pin) {
       position: absolute; top: 0; left: 0; pointer-events: none;
       display: inline-flex; align-items: center; gap: 3px;
@@ -485,6 +500,7 @@ export class HudView {
   private readonly valCredits = document.getElementById('val-credits');
   private readonly valCargo = document.getElementById('val-cargo');
   private readonly valConquest = document.getElementById('val-conquest');
+  private readonly btnConquestPill = document.getElementById('btn-conquest-pill');
 
   private readonly cargoStrip = document.getElementById('hud-cargo-strip');
   private readonly bannerStack = document.getElementById('hud-banner-stack');
@@ -538,6 +554,8 @@ export class HudView {
   private depositActionMode: 'none' | 'deposit' | 'sell_all' = 'none';
   private latestState: GameState | null = null;
   private trackedLocationId: string | null = null;
+  private activeSignalPlanetId: string | null = null;
+  private directiveCollapsed = false;
   private customFactionName = 'Solar Vanguard';
   private selectedStartIcon: FactionIconId = 'sunburst';
   private waypointPool = new Map<string, HTMLDivElement>();
@@ -590,6 +608,10 @@ export class HudView {
   }
 
   private bindEvents(): void {
+    this.btnConquestPill?.addEventListener('click', () => {
+      this.callbacks.onOpenSheet?.('map', 'starmap');
+    });
+
     this.btnPrimary?.addEventListener('click', () => {
       if (!this.activeOrbit || !this.activeOrbit.inDockRange) return;
       this.callbacks.onOpenSheet?.('dock', this.activeOrbit.id);
@@ -657,6 +679,60 @@ export class HudView {
         return;
       }
 
+      const toggleDirBtn = (ev.target as HTMLElement | null)?.closest<HTMLElement>(
+        '[data-toggle-directive]',
+      );
+      if (toggleDirBtn) {
+        ev.stopPropagation();
+        this.directiveCollapsed = !this.directiveCollapsed;
+        this.lastBannerSig = '';
+        const state = this.latestState;
+        const player = state?.players[state.localPlayerId];
+        if (state && player) {
+          this.updateBanners(state, player);
+        }
+        return;
+      }
+
+      const directiveEl = (ev.target as HTMLElement | null)?.closest<HTMLElement>(
+        '[data-directive-action]',
+      );
+      if (directiveEl) {
+        const action = directiveEl.dataset.directiveAction;
+        const locId = directiveEl.dataset.directiveTarget;
+        const ringNum = directiveEl.dataset.directiveRing
+          ? Number(directiveEl.dataset.directiveRing)
+          : undefined;
+        const state = this.latestState;
+        if (action === 'waypoint' && locId && state) {
+          if (this.activeOrbit?.id === locId && this.activeOrbit.inDockRange) {
+            this.callbacks.onOpenSheet?.('dock', locId);
+          } else {
+            this.setTrackedLocationId(locId);
+            const loc = getLocationById(state, locId);
+            if (loc) {
+              this.showToast({
+                id: `wp-${Date.now()}`,
+                time: state.elapsed,
+                kind: 'info',
+                text: `Waypoint locked: ${loc.name}`,
+              });
+            }
+          }
+        } else if (action === 'ping_ring' && state) {
+          this.pingUnchartedRing(state, ringNum);
+        } else if (action === 'open_routes') {
+          this.callbacks.onOpenSheet?.('map', 'routes');
+        } else if (action === 'open_tech') {
+          this.callbacks.onOpenSheet?.('map', 'tech');
+        } else if (action === 'open_quests') {
+          this.callbacks.onOpenSheet?.('map', 'quests');
+        } else {
+          this.callbacks.onOpenSheet?.('map', 'starmap');
+        }
+        return;
+      }
+
       const target = (ev.target as HTMLElement | null)?.closest<HTMLElement>(
         '[data-banner-sheet]',
       );
@@ -690,6 +766,44 @@ export class HudView {
 
   getTrackedLocationId(): string | null {
     return this.trackedLocationId;
+  }
+
+  pingUnchartedRing(
+    state: GameState,
+    preferredRing?: number,
+  ): { planetId: string; ring: number } | null {
+    const player = state.players[state.localPlayerId];
+    const bearing = getNearestUnchartedBearing(state, player, preferredRing);
+    if (!bearing) {
+      this.activeSignalPlanetId = null;
+      this.showToast({
+        id: `ping-none-${Date.now()}`,
+        time: state.elapsed,
+        kind: 'info',
+        text: 'All frontier worlds are already charted on your Star Map.',
+      });
+      return null;
+    }
+
+    this.activeSignalPlanetId = bearing.planetId;
+    this.lastBannerSig = '';
+    this.showToast({
+      id: `ping-${Date.now()}`,
+      time: state.elapsed,
+      kind: 'warp',
+      text: `Deep-Space Ping locked: uncharted Ring ${bearing.ring} signal bearing active.`,
+    });
+    return { planetId: bearing.planetId, ring: bearing.ring };
+  }
+
+  getActiveSignalRing(state: GameState): number | null {
+    if (!this.activeSignalPlanetId) return null;
+    const p = state.planets.find((pl) => pl.id === this.activeSignalPlanetId);
+    if (!p || p.discovered) {
+      this.activeSignalPlanetId = null;
+      return null;
+    }
+    return p.ring;
   }
 
   getNearestOrbitLocation(state: GameState): OrbitTarget | null {
@@ -851,7 +965,19 @@ export class HudView {
       (r) => !this.dismissedRaidRoutes.has(r.id),
     );
 
-    const sig = visibleRaids.map((r) => r.id).join(',');
+    const trackedQuest = state.quests.find(
+      (q) => (q.status === 'active' || q.status === 'ready_to_turn_in') && q.tracked,
+    );
+    const guide = trackedQuest ? null : getCampaignGuide(state);
+    const activeSignalRing = this.getActiveSignalRing(state);
+
+    const dirSig = this.directiveCollapsed
+      ? `collapsed:${activeSignalRing ?? ''}`
+      : trackedQuest
+        ? `q:${trackedQuest.id}:${trackedQuest.status}:${trackedQuest.objectiveDone ? 1 : 0}`
+        : `d:${guide!.nextDirective.id}:${guide!.nextDirective.headline}:${guide!.nextDirective.ctaLabel}:${activeSignalRing ?? ''}`;
+
+    const sig = `${visibleRaids.map((r) => r.id).join(',')}||${dirSig}`;
     if (sig === this.lastBannerSig) return;
     this.lastBannerSig = sig;
 
@@ -872,6 +998,58 @@ export class HudView {
         `</div>`
       );
     });
+
+    if (this.directiveCollapsed) {
+      chips.push(
+        `<button type="button" class="hud-banner-chip directive-mini" data-toggle-directive="1" title="Show Campaign Objective">` +
+          `<span>✦ ${activeSignalRing ? `PING R${activeSignalRing} · ` : ''}GUIDE ▸</span>` +
+        `</button>`,
+      );
+    } else if (trackedQuest) {
+      const giverName = getLocationById(state, trackedQuest.planetId)?.name ?? 'Planet';
+      const isReady = trackedQuest.status === 'ready_to_turn_in';
+      const headline = isReady
+        ? `★ CLAIM · ${trackedQuest.title} → ${giverName}`
+        : `⚑ ${trackedQuest.title}`;
+      const actionAttr = isReady
+        ? `data-directive-action="waypoint" data-directive-target="${esc(trackedQuest.planetId)}"`
+        : `data-directive-action="open_quests"`;
+      chips.push(
+        `<div class="hud-banner-chip quest" role="button" tabindex="0" ${actionAttr}>` +
+          `<div style="display:flex;align-items:center;gap:6px;min-width:0;flex:1;overflow:hidden;">` +
+            `<span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(headline)}</span>` +
+          `</div>` +
+          `<div style="display:inline-flex;align-items:center;gap:6px;flex-shrink:0;">` +
+            `<span style="font-size:10px;opacity:0.9;">${isReady ? 'RETURN ▸' : 'QUESTS ▸'}</span>` +
+            `<button type="button" class="sd-banner-dismiss" data-toggle-directive="1" aria-label="Minimize objective" title="Minimize">−</button>` +
+          `</div>` +
+        `</div>`,
+      );
+    } else if (guide) {
+      const dir = guide.nextDirective;
+      const roman = ['I', 'II', 'III', 'IV'][Math.max(0, Math.min(3, dir.act - 1))] ?? 'I';
+      const targetAttr = dir.targetLocationId
+        ? ` data-directive-target="${esc(dir.targetLocationId)}"`
+        : '';
+      const ringAttr = dir.targetRing !== undefined ? ` data-directive-ring="${dir.targetRing}"` : '';
+      const ctaText =
+        dir.actionKind === 'ping_ring' && activeSignalRing === dir.targetRing
+          ? `SIGNAL R${activeSignalRing}`
+          : `${dir.ctaLabel} ▸`;
+      chips.push(
+        `<div class="hud-banner-chip directive" role="button" tabindex="0" data-directive-action="${esc(dir.actionKind)}"${targetAttr}${ringAttr}>` +
+          `<div style="display:flex;align-items:center;gap:6px;min-width:0;flex:1;overflow:hidden;">` +
+            `<span style="color:#88b7c4;flex-shrink:0;">✦ ${roman}</span>` +
+            `<span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(dir.headline)}</span>` +
+          `</div>` +
+          `<div style="display:inline-flex;align-items:center;gap:6px;flex-shrink:0;">` +
+            `<span style="font-size:10px;color:#e8a863;">${esc(ctaText)}</span>` +
+            `<button type="button" class="sd-banner-dismiss" data-toggle-directive="1" aria-label="Minimize objective" title="Minimize">−</button>` +
+          `</div>` +
+        `</div>`,
+      );
+    }
+
     this.bannerStack.innerHTML = chips.join('');
   }
 
@@ -1351,6 +1529,23 @@ export class HudView {
           label: loc.name,
           glyph: '◎',
           kind: 'pin',
+        });
+      }
+    }
+
+    // 4b. Active Deep-Space Ping signal bearing — auto-clears once discovered
+    if (this.activeSignalPlanetId) {
+      const signalPlanet = state.planets.find((p) => p.id === this.activeSignalPlanetId);
+      if (!signalPlanet || signalPlanet.discovered) {
+        this.activeSignalPlanetId = null;
+      } else {
+        items.push({
+          key: 'signal',
+          x: signalPlanet.x,
+          y: signalPlanet.y,
+          label: `SIGNAL · R${signalPlanet.ring}`,
+          glyph: '◎',
+          kind: 'signal',
         });
       }
     }

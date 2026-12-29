@@ -14,6 +14,17 @@ function esc(value: string | number): string {
     .replace(/'/g, '&#39;');
 }
 
+export interface TechTreeSheetCallbacks {
+  onTrackLocation?: (locationId: string) => void;
+}
+
+const ROUTE_TECH_BADGE: Record<string, string> = {
+  col_logistics: 'Unlocks 3 Routes',
+  col_freight_grid: '+2 Routes',
+  col_refining: '+2 Routes',
+  rel_convoys: '+3 Routes',
+};
+
 /**
  * Read-only Total Tech Overview embedded inside the Map hub.
  * Tech research itself is assigned and funded at player Science colonies.
@@ -24,7 +35,10 @@ export class TechTreeSheet {
   private lastSig = '';
   private lastRenderMs = 0;
 
-  constructor(private readonly transport: IGameTransport) {}
+  constructor(
+    private readonly transport: IGameTransport,
+    private readonly callbacks: TechTreeSheetCallbacks = {},
+  ) {}
 
   render(container: HTMLElement, state: GameState): void {
     const player = state.players[state.localPlayerId];
@@ -85,14 +99,17 @@ export class TechTreeSheet {
                     : 'Choose focus tree at colony';
                 return `
                   <div class="sd-between" style="padding:6px 8px;border-radius:9px;background:rgba(16,19,29,0.72);border:1px solid rgba(136,183,196,0.22);">
-                    <div class="sd-row" style="gap:6px;">
+                    <div class="sd-row" style="gap:6px;min-width:0;">
                       ${getColonyFocusIconSvg('science', 14)}
-                      <div>
+                      <div style="min-width:0;">
                         <div style="font-size:12px;font-weight:600;color:#f2e7d3;">${esc(p.name)}</div>
                         <div class="sd-sub" style="font-size:11px;">${esc(progressStr)}</div>
                       </div>
                     </div>
-                    <span class="sd-badge ${p.scienceBranch ? 'ice' : 'amber'}">${esc(branchLabel)}</span>
+                    <div class="sd-row" style="gap:5px;flex-shrink:0;">
+                      <span class="sd-badge ${p.scienceBranch ? 'ice' : 'amber'}">${esc(branchLabel)}</span>
+                      <button type="button" class="sd-btn sm" data-track-sci-colony="${esc(p.id)}">Track</button>
+                    </div>
                   </div>
                 `;
               })
@@ -152,6 +169,7 @@ export class TechTreeSheet {
     const progress = getTechProgress(state, node.id);
     const activeColony = scienceColonies.find((p) => p.scienceTargetTechId === node.id);
     const pct = Math.min(100, Math.round((progress / Math.max(1, node.costRelics)) * 100));
+    const routeTag = ROUTE_TECH_BADGE[node.id];
 
     let statusBadge = '';
     let cardClass = '';
@@ -183,7 +201,10 @@ export class TechTreeSheet {
     return `
       <div class="sd-card ${cardClass}">
         <div class="sd-between" style="align-items:flex-start;">
-          <div class="sd-title">${esc(node.name)}</div>
+          <div class="sd-row" style="gap:6px;">
+            <span class="sd-title">${esc(node.name)}</span>
+            ${routeTag ? `<span class="sd-badge amber" style="font-size:9px;">⇄ ${esc(routeTag)}</span>` : ''}
+          </div>
           ${statusBadge}
         </div>
         <div class="sd-sub" style="margin:5px 0 7px;">${esc(node.description)}</div>
@@ -230,6 +251,14 @@ export class TechTreeSheet {
         this.lastSig = '';
         this.lastRenderMs = 0;
         this.render(container, this.transport.getState());
+      });
+    });
+
+    container.querySelectorAll<HTMLElement>('[data-track-sci-colony]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const planetId = btn.dataset.trackSciColony;
+        if (!planetId) return;
+        this.callbacks.onTrackLocation?.(planetId);
       });
     });
   }

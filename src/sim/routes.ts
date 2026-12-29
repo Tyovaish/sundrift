@@ -28,8 +28,17 @@ function hasTechLocal(state: GameState, techId: string): boolean {
   return state.unlockedTechs.includes(techId);
 }
 
+export function areRoutesUnlocked(state: GameState): boolean {
+  return hasTechLocal(state, 'col_logistics');
+}
+
 export function getMaxRoutes(state: GameState): number {
-  return BASE_MAX_ROUTES + (hasTechLocal(state, 'col_logistics') ? 2 : 0);
+  if (!areRoutesUnlocked(state)) return BASE_MAX_ROUTES;
+  let max = BASE_MAX_ROUTES + 3; // Automated Logistics unlocks first 3 routes
+  if (hasTechLocal(state, 'col_freight_grid')) max += 2;
+  if (hasTechLocal(state, 'col_refining')) max += 2;
+  if (hasTechLocal(state, 'rel_convoys')) max += 3;
+  return max;
 }
 
 export function isRouteToStation(state: GameState, route: TradeRoute): boolean {
@@ -81,6 +90,7 @@ export function createRoute(
   emit: (ev: Omit<GameEvent, 'id' | 'time'>) => void,
   quality?: ResourceQuality,
 ): boolean {
+  if (!areRoutesUnlocked(state)) return false;
   if (fromPlanetId === toPlanetId) return false;
   if (state.routes.length >= getMaxRoutes(state)) return false;
 

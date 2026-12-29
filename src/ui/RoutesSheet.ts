@@ -4,6 +4,7 @@ import {
   QUALITY_META,
   RESOURCE_LIST,
   RESOURCES,
+  TECH_TREE,
 } from '../core/constants';
 import type { GameState, Planet, PlayerShip, ResourceId, ResourceQuality } from '../core/types';
 import type { IGameTransport } from '../net/transport';
@@ -12,11 +13,18 @@ import { getResourceIconSvg } from '../render/resourceIcons';
 import { getColonyProductionSummary, getEffectiveHarvestQuality } from '../sim/colonies';
 import { getLocationById, getStationMarketSignal, type MarketPriceLevel } from '../sim/economy';
 import {
+  areRoutesUnlocked,
   getMaxRoutes,
   isRouteProtectedByDefenseShips,
   isRouteRoundRobin,
   isRouteToStation,
 } from '../sim/routes';
+import { getTechProgress, hasTech } from '../sim/techTree';
+
+export interface RoutesSheetCallbacks {
+  onOpenTech?: () => void;
+  onTrackLocation?: (locationId: string) => void;
+}
 
 interface LocationOption {
   id: string;
@@ -131,7 +139,10 @@ export class RoutesSheet {
   private lastSig = '';
   private lastRenderMs = 0;
 
-  constructor(private readonly transport: IGameTransport) {}
+  constructor(
+    private readonly transport: IGameTransport,
+    private readonly callbacks: RoutesSheetCallbacks = {},
+  ) {}
 
   private pickDefaultResourceForSource(state: GameState, planetId: string): ResourceId | null {
     const loc = getLocationById(state, planetId);
@@ -430,15 +441,60 @@ export class RoutesSheet {
           </div>`
         : '';
 
-    container.innerHTML = `
-      <div class="sd-stack">
-        <div class="sd-between">
-          <div class="sd-section-hdr" style="margin:0;">Active Routes (${myRoutes.length} / ${maxRoutes})</div>
-          <span class="sd-mono" style="font-size:11px;color:#a9b0c2;">${Math.floor(player.credits)} CR</span>
+    const routesUnlocked = areRoutesUnlocked(state);
+    const logisticsNode = TECH_TREE.find((t) => t.id === 'col_logistics');
+    const logisticsCost = logisticsNode?.costRelics ?? 3;
+    const logisticsProg = getTechProgress(state, 'col_logistics');
+    const logisticsPct = Math.min(100, Math.round((logisticsProg / Math.max(1, logisticsCost)) * 100));
+    const scienceColony =
+      state.planets.find(
+        (p) => p.owner === 'player' && p.focus === 'science' && p.scienceBranch === 'colony',
+      ) ?? state.planets.find((p) => p.owner === 'player' && p.focus === 'science');
+
+    const nextRouteTechs = [
+      { id: 'col_freight_grid', label: 'Sector Freight Grid (+2)' },
+      { id: 'col_refining', label: 'Catalytic Refineries (+2)' },
+      { id: 'rel_convoys', label: 'Long-Haul Convoys (+3)' },
+    ].filter((t) => !hasTech(state, t.id));
+
+    const capExpansionHint =
+      routesUnlocked && myRoutes.length >= maxRoutes && nextRouteTechs.length > 0
+        ? `<div class="sd-between" style="padding:7px 9px;border-radius:9px;background:rgba(136,183,196,0.12);border:1px solid rgba(136,183,196,0.3);">
+            <span class="sd-sub" style="font-size:11px;color:#c7e1ea;">
+              Expand capacity via Science: <strong>${esc(nextRouteTechs.map((t) => t.label).join(' · '))}</strong>
+            </span>
+            <button type="button" class="sd-btn sm" id="btn-routes-open-tech">Tech</button>
+          </div>`
+        : '';
+
+    const createSectionHtml = !routesUnlocked
+      ? `
+        <div class="sd-section-hdr" style="margin-top:4px;">Automated Logistics Locked</div>
+        <div class="sd-card amber">
+          <div class="sd-between">
+            <span class="sd-title">Research Automated Logistics</span>
+            <span class="sd-badge ice">${logisticsProg}/${logisticsCost} QRL</span>
+          </div>
+          <div class="sd-bar-track" style="margin:7px 0;">
+            <div class="sd-bar-fill" style="width:${logisticsPct}%;background:#88b7c4;"></div>
+          </div>
+          <div class="sd-sub" style="font-size:12px;">
+            Trade routes start locked while you haul cargo manually. Colonize a <strong>Science</strong> world, choose the <strong>Extraction</strong> tree, and research <strong>Automated Logistics</strong> (${logisticsCost} QRL) to unlock your first <strong>3 routes</strong>.
+          </div>
+          <div class="sd-sub" style="font-size:11px;margin-top:6px;color:#a9b0c2;">
+            Science Route Scaling: Automated Logistics (+3) → Sector Freight Grid (+2) → Catalytic Refineries (+2) → Long-Haul Convoys (+3) = up to <strong>10 active routes</strong>.
+          </div>
+          <div class="sd-row" style="margin-top:10px;">
+            <button type="button" class="sd-btn sm primary" id="btn-routes-open-tech">Open Tech Tree</button>
+            ${
+              scienceColony
+                ? `<button type="button" class="sd-btn sm sage" data-routes-track-loc="${esc(scienceColony.id)}">Track ${esc(scienceColony.name)}</button>`
+                : ''
+            }
+          </div>
         </div>
-
-        <div class="sd-stack">${routesHtml}</div>
-
+      `
+      : `
         <div class="sd-between" style="margin-top:4px;">
           <div class="sd-section-hdr" style="margin:0;">Establish Trade Route</div>
           ${draftHasChainBonus ? `<span class="sd-badge amber">SUPPLY CHAIN</span>` : ''}
@@ -494,12 +550,25 @@ export class RoutesSheet {
             ${destPreviewHtml}
             ${roundRobinNote}
             ${formNote}
+            ${capExpansionHint}
 
             <button type="button" id="btn-launch-route" class="sd-btn primary block" ${canLaunch ? '' : 'disabled'}>
               ${myRoutes.length >= maxRoutes ? `Max Routes Reached (${myRoutes.length}/${maxRoutes})` : 'Launch Route'}
             </button>
           </div>
         </div>
+      `;
+
+    container.innerHTML = `
+      <div class="sd-stack">
+        <div class="sd-between">
+          <div class="sd-section-hdr" style="margin:0;">Active Routes (${myRoutes.length} / ${maxRoutes})</div>
+          <span class="sd-mono" style="font-size:11px;color:#a9b0c2;">${Math.floor(player.credits)} CR</span>
+        </div>
+
+        ${myRoutes.length > 0 || routesUnlocked ? `<div class="sd-stack">${routesHtml}</div>` : ''}
+
+        ${createSectionHtml}
       </div>
     `;
 
@@ -555,7 +624,8 @@ export class RoutesSheet {
       toLoc && 'biome' in toLoc
         ? `${toLoc.focus}:${toLoc.colonyTier}:${(toLoc.harvestResources ?? []).join(',')}:${JSON.stringify(toLoc.stockpile)}`
         : toLoc?.id ?? '';
-    return `${this.draftFromId}:${this.draftToId}:${this.draftResourceId}:${count}/${maxRoutes}:${Math.floor(player.credits)}:${fromOptions.map((o) => o.id).join(',')}:${toOptions.map((o) => o.id).join(',')}:${fromProdSig}:${toProdSig}:${rSig}`;
+    const techSig = `${areRoutesUnlocked(state) ? 1 : 0}:${getTechProgress(state, 'col_logistics')}:${state.unlockedTechs.join(',')}`;
+    return `${techSig}::${this.draftFromId}:${this.draftToId}:${this.draftResourceId}:${count}/${maxRoutes}:${Math.floor(player.credits)}:${fromOptions.map((o) => o.id).join(',')}:${toOptions.map((o) => o.id).join(',')}:${fromProdSig}:${toProdSig}:${rSig}`;
   }
 
   private dispatchAndRefresh(
@@ -572,6 +642,18 @@ export class RoutesSheet {
 
   private bindEvents(container: HTMLElement, state: GameState): void {
     const pid = state.localPlayerId;
+
+    container.querySelector('#btn-routes-open-tech')?.addEventListener('click', () => {
+      this.callbacks.onOpenTech?.();
+    });
+
+    container.querySelectorAll<HTMLElement>('[data-routes-track-loc]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const locId = btn.dataset.routesTrackLoc;
+        if (!locId) return;
+        this.callbacks.onTrackLocation?.(locId);
+      });
+    });
 
     container.querySelector<HTMLSelectElement>('#route-from-sel')?.addEventListener('change', (ev) => {
       this.draftFromId = (ev.target as HTMLSelectElement).value;

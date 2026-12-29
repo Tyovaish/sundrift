@@ -221,6 +221,10 @@ class SundriftApp {
       onDock: (locationId) => this.openSheet('dock', locationId),
       onTrackLocation: (locationId) => this.hud.setTrackedLocationId(locationId),
       getTrackedLocationId: () => this.hud.getTrackedLocationId(),
+      onPingUnchartedRing: (ring) =>
+        this.hud.pingUnchartedRing(this.transport.getState(), ring),
+      getActiveSignalRing: () =>
+        this.hud.getActiveSignalRing(this.transport.getState()),
       getUnseenShipItemCount: () => this.hud.getUnseenInventoryCount(this.transport.getState()),
       onViewShip: () => this.hud.markShipInventoryViewed(this.transport.getState()),
       onSaveCampaign: () => this.saveCurrentCampaign(),

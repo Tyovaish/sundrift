@@ -7,6 +7,11 @@ import {
 import type { GameState, PlanetQuestKind, PlayerShip, Quest } from '../core/types';
 import type { IGameTransport } from '../net/transport';
 import { getLocationById } from '../sim/economy';
+import { getCurrentPlanetQuest } from '../sim/quests';
+
+export interface QuestsSheetCallbacks {
+  onTrackLocation?: (locationId: string) => void;
+}
 
 function esc(value: string | number): string {
   return String(value)
@@ -33,16 +38,18 @@ function questKindMeta(kind: PlanetQuestKind): { label: string; badgeClass: stri
 }
 
 /**
- * Read-only Active Quest Log.
- * There is no generalized quest board — players accept and turn in quest chains
- * directly at each planet's Quest tab.
+ * Active Quest Log + Discovery Guide for available planet quest chains.
+ * Players accept and turn in quest chains directly at each planet's Quest tab.
  */
 export class QuestsSheet {
   private container: HTMLElement | null = null;
   private lastSig = '';
   private lastRenderMs = 0;
 
-  constructor(private readonly transport: IGameTransport) {}
+  constructor(
+    private readonly transport: IGameTransport,
+    private readonly callbacks: QuestsSheetCallbacks = {},
+  ) {}
 
   render(container: HTMLElement, state: GameState): void {
     const player = state.players[state.localPlayerId];
@@ -71,15 +78,77 @@ export class QuestsSheet {
       return chain.length > 0 && chain.every((q) => q.status === 'completed');
     }).length;
 
+    const availableAtDiscovered = state.planets
+      .filter((p) => p.discovered)
+      .map((planet) => ({
+        planet,
+        quest: getCurrentPlanetQuest(state, planet.id),
+      }))
+      .filter((entry): entry is { planet: typeof entry.planet; quest: Quest } =>
+        Boolean(entry.quest && entry.quest.status === 'available'),
+      )
+      .sort((a, b) => {
+        const ringDiff = a.planet.ring - b.planet.ring;
+        if (ringDiff !== 0) return ringDiff;
+        const da = Math.hypot(a.planet.x - player.x, a.planet.y - player.y);
+        const db = Math.hypot(b.planet.x - player.x, b.planet.y - player.y);
+        return da - db;
+      });
+
     const activeHtml =
       activeQuests.length === 0
         ? `<div class="sd-card">
             <div class="sd-title">No Active Planet Quests</div>
             <div class="sd-sub" style="margin-top:4px;">
-              Fly to any planet and open its <strong>Quest</strong> tab to accept its 3-step quest chain. Complete objectives and fly back to the planet to claim rewards.
+              Track any discovered world below and open its <strong>Quest</strong> tab on arrival to earn fast Credits, Quantum Relics, and Rare/Relic ship gear.
             </div>
           </div>`
         : activeQuests.map((q) => this.renderQuestCard(state, player, q)).join('');
+
+    const availableHtml =
+      availableAtDiscovered.length === 0
+        ? ''
+        : `
+          <div class="sd-section-hdr" style="margin-top:4px;">Available at Discovered Worlds (${availableAtDiscovered.length})</div>
+          <div class="sd-stack">
+            ${availableAtDiscovered
+              .slice(0, 8)
+              .map(({ planet, quest }) => {
+                const meta = questKindMeta(quest.kind);
+                const dist = Math.round(Math.hypot(planet.x - player.x, planet.y - player.y));
+                const relicBadge =
+                  quest.rewardRelics && quest.rewardRelics > 0
+                    ? `<span class="sd-badge ice">+${quest.rewardRelics} QRL</span>`
+                    : '';
+                const partBadge = quest.rewardPartRarity
+                  ? `<span class="sd-badge" style="color:${esc(RARITY_META[quest.rewardPartRarity].color)};border-color:${esc(RARITY_META[quest.rewardPartRarity].color)};">+${esc(RARITY_META[quest.rewardPartRarity].name)} Part</span>`
+                  : '';
+                return `
+                  <div class="sd-card" style="padding:10px 11px;">
+                    <div class="sd-between">
+                      <div class="sd-row" style="gap:5px;">
+                        <span class="sd-badge ${quest.isFinale ? 'amber' : ''}">Step ${quest.chainIndex + 1}/${quest.chainLength}${quest.isFinale ? ' ★' : ''}</span>
+                        <span class="sd-badge ${esc(meta.badgeClass)}">${esc(meta.label)}</span>
+                      </div>
+                      <span class="sd-mono" style="font-size:10px;color:#a9b0c2;">R${planet.ring} · ${dist}m</span>
+                    </div>
+                    <div class="sd-title" style="margin-top:5px;">${esc(planet.name)} · ${esc(quest.title)}</div>
+                    <div class="sd-between" style="margin-top:7px;">
+                      <div class="sd-row" style="gap:5px;">
+                        <span class="sd-badge amber">+${quest.rewardCredits} CR</span>
+                        ${relicBadge}
+                        ${partBadge}
+                      </div>
+                      <button type="button" class="sd-btn sm amber" data-track-quest-planet="${esc(planet.id)}">
+                        Track Planet
+                      </button>
+                    </div>
+                  </div>
+                `;
+              })
+              .join('')}
+          </div>
+        `;
 
     container.innerHTML = `
       <div class="sd-stack">
@@ -94,6 +163,7 @@ export class QuestsSheet {
         </div>
 
         <div class="sd-stack">${activeHtml}</div>
+        ${availableHtml}
       </div>
     `;
 
@@ -180,7 +250,11 @@ export class QuestsSheet {
       .filter((q) => q.status === 'active' || q.status === 'ready_to_turn_in')
       .map((q) => `${q.id}:${q.status}:${q.tracked ? 1 : 0}:${q.bountySpawned ? 1 : 0}`)
       .join('|');
-    return `${qSig}::${JSON.stringify(player.cargo)}`;
+    const discSig = state.planets
+      .filter((p) => p.discovered)
+      .map((p) => `${p.id}:${getCurrentPlanetQuest(state, p.id)?.id ?? 'done'}`)
+      .join(',');
+    return `${qSig}::${discSig}::${JSON.stringify(player.cargo)}`;
   }
 
   private dispatchAndRefresh(
@@ -207,6 +281,14 @@ export class QuestsSheet {
           playerId: pid,
           questId,
         });
+      });
+    });
+
+    container.querySelectorAll<HTMLElement>('[data-track-quest-planet]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const planetId = btn.dataset.trackQuestPlanet;
+        if (!planetId) return;
+        this.callbacks.onTrackLocation?.(planetId);
       });
     });
   }

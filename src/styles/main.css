@@ -259,6 +259,72 @@ body {
   overflow: hidden;
 }
 
+button.conquest-pill {
+  cursor: pointer;
+  pointer-events: auto;
+  font-family: inherit;
+  transition: border-color 0.14s ease, background 0.14s ease, transform 0.08s ease;
+}
+
+button.conquest-pill:hover {
+  border-color: rgba(232, 168, 99, 0.65);
+  background: rgba(38, 44, 64, 0.94);
+}
+
+button.conquest-pill:active {
+  transform: scale(0.97);
+}
+
+.sd-ring-pills {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.sd-ring-pill {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  padding: 6px 4px;
+  border-radius: 10px;
+  border: 1px solid rgba(242, 231, 211, 0.14);
+  background: rgba(20, 24, 36, 0.88);
+  color: #d6d0c4;
+  font-size: 11px;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease, transform 0.08s ease;
+}
+
+.sd-ring-pill:active {
+  transform: scale(0.97);
+}
+
+.sd-ring-pill.active {
+  border-color: rgba(232, 168, 99, 0.65);
+  background: rgba(46, 38, 28, 0.65);
+  color: #fce3c2;
+}
+
+.sd-ring-pill.complete {
+  border-color: rgba(126, 168, 142, 0.6);
+  background: rgba(28, 46, 38, 0.62);
+  color: #c5e6d1;
+}
+
+.sd-ring-sub {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  color: #a9b0c2;
+}
+
+.sd-quick-targets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
 .meter-fill {
   position: absolute;
   left: 0;

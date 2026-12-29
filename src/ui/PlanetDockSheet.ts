@@ -136,11 +136,24 @@ export class PlanetDockSheet {
     const isPlanet = 'biome' in loc;
     if (locationId && locationId !== this.locationId) {
       this.locationId = locationId;
-      this.activeTab = 'trade';
       this.pendingFocusSwitch = null;
       this.pendingScienceBranchSwitch = null;
       if (isPlanet) {
         this.selectedMfgQuality = getManufacturingMaxQuality(loc);
+        const curQ = getCurrentPlanetQuest(state, loc.id);
+        if (curQ && curQ.status === 'ready_to_turn_in') {
+          this.activeTab = 'quest';
+        } else if (
+          !loc.probed ||
+          loc.owner !== 'player' ||
+          (loc.focus === 'harvesting' && (!loc.harvestResources || loc.harvestResources.length === 0))
+        ) {
+          this.activeTab = 'colony';
+        } else {
+          this.activeTab = 'trade';
+        }
+      } else {
+        this.activeTab = 'trade';
       }
       this.lastSig = '';
       this.lastRenderMs = 0;
@@ -396,14 +409,21 @@ export class PlanetDockSheet {
         <div class="sd-card amber" style="padding:12px;">
           <div class="sd-row" style="gap:6px;">
             ${getColonyFocusIconSvg('science', 16)}
-            <span class="sd-title">Choose a Research Specialization</span>
+            <span class="sd-title">Choose a Research Specialization (Free)</span>
           </div>
           <p class="sd-sub" style="margin:6px 0 10px;">
-            Assign this Science colony to a research tree (<strong>Extraction</strong>, <strong>Ship</strong>, or <strong>Relay</strong>) in the <strong>Colony</strong> tab before starting research.
+            Pick a tech tree for <strong>${esc(planet.name)}</strong> to begin researching right away. Switching specialization later costs ${120 + planet.ring * 50} CR.
           </p>
-          <button type="button" class="sd-btn primary block" data-dock-tab="colony">
-            Open Colony Tab to Choose Tree
-          </button>
+          <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;">
+            ${TECH_BRANCH_ORDER.map((branch) => {
+              const meta = TECH_BRANCH_META[branch];
+              return `
+                <button type="button" class="sd-btn sm amber" data-confirm-sci-branch="${esc(branch)}">
+                  ${esc(meta.short)}
+                </button>
+              `;
+            }).join('')}
+          </div>
         </div>
       `;
     }
@@ -1272,7 +1292,20 @@ export class PlanetDockSheet {
               planet.colonyTier < 3
                 ? `<button type="button" class="sd-btn primary block" id="dock-upgrade-colony" ${canUpgrade ? '' : 'disabled'}>
                     Upgrade to Lv ${planet.colonyTier + 1} (${upCost.credits} CR + ${upCost.alloys} ALY + ${upCost.relics} QRL)
-                  </button>`
+                  </button>
+                  ${
+                    !canUpgrade
+                      ? `<div class="sd-sub" style="font-size:10px;color:#a9b0c2;">
+                          ${
+                            getCombinedResourceTotal(planet, player, 'relics') < upCost.relics
+                              ? 'Need Quantum Relics: synthesize at a Science colony or claim Planet Quests.'
+                              : getCombinedResourceTotal(planet, player, 'alloys') < upCost.alloys
+                                ? 'Need Refined Alloys: smelt ores at a Refining colony or buy at a Trade Station.'
+                                : `Need ${upCost.credits} CR: sell cargo at Trade Stations or complete Planet Quests.`
+                          }
+                        </div>`
+                      : ''
+                  }`
                 : `<div class="sd-badge sage" style="justify-content:center;padding:6px;">Maximum Colony Level 3 Reached</div>`
             }
 
@@ -1333,9 +1366,10 @@ export class PlanetDockSheet {
     // Case 2: Neutral OR Defeated Raider Holdout -> Colonize
     if (planet.owner === 'neutral' || planet.defenseHp <= 0) {
       const colCost = getColonizeCost(planet);
+      const alloysHeld = getResourceCount(player.cargo, 'alloys');
       const canColonize =
         player.credits >= colCost.credits &&
-        getResourceCount(player.cargo, 'alloys') >= colCost.alloys;
+        alloysHeld >= colCost.alloys;
 
       const focusCards = FOCUS_OPTIONS.map((f) => {
         const meta = COLONY_FOCUSES[f];
@@ -1361,6 +1395,16 @@ export class PlanetDockSheet {
             ? `<div class="sd-sub" style="font-size:11px;margin-top:8px;color:#88b7c4;">After colonizing, choose a free Tech Research tree (Extraction, Ship, or Relay) on this world.</div>`
             : '';
 
+      const missingHint = !canColonize
+        ? `<div class="sd-sub" style="font-size:10px;margin-top:6px;color:#f0957f;">
+            ${
+              colCost.alloys > 0 && alloysHeld < colCost.alloys
+                ? `Need ${colCost.alloys} Refined Alloys in ship hold (${alloysHeld}/${colCost.alloys}) — smelt ores at a Refining colony or buy Alloys at a Trade Station.`
+                : `Need ${colCost.credits} CR — sell cargo at a Trade Station or claim a Planet Quest.`
+            }
+          </div>`
+        : '';
+
       return `
         ${depositsHtml}
         <div class="sd-card amber">
@@ -1373,6 +1417,7 @@ export class PlanetDockSheet {
           <button type="button" class="sd-btn primary block" id="dock-colonize" style="margin-top:10px;" ${canColonize ? '' : 'disabled'}>
             Colonize Planet (${colCost.credits} CR${colCost.alloys > 0 ? ` + ${colCost.alloys} Alloys` : ''})
           </button>
+          ${missingHint}
         </div>
       `;
     }

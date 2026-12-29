@@ -399,6 +399,7 @@ describe('SUNDRIFT Enemy & Planetary Defense Mechanics', () => {
       // Create a route from targetPlanet -> station and disrupt it with a route raider
       const station = state.stations[0];
       station.discovered = true;
+      state.unlockedTechs.push('col_logistics');
       engine.dispatch({
         type: 'create_route',
         playerId: player.id,
