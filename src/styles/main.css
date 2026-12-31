@@ -821,7 +821,7 @@ button.conquest-pill:active {
 .sd-tabs.hub-grid {
   display: grid;
   grid-auto-flow: row;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 5px;
   padding: 4px;
 }
@@ -1817,3 +1817,17 @@ button:active {
 
 
 
+
+.hud-banner-chip.caution {
+  background: rgba(232, 168, 99, 0.18);
+  border-color: rgba(232, 168, 99, 0.7);
+  color: #fce3c2;
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  animation: sd-caution-pulse 1.4s ease-in-out infinite;
+}
+@keyframes sd-caution-pulse { 50% { background: rgba(232, 168, 99, 0.32); } }
+.icon-btn.gear-btn { display: inline-flex; align-items: center; justify-content: center; }
+.sd-sys-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 10px; font-size: 13px; }
+.sd-range { flex: 1; max-width: 62%; accent-color: #e8a863; }

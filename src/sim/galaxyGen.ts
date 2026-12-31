@@ -291,6 +291,7 @@ export function createPlayerShip(
     hp: 120,
     shield: 30,
     shieldCooldown: 0,
+    ringHazardExposure: 0,
     fuel: 100,
     credits: 300,
     cargo: emptyCargo(),

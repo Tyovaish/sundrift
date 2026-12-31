@@ -31,7 +31,7 @@ const ROUTE_TECH_BADGE: Record<string, string> = {
  */
 export class TechTreeSheet {
   private container: HTMLElement | null = null;
-  private activeBranch: TechBranch = 'ring_nav';
+  private activeBranch: TechBranch = 'extraction';
   private lastSig = '';
   private lastRenderMs = 0;
 
@@ -185,7 +185,7 @@ export class TechTreeSheet {
           ${sciListHtml}
         </div>
 
-        <div class="sd-tabs" style="grid-template-columns:repeat(5,minmax(0,1fr));gap:3px;">${branchTabs}</div>
+        <div class="sd-tabs" style="grid-template-columns:repeat(3,minmax(0,1fr));gap:3px;">${branchTabs}</div>
 
         <div class="sd-sub" style="padding:0 2px;font-size:11.5px;color:${esc(activeBranchMeta.color)};">
           <strong>${esc(activeBranchMeta.name)}:</strong> ${esc(activeBranchMeta.desc)}

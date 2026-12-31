@@ -26,6 +26,60 @@ export class LoFiAudio {
   private chordIndex = 0;
   private lastLaserMs = 0;
   private muted = false;
+  private musicVol = 1;
+  private sfxVol = 1;
+  private vinylOn = true;
+  private vinylNode: GainNode | null = null;
+
+  constructor() {
+    try {
+      const raw = typeof localStorage !== 'undefined' ? localStorage.getItem('sundrift_audio_prefs_v1') : null;
+      if (raw) {
+        const p = JSON.parse(raw);
+        if (typeof p.muted === 'boolean') this.muted = p.muted;
+        if (typeof p.musicVol === 'number') this.musicVol = Math.max(0, Math.min(1, p.musicVol));
+        if (typeof p.sfxVol === 'number') this.sfxVol = Math.max(0, Math.min(1, p.sfxVol));
+        if (typeof p.vinylOn === 'boolean') this.vinylOn = p.vinylOn;
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+
+  private savePrefs(): void {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(
+          'sundrift_audio_prefs_v1',
+          JSON.stringify({ muted: this.muted, musicVol: this.musicVol, sfxVol: this.sfxVol, vinylOn: this.vinylOn }),
+        );
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+
+  getMusicVolume(): number { return this.musicVol; }
+  getSfxVolume(): number { return this.sfxVol; }
+  isVinylOn(): boolean { return this.vinylOn; }
+
+  setMusicVolume(v: number): void {
+    this.musicVol = Math.max(0, Math.min(1, v));
+    if (this.ctx && this.musicBus) this.musicBus.gain.setTargetAtTime(0.42 * this.musicVol, this.ctx.currentTime, 0.03);
+    this.savePrefs();
+  }
+
+  setSfxVolume(v: number): void {
+    this.sfxVol = Math.max(0, Math.min(1, v));
+    if (this.ctx && this.sfxBus) this.sfxBus.gain.setTargetAtTime(0.75 * this.sfxVol, this.ctx.currentTime, 0.03);
+    this.savePrefs();
+  }
+
+  setVinyl(on: boolean): void {
+    this.vinylOn = on;
+    if (this.ctx && this.vinylNode) this.vinylNode.gain.setTargetAtTime(on ? 0.24 : 0, this.ctx.currentTime, 0.05);
+    this.savePrefs();
+  }
   private disposed = false;
 
   unlock(): void {
@@ -70,7 +124,7 @@ export class LoFiAudio {
     musicFilter.connect(masterGain);
 
     const musicBus = ctx.createGain();
-    musicBus.gain.value = 0.42;
+    musicBus.gain.value = 0.42 * this.musicVol;
     musicBus.connect(musicFilter);
     this.musicBus = musicBus;
 
@@ -86,7 +140,7 @@ export class LoFiAudio {
 
     // SFX bus
     const sfxBus = ctx.createGain();
-    sfxBus.gain.value = 0.75;
+    sfxBus.gain.value = 0.75 * this.sfxVol;
     sfxBus.connect(masterGain);
     this.sfxBus = sfxBus;
 
@@ -123,7 +177,8 @@ export class LoFiAudio {
     vinylHp.frequency.value = 420;
 
     const vinylGain = ctx.createGain();
-    vinylGain.gain.value = 0.24;
+    vinylGain.gain.value = this.vinylOn ? 0.24 : 0;
+    this.vinylNode = vinylGain;
 
     vinylSource.connect(vinylHp);
     vinylHp.connect(vinylGain);
@@ -518,6 +573,7 @@ export class LoFiAudio {
 
   toggleMute(): boolean {
     this.muted = !this.muted;
+    this.savePrefs();
     if (this.ctx && this.masterGain) {
       const now = this.ctx.currentTime;
       this.masterGain.gain.setTargetAtTime(this.muted ? 0 : 0.85, now, 0.03);
@@ -553,6 +609,7 @@ export class LoFiAudio {
     this.lfoOsc = null;
     this.vinylSource = null;
     this.musicBus = null;
+    this.vinylNode = null;
     this.sfxBus = null;
     this.masterGain = null;
     this.noiseBuffer = null;

@@ -1,5 +1,7 @@
 import {
   addCargo,
+  getMaxSafeRing,
+  getRingBoundaryRadius,
   getPlayerCargoUsed,
   RAW_RESOURCES,
   RESOURCES,
@@ -159,7 +161,9 @@ function pickOpenSpacePoint(
   ring: number,
   nearPlayer?: { x: number; y: number; minDist: number; maxDist: number },
 ): { x: number; y: number } {
-  const band = RING_BANDS[ring] ?? RING_BANDS[1];
+  const safeLimit = getRingBoundaryRadius(getMaxSafeRing(state.unlockedTechs), state.worldRadius) - 60;
+  const baseBand = RING_BANDS[ring] ?? RING_BANDS[1];
+  const band = { minR: Math.min(baseBand.minR, safeLimit - 100), maxR: Math.min(baseBand.maxR, safeLimit) };
   const obstacles = [
     ...state.planets.map((p) => ({ x: p.x, y: p.y, r: p.orbitRadius + 140 })),
     ...state.stations.map((s) => ({ x: s.x, y: s.y, r: s.orbitRadius + 140 })),
@@ -175,7 +179,7 @@ function pickOpenSpacePoint(
       x = Math.round(nearPlayer.x + Math.cos(a) * d);
       y = Math.round(nearPlayer.y + Math.sin(a) * d);
       const rOrigin = Math.hypot(x, y);
-      if (rOrigin < 340 || rOrigin > state.worldRadius - 220) continue;
+      if (rOrigin < 340 || rOrigin > Math.min(state.worldRadius - 220, safeLimit)) continue;
     } else {
       const a = rng.range(0, Math.PI * 2);
       const r = rng.range(band.minR, band.maxR);
@@ -208,9 +212,10 @@ function pickEscortDestination(
   rng: SeededRng,
   preferredDifficulty?: EventDifficulty,
 ): { id: string; name: string; x: number; y: number; orbitRadius: number; dist: number } {
+  const safeLimit = getRingBoundaryRadius(getMaxSafeRing(state.unlockedTechs), state.worldRadius);
   const friendlyPorts = [
     ...state.planets
-      .filter((p) => p.discovered && p.owner !== 'bandit')
+      .filter((p) => p.discovered && p.owner !== 'bandit' && Math.hypot(p.x, p.y) <= safeLimit)
       .map((p) => ({
         id: p.id,
         name: p.name,
@@ -220,7 +225,7 @@ function pickEscortDestination(
         dist: Math.hypot(p.x - x, p.y - y),
       })),
     ...state.stations
-      .filter((s) => s.discovered)
+      .filter((s) => s.discovered && Math.hypot(s.x, s.y) <= safeLimit)
       .map((s) => ({
         id: s.id,
         name: s.name,
@@ -287,9 +292,12 @@ export function createWorldEvent(
   const playerRing = player
     ? Math.max(1, Math.min(4, Math.ceil(Math.hypot(player.x, player.y) / 950)))
     : 1;
-  const ring =
+  const maxEventRing = Math.max(1, Math.min(4, getMaxSafeRing(state.unlockedTechs)));
+  const ring = Math.min(
+    maxEventRing,
     options?.ring ??
-    Math.max(1, Math.min(4, playerRing + (rng.next() < 0.25 ? 1 : 0)));
+      Math.max(1, Math.min(4, playerRing + (rng.next() < 0.25 ? 1 : 0))),
+  );
   const kind = options?.kind ?? pickEventKind(state, rng);
   const pos = pickOpenSpacePoint(state, rng, ring, options?.nearPlayer);
 

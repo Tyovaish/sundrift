@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import {
   BIOME_PALETTES,
   getMaxSafeRing,
+  getRingBoundaryRadius,
+  RING_HAZARD_GRACE_DEPTH,
   getPlayerCargoUsed,
   RARITY_META,
   RESOURCES,
@@ -636,50 +638,63 @@ export class SceneRenderer {
         disposeObjectTree(child);
       }
 
-      // Compute average radial distance for rings 1..4 from planets
-      const sums = [0, 0, 0, 0];
-      const counts = [0, 0, 0, 0];
-      for (const p of state.planets) {
-        if (p.ring >= 1 && p.ring <= 4) {
-          sums[p.ring - 1] += Math.hypot(p.x, p.y);
-          counts[p.ring - 1] += 1;
+      for (let b = 1; b <= 3; b++) {
+        const radius = getRingBoundaryRadius(b, state.worldRadius);
+        const mk = (r: number, dash: number, gap: number, role: string) => {
+          const mat = new THREE.LineDashedMaterial({
+            color: 0x3b445e, dashSize: dash, gapSize: gap, transparent: true, opacity: 0.4, depthWrite: false,
+          });
+          const loop = new THREE.LineLoop(makeCircleLoopGeometry(r, 160), mat);
+          loop.userData = { boundary: b, role };
+          loop.computeLineDistances();
+          loop.position.z = -20;
+          this.ringGuidesGroup.add(loop);
+        };
+        mk(radius, 32, 26, 'edge');
+        mk(radius + RING_HAZARD_GRACE_DEPTH, 14, 22, 'outer');
+        const band = new THREE.Mesh(
+          new THREE.RingGeometry(radius, radius + RING_HAZARD_GRACE_DEPTH, 160),
+          new THREE.MeshBasicMaterial({ color: 0xf0957f, transparent: true, opacity: 0.1, depthWrite: false, side: THREE.DoubleSide }),
+        );
+        band.userData = { boundary: b, role: 'band' };
+        band.position.z = -22;
+        this.ringGuidesGroup.add(band);
+        const tickPts: number[] = [];
+        for (let i = 0; i < 48; i++) {
+          const ang = (i / 48) * Math.PI * 2;
+          const c = Math.cos(ang), sn = Math.sin(ang);
+          tickPts.push(c * (radius - 36), sn * (radius - 36), 0, c * (radius + 36), sn * (radius + 36), 0);
         }
-      }
-
-      const fallbackFracs = [0.23, 0.46, 0.69, 0.91];
-      for (let rIdx = 0; rIdx < 4; rIdx++) {
-        const radius =
-          counts[rIdx] > 0
-            ? sums[rIdx] / counts[rIdx]
-            : state.worldRadius * fallbackFracs[rIdx];
-        const geo = makeCircleLoopGeometry(radius, 128);
-        const mat = new THREE.LineDashedMaterial({
-          color: 0x3b445e,
-          dashSize: 32,
-          gapSize: 26,
-          transparent: true,
-          opacity: 0.42,
-          depthWrite: false,
-        });
-        const loop = new THREE.LineLoop(geo, mat);
-        loop.userData.ringNumber = rIdx + 1;
-        loop.computeLineDistances();
-        loop.position.z = -20;
-        this.ringGuidesGroup.add(loop);
+        const tg = new THREE.BufferGeometry();
+        tg.setAttribute('position', new THREE.Float32BufferAttribute(tickPts, 3));
+        const ticks = new THREE.LineSegments(
+          tg,
+          new THREE.LineBasicMaterial({ color: 0xf0957f, transparent: true, opacity: 0.5, depthWrite: false }),
+        );
+        ticks.userData = { boundary: b, role: 'ticks' };
+        ticks.position.z = -19;
+        this.ringGuidesGroup.add(ticks);
       }
     }
 
     const maxSafeRing = getMaxSafeRing(state.unlockedTechs);
+    const pulse = 0.5 + 0.5 * Math.sin(state.elapsed * 3);
     for (const child of this.ringGuidesGroup.children) {
-      const ringNum = (child.userData?.ringNumber as number | undefined) ?? 1;
-      const mat = (child as THREE.LineLoop).material as THREE.LineDashedMaterial;
-      if (!mat) continue;
-      if (ringNum > maxSafeRing) {
+      const b = (child.userData?.boundary as number | undefined) ?? 1;
+      const role = child.userData?.role as string;
+      const locked = b >= maxSafeRing;
+      const obj = child as THREE.Mesh | THREE.Line;
+      const mat = obj.material as THREE.Material & { color: THREE.Color; opacity: number };
+      if (role === 'edge') {
+        mat.color.setHex(locked ? 0xf0957f : 0x3b445e);
+        mat.opacity = locked ? 0.75 + 0.2 * pulse : 0.4;
+      } else if (role === 'outer') {
+        child.visible = locked;
         mat.color.setHex(0xd46b54);
-        mat.opacity = 0.5;
-      } else {
-        mat.color.setHex(0x3b445e);
-        mat.opacity = 0.4;
+        mat.opacity = 0.45;
+      } else if (role === 'band' || role === 'ticks') {
+        child.visible = locked;
+        mat.opacity = role === 'band' ? 0.07 + 0.09 * pulse : 0.35 + 0.25 * pulse;
       }
     }
 

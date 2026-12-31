@@ -280,45 +280,31 @@ export const HARVEST_SLOTS_BY_TIER: Record<number, number> = {
 export const FOCUS_SWITCH_BASE_COST = 150; // total = 150 + ring * 75 CR, resets colonyTier to 1
 
 export const TECH_BRANCH_ORDER: TechBranch[] = [
-  'ring_nav',
-  'ship_energy',
-  'ship_slots',
-  'colony',
-  'relay',
+  'extraction',
+  'ship',
+  'exploration',
 ];
 
 export const TECH_BRANCH_META: Record<
   TechBranch,
   { name: string; short: string; desc: string; color: string }
 > = {
-  ring_nav: {
-    name: 'Frontier Rings',
-    short: 'Rings',
-    desc: 'Shielding drives required to safely enter Rings 2, 3, and 4 without continuous shield & hull damage.',
-    color: '#d46b54',
-  },
-  ship_energy: {
-    name: 'Ship Energy',
-    short: 'Energy',
-    desc: 'Expands reactor energy capacity and hyper-fuel tanks for heavier weapon & module loadouts.',
-    color: '#e8a863',
-  },
-  ship_slots: {
-    name: 'Ship Slots',
-    short: 'Slots',
-    desc: 'Unlocks additional weapon hardpoints, cargo bays, and utility mounts on your ship frame.',
-    color: '#b88cd8',
-  },
-  colony: {
-    name: 'Colony & Industry',
-    short: 'Colony',
-    desc: 'Boosts harvesting rate/sec, automated trade routes, orbital defenses, refining, and manufacturing.',
+  extraction: {
+    name: 'Extraction',
+    short: 'Extraction',
+    desc: 'Boosts colony harvesting rate/sec, automated trade routes, orbital defenses, refining, and manufacturing.',
     color: '#7ea88e',
   },
-  relay: {
-    name: 'Sensors & Relays',
-    short: 'Relay',
-    desc: 'Expands sensors, upgrades probes, unlocks Subspace Relay warping, faster convoys, and stealth.',
+  ship: {
+    name: 'Ship',
+    short: 'Ship',
+    desc: 'Expands reactor energy capacity, hyper-fuel tanks, weapon hardpoints, cargo bays, and utility mounts.',
+    color: '#e8a863',
+  },
+  exploration: {
+    name: 'Exploration',
+    short: 'Exploration',
+    desc: 'Unlocks outer ring radiation shielding, deep-space sensors, upgraded probes, Subspace Relays, convoys, and stealth.',
     color: '#88b7c4',
   },
 };
@@ -575,10 +561,10 @@ export const BIOME_PALETTES: Record<
 };
 
 export const TECH_TREE: TechNodeDef[] = [
-  // Frontier Rings Branch
+  // Exploration Branch (Ring Shielding, Sensors, Probes, Relays, Convoys, Stealth)
   {
     id: 'ring_2_drive',
-    branch: 'ring_nav',
+    branch: 'exploration',
     name: 'Ring 2 Radiation Shielding',
     description: 'Shields your ship against Ring 2 frontier radiation so you can safely cross into Ring 2.',
     costRelics: 2,
@@ -587,7 +573,7 @@ export const TECH_TREE: TechNodeDef[] = [
   },
   {
     id: 'ring_3_drive',
-    branch: 'ring_nav',
+    branch: 'exploration',
     name: 'Ring 3 Deep-Drift Shielding',
     description: 'Reinforces hull & shield resonance to safely operate inside Ring 3 deep frontier space.',
     costRelics: 5,
@@ -596,7 +582,7 @@ export const TECH_TREE: TechNodeDef[] = [
   },
   {
     id: 'ring_4_drive',
-    branch: 'ring_nav',
+    branch: 'exploration',
     name: 'Ring 4 Outer Rim Shielding',
     description: 'Full spectrum frontier shielding required to enter Ring 4 without continuous shield & hull damage.',
     costRelics: 9,
@@ -604,10 +590,10 @@ export const TECH_TREE: TechNodeDef[] = [
     tier: 3,
   },
 
-  // Ship Energy Branch
+  // Ship Branch (Energy Cores, Hyper-Fuel, Weapon/Cargo/Utility Slots)
   {
     id: 'energy_core_1',
-    branch: 'ship_energy',
+    branch: 'ship',
     name: 'Auxiliary Reactor Cells',
     description: '+5 Max Ship Energy for heavier weapons and utility modules.',
     costRelics: 2,
@@ -616,7 +602,7 @@ export const TECH_TREE: TechNodeDef[] = [
   },
   {
     id: 'ship_hyperfuel',
-    branch: 'ship_energy',
+    branch: 'ship',
     name: 'Hyper-Fuel Refining',
     description: '+40% Hyper-Fuel capacity and +45% fuel regeneration rate.',
     costRelics: 3,
@@ -625,7 +611,7 @@ export const TECH_TREE: TechNodeDef[] = [
   },
   {
     id: 'energy_core_2',
-    branch: 'ship_energy',
+    branch: 'ship',
     name: 'Plasma Conduit Grid',
     description: '+7 Max Ship Energy to sustain multi-weapon & high-tier loadouts.',
     costRelics: 5,
@@ -634,18 +620,16 @@ export const TECH_TREE: TechNodeDef[] = [
   },
   {
     id: 'energy_core_3',
-    branch: 'ship_energy',
+    branch: 'ship',
     name: 'Quantum Fusion Core',
     description: '+10 Max Ship Energy for full Relic-grade ship configurations.',
     costRelics: 9,
     requires: ['energy_core_2'],
     tier: 3,
   },
-
-  // Ship Slots Branch
   {
     id: 'ship_twin_guns',
-    branch: 'ship_slots',
+    branch: 'ship',
     name: 'Twin Weapon Hardpoint',
     description: 'Unlocks a 2nd Weapon hardpoint on your ship frame.',
     costRelics: 2,
@@ -654,7 +638,7 @@ export const TECH_TREE: TechNodeDef[] = [
   },
   {
     id: 'ship_storage_bay',
-    branch: 'ship_slots',
+    branch: 'ship',
     name: 'Secondary Cargo Bay',
     description: 'Unlocks a 2nd Storage slot for expanded hauling and loot capacity.',
     costRelics: 4,
@@ -663,7 +647,7 @@ export const TECH_TREE: TechNodeDef[] = [
   },
   {
     id: 'ship_utility_bay',
-    branch: 'ship_slots',
+    branch: 'ship',
     name: 'Secondary Utility Mount',
     description: 'Unlocks a 2nd Utility slot for scanners, stealth emitters, or harvesters.',
     costRelics: 4,
@@ -672,7 +656,7 @@ export const TECH_TREE: TechNodeDef[] = [
   },
   {
     id: 'ship_tri_guns',
-    branch: 'ship_slots',
+    branch: 'ship',
     name: 'Tri-Weapon Hardpoint',
     description: 'Unlocks a 3rd Weapon hardpoint for maximum broadside firepower.',
     costRelics: 9,
@@ -680,10 +664,10 @@ export const TECH_TREE: TechNodeDef[] = [
     tier: 3,
   },
 
-  // Colony & Industry Branch
+  // Extraction Branch (Harvesting, Logistics, Defenses, Refining, Manufacturing)
   {
     id: 'col_drills',
-    branch: 'colony',
+    branch: 'extraction',
     name: 'Deep Core Harvesters',
     description: '+35% colony harvesting resources/sec and ship extraction speed.',
     costRelics: 2,
@@ -692,7 +676,7 @@ export const TECH_TREE: TechNodeDef[] = [
   },
   {
     id: 'col_logistics',
-    branch: 'colony',
+    branch: 'extraction',
     name: 'Automated Logistics',
     description: 'Unlocks Automated Trade Routes (+3 maximum active trade routes).',
     costRelics: 3,
@@ -701,7 +685,7 @@ export const TECH_TREE: TechNodeDef[] = [
   },
   {
     id: 'col_freight_grid',
-    branch: 'colony',
+    branch: 'extraction',
     name: 'Sector Freight Grid',
     description: '+2 maximum active trade routes for multi-colony supply chains.',
     costRelics: 5,
@@ -710,7 +694,7 @@ export const TECH_TREE: TechNodeDef[] = [
   },
   {
     id: 'col_defense',
-    branch: 'colony',
+    branch: 'extraction',
     name: 'Orbital Defense Grid',
     description: 'Colonies gain +60% defense HP, stronger turrets, and tougher defense ships.',
     costRelics: 5,
@@ -719,7 +703,7 @@ export const TECH_TREE: TechNodeDef[] = [
   },
   {
     id: 'col_refining',
-    branch: 'colony',
+    branch: 'extraction',
     name: 'Catalytic Refineries',
     description: '+40% Refining alloy output, faster Quantum Relic synthesis, and +2 max active trade routes.',
     costRelics: 7,
@@ -728,7 +712,7 @@ export const TECH_TREE: TechNodeDef[] = [
   },
   {
     id: 'col_manufacturing',
-    branch: 'colony',
+    branch: 'extraction',
     name: 'Precision Manufacturing',
     description: 'Manufacturing crates gain +10% bonus rarity odds and +25% vault capacity.',
     costRelics: 9,
@@ -736,10 +720,10 @@ export const TECH_TREE: TechNodeDef[] = [
     tier: 3,
   },
 
-  // Sensors & Relays Branch
+  // Exploration Branch (Sensors, Probes, Relays, Convoys, Stealth)
   {
     id: 'rel_sensors',
-    branch: 'relay',
+    branch: 'exploration',
     name: 'Deep Space Sensors',
     description: '+65% Fog-of-War reveal radius around your ship and colonies.',
     costRelics: 2,
@@ -748,7 +732,7 @@ export const TECH_TREE: TechNodeDef[] = [
   },
   {
     id: 'ship_probes',
-    branch: 'relay',
+    branch: 'exploration',
     name: 'Multi-Spectrum Probes',
     description: 'Probing reveals wider fog and recovers +1 Quantum Relic per surveyed world.',
     costRelics: 4,
@@ -757,7 +741,7 @@ export const TECH_TREE: TechNodeDef[] = [
   },
   {
     id: 'rel_network',
-    branch: 'relay',
+    branch: 'exploration',
     name: 'Subspace Relay Network',
     description: 'Allows building Relay Beacons at colonies to fast-travel across space.',
     costRelics: 4,
@@ -766,7 +750,7 @@ export const TECH_TREE: TechNodeDef[] = [
   },
   {
     id: 'rel_convoys',
-    branch: 'relay',
+    branch: 'exploration',
     name: 'Long-Haul Convoys',
     description: '+50% courier speed, +25% supply-chain route yield, and +3 max active trade routes.',
     costRelics: 7,
@@ -775,7 +759,7 @@ export const TECH_TREE: TechNodeDef[] = [
   },
   {
     id: 'rel_stealth',
-    branch: 'relay',
+    branch: 'exploration',
     name: 'Stealth Transponders',
     description: '-50% Bandit/Mercenary ambush chance & +15% Contraband value.',
     costRelics: 8,
@@ -784,12 +768,31 @@ export const TECH_TREE: TechNodeDef[] = [
   },
 ];
 
+export const RING_BOUNDARY_RADII = [
+  WORLD_RADIUS * 0.25,
+  WORLD_RADIUS * 0.5,
+  WORLD_RADIUS * 0.75,
+  WORLD_RADIUS,
+] as const;
+
+export const RING_HAZARD_APPROACH_DIST = 140;
+export const RING_HAZARD_GRACE_DEPTH = 120;
+export const RING_HAZARD_GRACE_SECONDS = 1.5;
+
 export const RING_REQUIRED_TECH: Record<number, string | null> = {
   1: null,
   2: 'ring_2_drive',
   3: 'ring_3_drive',
   4: 'ring_4_drive',
 };
+
+export function getRingBoundaryRadius(
+  ring: number,
+  worldRadius = WORLD_RADIUS,
+): number {
+  const clamped = Math.max(1, Math.min(4, Math.round(ring)));
+  return worldRadius * 0.25 * clamped;
+}
 
 export function getRingAtPosition(
   x: number,

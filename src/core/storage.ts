@@ -94,6 +94,9 @@ function migrateGameState(raw: GameState): GameState | null {
     if (typeof player.sellAccumulator !== 'number') {
       player.sellAccumulator = 0;
     }
+    if (typeof player.ringHazardExposure !== 'number') {
+      player.ringHazardExposure = 0;
+    }
   }
 
   for (const planet of state.planets) {

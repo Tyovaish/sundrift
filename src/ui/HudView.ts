@@ -1,4 +1,6 @@
 import {
+  getRingBoundaryRadius,
+  RING_HAZARD_APPROACH_DIST,
   COLONY_FOCUSES,
   createPlayerFaction,
   EVENT_DIFFICULTY_META,
@@ -202,7 +204,7 @@ export function computeTrackedOffscreenEnemies(
   return offscreenTracked.sort((a, b) => a.dist - b.dist).slice(0, maxIndicators);
 }
 
-export type SheetId = 'map' | 'dock';
+export type SheetId = 'map' | 'dock' | 'system';
 
 export interface HudCallbacks {
   onOpenSheet?: (sheet: SheetId, target?: string) => void;
@@ -542,9 +544,9 @@ export class HudView {
   private readonly modalOverlay = document.getElementById('modal-overlay');
   private readonly modalCard = document.getElementById('modal-card');
 
-  private readonly btnAudio = document.getElementById('btn-audio');
-  private readonly btnMenu = document.getElementById('btn-menu');
+  private readonly btnMenu = document.getElementById('btn-system');
 
+  private destroyed = false;
   private lastHullPct = -1;
   private lastShieldPct = -1;
   private lastShieldText = '';
@@ -588,10 +590,16 @@ export class HudView {
     this.bindEvents();
   }
 
-  syncAudioButton(enabled: boolean): void {
-    if (!this.btnAudio) return;
-    this.btnAudio.textContent = enabled ? '♪' : '♪̸';
-    this.btnAudio.style.opacity = enabled ? '1' : '0.55';
+  /** Detach all persistent-DOM listeners so a stale HudView can never react to clicks. */
+  destroy(): void {
+    this.destroyed = true;
+    const els: (HTMLElement | null)[] = [
+      this.btnConquestPill, this.btnPrimary, this.orbitPill, this.btnSecondary,
+      this.btnDeposit, this.bannerStack, this.btnMenu,
+    ];
+    for (const el of els) {
+      if (el && el.parentNode) el.replaceWith(el.cloneNode(true));
+    }
   }
 
   getUnseenInventoryCount(state: GameState): number {
@@ -693,6 +701,7 @@ export class HudView {
     });
 
     this.bannerStack?.addEventListener('click', (ev) => {
+      if (this.destroyed) return;
       const dismissBtn = (ev.target as HTMLElement | null)?.closest<HTMLElement>(
         '[data-dismiss-raid]',
       );
@@ -754,8 +763,10 @@ export class HudView {
           this.callbacks.onOpenSheet?.('map', 'routes');
         } else if (action === 'open_tech') {
           this.callbacks.onOpenSheet?.('map', 'tech');
+        } else if (action === 'waypoint') {
+          // no state yet: ignore rather than opening the hub
         } else if (action === 'open_events') {
-          this.callbacks.onOpenSheet?.('map', 'events');
+          this.callbacks.onOpenSheet?.('map', 'starmap');
         } else {
           this.callbacks.onOpenSheet?.('map', 'starmap');
         }
@@ -772,15 +783,6 @@ export class HudView {
         this.callbacks.onOpenSheet?.(sheet, subTarget);
       }
     });
-
-    if (this.callbacks.onToggleAudio && this.btnAudio) {
-      this.btnAudio.addEventListener('click', () => {
-        const enabled = this.callbacks.onToggleAudio?.();
-        if (enabled !== undefined) {
-          this.syncAudioButton(enabled);
-        }
-      });
-    }
 
     if (this.callbacks.onOpenMenu && this.btnMenu) {
       this.btnMenu.addEventListener('click', () => {
@@ -1000,6 +1002,12 @@ export class HudView {
     const currentRing = getRingAtPosition(player.x, player.y);
     const maxSafeRing = getMaxSafeRing(state.unlockedTechs);
     const inRingHazard = currentRing > maxSafeRing;
+    const boundaryR = getRingBoundaryRadius(maxSafeRing, state.worldRadius);
+    const rFromOrigin = Math.hypot(player.x, player.y);
+    const toBoundary = boundaryR - rFromOrigin;
+    const nearBoundary =
+      !inRingHazard && maxSafeRing < 4 && toBoundary > 0 && toBoundary <= RING_HAZARD_APPROACH_DIST;
+    const overBoundary = inRingHazard ? Math.max(0, rFromOrigin - boundaryR) : 0;
     const hazardTechId = inRingHazard ? getRequiredRingTech(currentRing) : null;
     const hazardTechName = hazardTechId
       ? (TECH_TREE.find((t) => t.id === hazardTechId)?.name ?? `Ring ${currentRing} Shielding`)
@@ -1049,7 +1057,7 @@ export class HudView {
           ? `d:${activeDirective.id}:${activeDirective.headline}:${activeDirective.ctaLabel}:${this.pinnedDirective ? 1 : 0}`
           : 'none';
 
-    const sig = `${inRingHazard ? `haz:${currentRing}` : 'safe'}||${visibleRaids.map((r) => r.id).join(',')}||${dirSig}`;
+    const sig = `${inRingHazard ? `haz:${currentRing}:${overBoundary > 120 ? 'deep' : 'grace'}` : nearBoundary ? `near:${Math.round(toBoundary / 20)}` : 'safe'}||${visibleRaids.map((r) => r.id).join(',')}||${dirSig}`;
     if (sig === this.lastBannerSig) return;
     this.lastBannerSig = sig;
 
@@ -1059,10 +1067,19 @@ export class HudView {
       chips.push(
         `<div class="hud-banner-chip hazard" role="alert" data-banner-sheet="map" data-banner-target="tech">` +
           `<div style="display:flex;align-items:center;gap:6px;min-width:0;flex:1;overflow:hidden;">` +
-            `<span style="flex-shrink:0;">☢ RING ${currentRing} HAZARD</span>` +
-            `<span style="font-size:10px;opacity:0.92;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Need ${esc(hazardTechName)}</span>` +
+            `<span style="flex-shrink:0;">☢ ${overBoundary > 120 ? 'TAKING DAMAGE' : 'TURN BACK'} · RING ${currentRing}</span>` +
+            `<span style="font-size:10px;opacity:0.92;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${overBoundary > 120 ? 'Fly back inward' : `Need ${esc(hazardTechName)}`}</span>` +
           `</div>` +
           `<span style="font-size:10px;flex-shrink:0;">TECH ▸</span>` +
+        `</div>`,
+      );
+    }
+
+    if (nearBoundary) {
+      chips.push(
+        `<div class="hud-banner-chip caution" role="status">` +
+          `<span>⚠ RING EDGE · ${Math.round(toBoundary)}m</span>` +
+          `<span style="font-size:10px;opacity:0.92;">Needs ${esc(getRequiredRingTech(maxSafeRing + 1) ? (TECH_TREE.find((t) => t.id === getRequiredRingTech(maxSafeRing + 1))?.name ?? 'Ring Drive') : 'Ring Drive')}</span>` +
         `</div>`,
       );
     }
@@ -1875,7 +1892,6 @@ export class HudView {
       const px = clamp(cx + ux * t, padX, w - padX);
       const py = clamp(cy + screenUy * t, padTop, h - padBottom);
       const distLabel = dist >= 1000 ? `${(dist / 1000).toFixed(1)}k` : `${Math.round(dist)}`;
-      const shortName = item.label.length > 14 ? `${item.label.slice(0, 13)}…` : item.label;
       const deg = (Math.atan2(screenUy, ux) * 180) / Math.PI;
 
       const arrowEl = el.firstElementChild as HTMLElement | null;
@@ -1884,7 +1900,7 @@ export class HudView {
         arrowEl.style.transform = `rotate(${deg.toFixed(1)}deg)`;
       }
       if (textEl) {
-        textEl.textContent = `${item.glyph} ${shortName} ${distLabel}`;
+        textEl.textContent = `${item.glyph} ${distLabel}`;
       }
       el.style.transform = `translate3d(${Math.round(px)}px, ${Math.round(py)}px, 0) translate(-50%, -50%)`;
     }
@@ -1990,7 +2006,7 @@ export class HudView {
       2,
     );
 
-    const pPadX = 82;
+    const pPadX = 46;
     const pPadTop = padTop;
     const pPadBottom = 114;
     const pMaxRight = w - pPadX - cx;
@@ -1999,7 +2015,7 @@ export class HudView {
     const pMaxUp = Math.max(24, cy - pPadTop);
     const pf = state.playerFaction;
 
-    for (const { planet, dx, dy, dist, isHeadingToward, showName } of approachingPlanets) {
+    for (const { planet, dx, dy, dist, isHeadingToward } of approachingPlanets) {
       const key = `approach-${planet.id}`;
       activeKeys.add(key);
 
@@ -2045,9 +2061,6 @@ export class HudView {
       const py = clamp(cy + screenUy * t, pPadTop, h - pPadBottom);
       const deg = (Math.atan2(screenUy, ux) * 180) / Math.PI;
       const distLabel = dist >= 1000 ? `${(dist / 1000).toFixed(1)}k` : `${Math.round(dist)}`;
-      const shortName =
-        planet.name.length > 10 ? `${planet.name.slice(0, 9)}…` : planet.name;
-
       const allianceHtml =
         planet.owner === 'player'
           ? getFactionIconSvg(pf.iconId, pf.color, 11)
@@ -2056,16 +2069,7 @@ export class HudView {
             : `<span style="color:#a9b0c2;">○</span>`;
 
       let roleHtml = '';
-      if (showName) {
-        if (planet.owner === 'player') {
-          const focusMeta = COLONY_FOCUSES[planet.focus];
-          roleHtml = `<span class="sd-planet-approach-role" style="color:${esc(focusMeta.color)};">${getColonyFocusIconSvg(planet.focus, 10)}<span>${esc(focusMeta.short)}</span></span>`;
-        } else if (planet.owner === 'bandit') {
-          roleHtml = `<span class="sd-planet-approach-role" style="color:#f0957f;">Raider</span>`;
-        } else {
-          roleHtml = `<span class="sd-planet-approach-role" style="color:#a9b0c2;">${planet.probed ? 'Neutral' : 'Frontier'}</span>`;
-        }
-      } else if (planet.owner === 'player') {
+      if (planet.owner === 'player') {
         const focusMeta = COLONY_FOCUSES[planet.focus];
         roleHtml = `<span style="display:inline-flex;align-items:center;color:${esc(focusMeta.color)};">${getColonyFocusIconSvg(planet.focus, 11)}</span>`;
       }
@@ -2076,8 +2080,8 @@ export class HudView {
         el.style.borderColor = '';
       }
 
-      const nameHtml = showName ? `<span>${esc(shortName)}</span>` : '';
-      const contentSig = `${planet.owner}:${planet.focus}:${planet.probed ? 1 : 0}:${showName ? shortName : 'compact'}:${distLabel}`;
+      const nameHtml = '';
+      const contentSig = `${planet.owner}:${planet.focus}:${planet.probed ? 1 : 0}:compact:${distLabel}`;
       const arrowEl = el.firstElementChild as HTMLElement | null;
       const bodyEl = el.lastElementChild as HTMLElement | null;
       if (arrowEl) {

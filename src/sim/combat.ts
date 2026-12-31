@@ -4,6 +4,9 @@ import {
   emptyCargo,
   getCargoUsed,
   getMaxSafeRing,
+  getRingBoundaryRadius,
+  RING_HAZARD_GRACE_DEPTH,
+  RING_HAZARD_GRACE_SECONDS,
   getPlayerCargoUsed,
   getRingAtPosition,
   listCargoEntries,
@@ -1130,9 +1133,14 @@ export function tickCombat(
     // Ring Hazard: entering a frontier ring beyond unlocked shielding damages shield first, then hull
     const currentRing = getRingAtPosition(player.x, player.y);
     const maxSafeRing = getMaxSafeRing(state.unlockedTechs);
-    if (currentRing > maxSafeRing) {
+    const penetration = Math.hypot(player.x, player.y) - getRingBoundaryRadius(maxSafeRing, state.worldRadius);
+    if (currentRing <= maxSafeRing || penetration <= 0) {
+      player.ringHazardExposure = 0;
+    } else {
+      player.ringHazardExposure = (player.ringHazardExposure ?? 0) + dt;
+      const inGrace = penetration <= RING_HAZARD_GRACE_DEPTH && player.ringHazardExposure < RING_HAZARD_GRACE_SECONDS;
       const tierExcess = currentRing - maxSafeRing;
-      const hazardDps = 14 + tierExcess * 12;
+      const hazardDps = inGrace ? 4 : 14 + tierExcess * 12;
       player.shieldCooldown = Math.max(player.shieldCooldown, 3.0);
       let rem = hazardDps * dt;
       if (player.shield > 0) {
@@ -1140,7 +1148,16 @@ export function tickCombat(
         player.shield -= absorbed;
         rem -= absorbed;
       }
-      if (rem > 0) {
+      if (inGrace) {
+        const nx = player.x / Math.hypot(player.x, player.y);
+        const ny = player.y / Math.hypot(player.x, player.y);
+        const outward = player.vx * nx + player.vy * ny;
+        if (outward > 60) {
+          const cut = (outward - 60) * Math.min(1, 4 * dt);
+          player.vx -= cut * nx;
+          player.vy -= cut * ny;
+        }
+      } else if (rem > 0) {
         player.hp -= rem;
       }
       if (player.hp <= 0) {

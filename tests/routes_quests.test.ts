@@ -535,7 +535,7 @@ describe('SUNDRIFT V4 Routes, Colonies, Tech & Victory', () => {
         const bannerEv = events.find((ev) => ev.researchCompleted?.techId === techId);
         expect(bannerEv).toBeDefined();
         expect(bannerEv?.suppressToast).toBe(true);
-        expect(bannerEv?.researchCompleted?.branch).toBe('relay');
+        expect(bannerEv?.researchCompleted?.branch).toBe('exploration');
         if (bannerEv?.researchCompleted) {
           completedBannerTechIds.push(bannerEv.researchCompleted.techId);
         }

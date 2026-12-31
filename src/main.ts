@@ -13,6 +13,7 @@ import { getRouteCourierPos } from './sim/routes';
 import { HudView, type SheetId } from './ui/HudView';
 import { PlanetDockSheet } from './ui/PlanetDockSheet';
 import { StarMapSheet, type MapTab } from './ui/StarMapSheet';
+import { SystemSheet } from './ui/SystemSheet';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt(): Promise<void>;
@@ -22,6 +23,7 @@ interface BeforeInstallPromptEvent extends Event {
 const SHEET_TITLES: Record<SheetId, string> = {
   map: 'Command Hub',
   dock: 'Port & Colony Control',
+  system: 'System',
 };
 
 function distPointToSegment(
@@ -51,6 +53,7 @@ class SundriftApp {
   private hud!: HudView;
   private starMapSheet!: StarMapSheet;
   private planetDockSheet!: PlanetDockSheet;
+  private systemSheet!: SystemSheet;
 
   private activeSheet: SheetId | null = null;
   private dockLocationId: string | null = null;
@@ -104,7 +107,7 @@ class SundriftApp {
           if (this.activeSheet) {
             this.closeSheet();
           } else {
-            this.openSheet('map', 'system');
+            this.openSheet('system');
           }
           return;
         }
@@ -196,8 +199,7 @@ class SundriftApp {
           action === 'map' ||
           action === 'ship' ||
           action === 'routes' ||
-          action === 'tech' ||
-          action === 'events'
+          action === 'tech'
         ) {
           const targetTab: MapTab = action === 'map' ? 'starmap' : action;
           if (
@@ -226,7 +228,6 @@ class SundriftApp {
     this.audio.unlock();
     const muted = this.audio.toggleMute();
     const enabled = !muted;
-    this.hud.syncAudioButton(enabled);
     return enabled;
   }
 
@@ -243,14 +244,14 @@ class SundriftApp {
 
   private bindTransportAndViews(transport: LocalTransport): void {
     this.unsubscribeTransport?.();
+    this.hud?.destroy();
     this.transport = transport;
 
     this.hud = new HudView(this.transport, {
       onOpenSheet: (sheet, target) => this.openSheet(sheet, target),
       onToggleAudio: () => this.toggleAudio(),
-      onOpenMenu: () => this.openSheet('map', 'system'),
+      onOpenMenu: () => this.openSheet('system'),
     });
-    this.hud.syncAudioButton(!this.audio.isMuted());
 
     this.starMapSheet = new StarMapSheet(this.transport, {
       onClose: () => this.closeSheet(),
@@ -262,20 +263,20 @@ class SundriftApp {
       onUntrackDirective: () => this.hud.untrackDirective(),
       getUnseenShipItemCount: () => this.hud.getUnseenInventoryCount(this.transport.getState()),
       onViewShip: () => this.hud.markShipInventoryViewed(this.transport.getState()),
+    });
+    this.planetDockSheet = new PlanetDockSheet(this.transport);
+    this.systemSheet = new SystemSheet(this.audio, {
+      onClose: () => this.closeSheet(),
       onSaveCampaign: () => this.saveCurrentCampaign(),
       onNewCampaign: () => this.showStartScreen(),
       onToggleAudio: () => this.toggleAudio(),
-      isAudioEnabled: () => !this.audio.isMuted(),
       canInstallPwa: () => this.deferredPwaPrompt !== null,
       onInstallPwa: () => {
         void this.triggerPwaInstall();
       },
       modeLabel:
-        this.transport.mode === 'local'
-          ? 'Local Sector'
-          : 'Multiplayer Sector',
+        this.transport.mode === 'local' ? 'Local Sector' : 'Multiplayer Sector',
     });
-    this.planetDockSheet = new PlanetDockSheet(this.transport);
 
     this.unsubscribeTransport = this.transport.subscribe((state, events) => {
       this.handleSimEvents(events);
@@ -437,9 +438,7 @@ class SundriftApp {
         target === 'starmap' ||
         target === 'ship' ||
         target === 'routes' ||
-        target === 'tech' ||
-        target === 'events' ||
-        target === 'system'
+        target === 'tech'
       ) {
         this.starMapSheet.setActiveTab(target);
       }
@@ -473,6 +472,9 @@ class SundriftApp {
       case 'dock':
         this.planetDockSheet.destroy();
         break;
+      case 'system':
+        this.systemSheet.destroy();
+        break;
       default:
         break;
     }
@@ -496,6 +498,9 @@ class SundriftApp {
         if (this.dockLocationId) {
           this.planetDockSheet.render(this.sheetBody, state, this.dockLocationId);
         }
+        break;
+      case 'system':
+        this.systemSheet.render(this.sheetBody, state);
         break;
       default:
         break;

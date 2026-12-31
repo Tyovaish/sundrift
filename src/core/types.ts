@@ -160,6 +160,7 @@ export interface PlayerShip {
   sellingStationId: string | null;
   sellAccumulator: number;
   mercenaryHeat: number; // 0..1 elevated by manual colony cargo pickups on undefended worlds
+  ringHazardExposure?: number; // seconds continuously spent inside an unshielded ring
   alive: boolean;
   respawnTimer: number;
   lastDeathLostCargo: CargoManifest | null;
@@ -417,12 +418,7 @@ export interface WorldEvent {
   rewardResources?: Array<{ id: ResourceId; quality?: ResourceQuality; amount: number }>;
 }
 
-export type TechBranch =
-  | 'ring_nav'
-  | 'ship_energy'
-  | 'ship_slots'
-  | 'colony'
-  | 'relay';
+export type TechBranch = 'extraction' | 'ship' | 'exploration';
 
 export interface TechNodeDef {
   id: string;

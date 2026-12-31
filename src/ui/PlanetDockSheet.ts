@@ -102,7 +102,7 @@ export class PlanetDockSheet {
   private activeTab: DockTab = 'trade';
   private selectedFocus: ColonyFocus = 'harvesting';
   private pendingFocusSwitch: ColonyFocus | null = null;
-  private selectedScienceBranch: TechBranch = 'ring_nav';
+  private selectedScienceBranch: TechBranch = 'extraction';
   private pendingTechSwitchId: string | null = null;
   private selectedMfgQuality: ResourceQuality = 'low';
   private selectedStationQuality: ResourceQuality = 'normal';
@@ -496,7 +496,7 @@ export class PlanetDockSheet {
     return `
       ${activeCardHtml}
       <div class="sd-card" style="padding:10px 11px;border-color:${esc(branchMeta.color)}66;">
-        <div class="sd-tabs" style="grid-template-columns:repeat(5,minmax(0,1fr));gap:3px;margin-bottom:8px;">${branchTabs}</div>
+        <div class="sd-tabs" style="grid-template-columns:repeat(3,minmax(0,1fr));gap:3px;margin-bottom:8px;">${branchTabs}</div>
         <div class="sd-sub" style="font-size:11px;color:${esc(branchMeta.color)};">
           <strong>${esc(branchMeta.name)}:</strong> ${esc(branchMeta.desc)}
         </div>
