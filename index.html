@@ -43,31 +43,21 @@
         <!-- Screen-Edge Waypoint Indicators -->
         <div id="waypoint-layer" class="waypoint-layer" aria-hidden="true"></div>
 
-        <!-- Top HUD Bar -->
+        <!-- World-Anchored Inline Ship Vitals/Cargo & Planet Status Tags -->
+        <div id="world-hud-layer" class="world-hud-layer hidden" aria-hidden="true"></div>
+
+        <!-- Slim Top HUD Bar (Credits, Sector Progress & System Menu) -->
         <header id="hud-top" class="hud-top hidden">
-          <div class="hud-top-row">
-            <div class="hud-bars">
-              <div class="stat-meter" title="Shield Integrity">
-                <span class="meter-label shield-lbl">SHLD</span>
-                <div class="meter-track">
-                  <div id="bar-shield" class="meter-fill shield" style="width: 100%"></div>
-                </div>
-                <span id="val-shield" class="meter-val ice">30/30</span>
+          <div class="hud-top-row hud-top-slim">
+            <div class="hud-telemetry-strip">
+              <div class="tel-pill">
+                <span class="tel-k">CR</span>
+                <span id="val-credits" class="tel-v amber">0</span>
               </div>
-              <div class="stat-meter" title="Hull Integrity">
-                <span class="meter-label">HULL</span>
-                <div class="meter-track">
-                  <div id="bar-hull" class="meter-fill hull" style="width: 100%"></div>
-                </div>
-                <span id="val-hull" class="meter-val">120/120</span>
-              </div>
-              <div class="stat-meter" title="Hyper-Fuel">
-                <span class="meter-label">FUEL</span>
-                <div class="meter-track">
-                  <div id="bar-fuel" class="meter-fill fuel" style="width: 100%"></div>
-                </div>
-                <span id="val-fuel" class="meter-val">100/100</span>
-              </div>
+              <button id="btn-conquest-pill" class="tel-pill conquest-pill" type="button" title="Open Star Map &amp; Sector Progress">
+                <span class="tel-k">SECTOR</span>
+                <span id="val-conquest" class="tel-v cream">1/18</span>
+              </button>
             </div>
             <div class="hud-actions-mini">
               <button id="btn-system" class="icon-btn gear-btn" type="button" title="System" aria-label="System">
@@ -76,33 +66,17 @@
             </div>
           </div>
 
-          <div class="hud-telemetry-strip">
-            <div class="tel-pill">
-              <span class="tel-k">CR</span>
-              <span id="val-credits" class="tel-v amber">0</span>
-            </div>
-            <div class="tel-pill">
-              <span class="tel-k">CARGO</span>
-              <span id="val-cargo" class="tel-v">0/20</span>
-            </div>
-            <button id="btn-conquest-pill" class="tel-pill conquest-pill" type="button" title="Open Star Map &amp; Sector Progress">
-              <span class="tel-k">SECTOR</span>
-              <span id="val-conquest" class="tel-v cream">1/18</span>
-            </button>
-          </div>
-
-          <div id="hud-cargo-strip" class="hud-cargo-strip hidden" aria-label="Ship Cargo Breakdown"></div>
-
           <div id="hud-banner-stack" class="hud-banner-stack"></div>
         </header>
 
-        <!-- Bottom-Center Active Orbit Planet/Station Stats Bar -->
+        <!-- Bottom-Center Active Orbit Planet/Station Stats & Quick Transfer Bar -->
         <div id="orbit-pill" class="orbit-pill hidden" aria-live="polite">
-          <div class="orbit-pill-title">
+          <div id="orbit-pill-header" class="orbit-pill-title">
             <span id="orbit-name" class="orbit-name-wrap">Unknown World</span>
             <span id="orbit-tag" class="orbit-tag">NEUTRAL</span>
           </div>
           <div id="orbit-sub" class="orbit-sub">Approach to scan or extract</div>
+          <div id="orbit-quick-transfer" class="orbit-quick-transfer hidden"></div>
           <div id="extract-progress-wrap" class="extract-progress-wrap hidden">
             <div id="extract-progress-bar" class="extract-progress-bar"></div>
           </div>

@@ -1,5 +1,7 @@
 import {
   addCargo,
+  BOOST_EXHAUST_COOLDOWN_SEC,
+  BOOST_FUEL_DRAIN_PER_SEC,
   cloneCargo,
   emptyCargo,
   getCargoUsed,
@@ -247,6 +249,7 @@ function handlePlayerDeath(
   player.hp = stats.maxHp;
   player.shield = stats.maxShield;
   player.fuel = stats.fuelMax;
+  player.boostCooldown = 0;
   player.shieldCooldown = 0;
   player.alive = true;
 
@@ -1091,9 +1094,16 @@ export function tickCombat(
     }
 
     const moving = mag > 0.05;
-    const boosting = player.input.boost && moving && player.fuel > 1;
+    const nextBoostCd = (player.boostCooldown ?? 0) - dt;
+    player.boostCooldown = nextBoostCd > 1e-6 ? nextBoostCd : 0;
+    const canBoost = player.boostCooldown <= 0 && player.fuel > 0;
+    const boosting = player.input.boost && moving && canBoost;
     if (boosting) {
-      player.fuel = Math.max(0, player.fuel - 18 * dt);
+      player.fuel = Math.max(0, player.fuel - BOOST_FUEL_DRAIN_PER_SEC * dt);
+      if (player.fuel <= 0) {
+        player.fuel = 0;
+        player.boostCooldown = BOOST_EXHAUST_COOLDOWN_SEC;
+      }
     } else {
       player.fuel = Math.min(stats.fuelMax, player.fuel + stats.fuelRegen * dt);
     }

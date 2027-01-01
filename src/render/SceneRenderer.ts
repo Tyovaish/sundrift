@@ -2002,7 +2002,12 @@ export class SceneRenderer {
       // Thruster flame scaling & warm engine trails
       const speed = Math.hypot(player.vx, player.vy);
       const isMoving = speed > 18 || Math.hypot(player.input.moveX, player.input.moveY) > 0.12;
-      const boosting = player.alive && player.input.boost && isMoving && player.fuel > 0.5;
+      const boosting =
+        player.alive &&
+        player.input.boost &&
+        isMoving &&
+        (player.boostCooldown ?? 0) <= 0 &&
+        player.fuel > 0;
       const flicker = 0.88 + 0.24 * Math.sin(this.animTime * 28 + player.x * 0.1);
       const flameX = (boosting ? 1.65 : isMoving ? 1.1 : 0.35) * flicker;
 

@@ -13,6 +13,7 @@ import {
   colonizePlanet,
   craftEquipmentBox,
   depositColonyCargo,
+  extractColonyCargo,
   launchProbe,
   setColonyFocus,
   tickColonies,
@@ -251,6 +252,19 @@ export class GameEngine {
 
       case 'deposit_colony_cargo': {
         depositColonyCargo(
+          this.state,
+          player,
+          cmd.planetId,
+          cmd.resourceId,
+          cmd.quality,
+          cmd.amount,
+          emit,
+        );
+        break;
+      }
+
+      case 'extract_colony_cargo': {
+        extractColonyCargo(
           this.state,
           player,
           cmd.planetId,

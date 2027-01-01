@@ -24,6 +24,8 @@ export const WORLD_RADIUS = 3800;
 export const PLANET_COUNT = 18;
 
 export const BASE_SHIP_MAX_ENERGY = 18;
+export const BOOST_EXHAUST_COOLDOWN_SEC = 3.0;
+export const BOOST_FUEL_DRAIN_PER_SEC = 18;
 
 export interface FactionIconPreset {
   id: FactionIconId;

@@ -13,7 +13,9 @@ import {
   getRingAtPosition,
   listCargoEntries,
   QUALITY_META,
+  QUALITY_RANK,
   RARITY_META,
+  RAW_RESOURCES,
   RESOURCES,
   TECH_BRANCH_META,
   TECH_TREE,
@@ -30,6 +32,8 @@ import type {
   PlayerFaction,
   PlayerShip,
   ResearchBannerEvent,
+  ResourceId,
+  ResourceQuality,
   ShipPart,
   Station,
 } from '../core/types';
@@ -43,8 +47,11 @@ import {
   isDirectiveStillValid,
 } from '../sim/campaignGuide';
 import {
+  getColonyDepositOrderedEntries,
+  getColonyExtractOrderedEntries,
   getColonyOrbitNeedsStatus,
   getColonyStorageCap,
+  getColonyVisualNeedsIcons,
   getDepositableCargoCount,
   getEffectiveHarvestQuality,
   getProbeCost,
@@ -210,6 +217,7 @@ export interface HudCallbacks {
   onOpenSheet?: (sheet: SheetId, target?: string) => void;
   onToggleAudio?: () => boolean;
   onOpenMenu?: () => void;
+  worldToScreen?: (worldX: number, worldY: number) => { x: number; y: number };
 }
 
 export interface StartScreenCallbacks {
@@ -504,24 +512,18 @@ function injectUiStyles(): void {
 }
 
 export class HudView {
-  private readonly barShield = document.getElementById('bar-shield');
-  private readonly valShield = document.getElementById('val-shield');
-  private readonly barHull = document.getElementById('bar-hull');
-  private readonly valHull = document.getElementById('val-hull');
-  private readonly barFuel = document.getElementById('bar-fuel');
-  private readonly valFuel = document.getElementById('val-fuel');
   private readonly valCredits = document.getElementById('val-credits');
-  private readonly valCargo = document.getElementById('val-cargo');
   private readonly valConquest = document.getElementById('val-conquest');
   private readonly btnConquestPill = document.getElementById('btn-conquest-pill');
 
   private readonly hudTopEl = document.getElementById('hud-top');
-  private readonly cargoStrip = document.getElementById('hud-cargo-strip');
+  private readonly worldHudLayer = document.getElementById('world-hud-layer');
   private readonly bannerStack = document.getElementById('hud-banner-stack');
   private readonly orbitPill = document.getElementById('orbit-pill');
   private readonly orbitName = document.getElementById('orbit-name');
   private readonly orbitTag = document.getElementById('orbit-tag');
   private readonly orbitSub = document.getElementById('orbit-sub');
+  private readonly orbitQuickTransfer = document.getElementById('orbit-quick-transfer');
   private readonly extractWrap = document.getElementById('extract-progress-wrap');
   private readonly extractBar = document.getElementById('extract-progress-bar');
 
@@ -546,19 +548,27 @@ export class HudView {
 
   private readonly btnMenu = document.getElementById('btn-system');
 
+  private shipHudEl: HTMLDivElement | null = null;
+  private shipBarShld: HTMLDivElement | null = null;
+  private shipBarHull: HTMLDivElement | null = null;
+  private shipBarFuel: HTMLDivElement | null = null;
+  private shipFuelWaitEl: HTMLDivElement | null = null;
+  private shipCargoEl: HTMLDivElement | null = null;
+  private planetTagPool = new Map<string, { el: HTMLDivElement; sig: string }>();
+
   private destroyed = false;
   private lastHullPct = -1;
+  private lastHullLow = false;
   private lastShieldPct = -1;
-  private lastShieldText = '';
-  private lastHullText = '';
   private lastFuelPct = -1;
-  private lastFuelText = '';
+  private lastFuelCooldown = false;
+  private lastFuelWaitText = '';
   private lastCredits = '';
-  private lastCargo = '';
-  private lastCargoStripSig = '';
+  private lastInlineCargoSig = '';
   private lastConquest = '';
   private lastBannerSig = '';
   private lastOrbitSig = '';
+  private lastQuickTransferSig = '';
   private lastExtractPct = -1;
   private lastExtractColor = '';
   private lastContextSig = '';
@@ -587,12 +597,41 @@ export class HudView {
     private readonly callbacks: HudCallbacks = {},
   ) {
     injectUiStyles();
+    this.initInlineShipHud();
     this.bindEvents();
+  }
+
+  private initInlineShipHud(): void {
+    if (!this.worldHudLayer) return;
+    this.worldHudLayer.innerHTML = '';
+
+    const root = document.createElement('div');
+    root.className = 'ship-inline-hud hidden';
+    root.innerHTML = `
+      <div class="ship-inline-bars">
+        <div class="ship-micro-row"><span class="ship-micro-lbl shld">S</span><div class="ship-micro-track"><div class="ship-micro-fill shld" style="width:100%"></div></div></div>
+        <div class="ship-micro-row"><span class="ship-micro-lbl hull">H</span><div class="ship-micro-track"><div class="ship-micro-fill hull" style="width:100%"></div></div></div>
+        <div class="ship-micro-row"><span class="ship-micro-lbl fuel">F</span><div class="ship-micro-track"><div class="ship-micro-fill fuel" style="width:100%"></div></div></div>
+      </div>
+      <div class="ship-fuel-wait hidden"></div>
+      <div class="ship-inline-cargo"></div>
+    `;
+    this.worldHudLayer.appendChild(root);
+    this.shipHudEl = root;
+    this.shipBarShld = root.querySelector<HTMLDivElement>('.ship-micro-fill.shld');
+    this.shipBarHull = root.querySelector<HTMLDivElement>('.ship-micro-fill.hull');
+    this.shipBarFuel = root.querySelector<HTMLDivElement>('.ship-micro-fill.fuel');
+    this.shipFuelWaitEl = root.querySelector<HTMLDivElement>('.ship-fuel-wait');
+    this.shipCargoEl = root.querySelector<HTMLDivElement>('.ship-inline-cargo');
   }
 
   /** Detach all persistent-DOM listeners so a stale HudView can never react to clicks. */
   destroy(): void {
     this.destroyed = true;
+    if (this.worldHudLayer) {
+      this.worldHudLayer.innerHTML = '';
+    }
+    this.planetTagPool.clear();
     const els: (HTMLElement | null)[] = [
       this.btnConquestPill, this.btnPrimary, this.orbitPill, this.btnSecondary,
       this.btnDeposit, this.bannerStack, this.btnMenu,
@@ -640,7 +679,46 @@ export class HudView {
       this.callbacks.onOpenSheet?.('dock', this.activeOrbit.id);
     });
 
-    this.orbitPill?.addEventListener('click', () => {
+    this.orbitPill?.addEventListener('click', (ev) => {
+      const targetEl = ev.target as HTMLElement | null;
+      const qtBtn = targetEl?.closest<HTMLButtonElement>('[data-qt-action]');
+      if (qtBtn) {
+        ev.stopPropagation();
+        const state = this.latestState;
+        const orbit = this.activeOrbit;
+        if (!state || !orbit || !orbit.inDockRange || orbit.kind !== 'planet') return;
+        const action = qtBtn.dataset.qtAction;
+        const resId = qtBtn.dataset.qtRes as ResourceId | undefined;
+        const rawQ = qtBtn.dataset.qtQ;
+        const quality =
+          rawQ === 'low' || rawQ === 'normal' || rawQ === 'high'
+            ? (rawQ as ResourceQuality)
+            : undefined;
+        const amt = Number(qtBtn.dataset.qtAmt ?? '0');
+        if (!resId || amt <= 0) return;
+
+        if (action === 'extract') {
+          this.transport.sendCommand({
+            type: 'extract_colony_cargo',
+            playerId: state.localPlayerId,
+            planetId: orbit.id,
+            resourceId: resId,
+            quality,
+            amount: amt,
+          });
+        } else if (action === 'deposit') {
+          this.transport.sendCommand({
+            type: 'deposit_colony_cargo',
+            playerId: state.localPlayerId,
+            planetId: orbit.id,
+            resourceId: resId,
+            quality,
+            amount: amt,
+          });
+        }
+        return;
+      }
+
       if (!this.activeOrbit || !this.activeOrbit.inDockRange) return;
       this.callbacks.onOpenSheet?.('dock', this.activeOrbit.id);
     });
@@ -883,52 +961,10 @@ export class HudView {
     const stats = computeShipStats(player, state.unlockedTechs);
     const cargoUsed = getPlayerCargoUsed(player);
 
-    const shieldPct = clamp(
-      Math.round((player.shield / Math.max(1, stats.maxShield)) * 100),
-      0,
-      100,
-    );
-    const shieldText = `${Math.max(0, Math.round(player.shield))}/${Math.round(stats.maxShield)}`;
-    if (this.barShield && shieldPct !== this.lastShieldPct) {
-      this.barShield.style.width = `${shieldPct}%`;
-      this.lastShieldPct = shieldPct;
-    }
-    if (this.valShield && shieldText !== this.lastShieldText) {
-      this.valShield.textContent = shieldText;
-      this.lastShieldText = shieldText;
-    }
-
-    const hullPct = clamp(Math.round((player.hp / Math.max(1, stats.maxHp)) * 100), 0, 100);
-    const hullText = `${Math.max(0, Math.round(player.hp))}/${Math.round(stats.maxHp)}`;
-    if (this.barHull && hullPct !== this.lastHullPct) {
-      this.barHull.style.width = `${hullPct}%`;
-      this.lastHullPct = hullPct;
-    }
-    if (this.valHull && hullText !== this.lastHullText) {
-      this.valHull.textContent = hullText;
-      this.lastHullText = hullText;
-    }
-
-    const fuelPct = clamp(Math.round((player.fuel / Math.max(1, stats.fuelMax)) * 100), 0, 100);
-    const fuelText = `${Math.max(0, Math.round(player.fuel))}/${Math.round(stats.fuelMax)}`;
-    if (this.barFuel && fuelPct !== this.lastFuelPct) {
-      this.barFuel.style.width = `${fuelPct}%`;
-      this.lastFuelPct = fuelPct;
-    }
-    if (this.valFuel && fuelText !== this.lastFuelText) {
-      this.valFuel.textContent = fuelText;
-      this.lastFuelText = fuelText;
-    }
-
     const crText = `${Math.floor(player.credits)}`;
     if (this.valCredits && crText !== this.lastCredits) {
       this.valCredits.textContent = crText;
       this.lastCredits = crText;
-    }
-    const cargoText = `${cargoUsed}/${stats.cargoCapacity}`;
-    if (this.valCargo && cargoText !== this.lastCargo) {
-      this.valCargo.textContent = cargoText;
-      this.lastCargo = cargoText;
     }
     const ownedPlanets = state.planets.filter((p) => p.owner === 'player').length;
     const conquestText = `${ownedPlanets}/${state.planets.length}`;
@@ -937,47 +973,373 @@ export class HudView {
       this.lastConquest = conquestText;
     }
 
-    this.updateCargoStrip(player);
     this.updateBanners(state, player);
 
     this.activeOrbit = this.getNearestOrbitLocation(state);
-    this.updateOrbitAndContext(state, player, this.activeOrbit, stats.cargoCapacity);
+    this.updateOrbitAndContext(state, player, this.activeOrbit, stats.cargoCapacity, cargoUsed);
+    this.updateWorldHud(state, player, stats, cargoUsed);
 
     this.updateNavBadges(state, player);
     this.updateWaypoints(state, player, cargoUsed, stats.cargoCapacity);
   }
 
-  private updateCargoStrip(player: PlayerShip): void {
-    if (!this.cargoStrip) return;
-    const entries = listCargoEntries(player.cargo);
-    const invCount = player.inventory.length;
-    const sig = `${entries.map((e) => `${e.id}:${e.quality ?? ''}:${e.amount}`).join('|')}|inv:${invCount}`;
-    if (sig === this.lastCargoStripSig) return;
-    this.lastCargoStripSig = sig;
+  private hideOrbitQuickTransfer(): void {
+    if (this.lastQuickTransferSig !== 'none') {
+      if (this.orbitQuickTransfer) {
+        this.orbitQuickTransfer.innerHTML = '';
+        this.orbitQuickTransfer.classList.add('hidden');
+      }
+      this.lastQuickTransferSig = 'none';
+    }
+  }
 
-    if (entries.length === 0 && invCount === 0) {
-      this.cargoStrip.innerHTML = '';
-      this.cargoStrip.classList.add('hidden');
+  private updateOrbitQuickTransfer(
+    state: GameState,
+    player: PlayerShip,
+    planet: Planet,
+    inDockRange: boolean,
+    cargoUsed: number,
+    cargoCapacity: number,
+    stockTotal: number,
+    storageCap: number,
+  ): void {
+    if (!this.orbitQuickTransfer || !inDockRange || planet.owner !== 'player') {
+      this.hideOrbitQuickTransfer();
       return;
     }
 
-    const chips = entries.map((e) => {
-      const meta = RESOURCES[e.id];
-      const qMeta = e.quality ? QUALITY_META[e.quality] : null;
-      const qTag = qMeta
-        ? `<span class="hud-cargo-q" style="color:${esc(qMeta.color)};">${esc(qMeta.short)}</span>`
-        : '';
-      return `<span class="hud-cargo-chip" style="border-color:${esc(qMeta ? qMeta.color : meta.color)}55;">${getResourceIconSvg(e.id, 11)}<span style="color:${esc(meta.color)};">${e.amount}</span>${qTag}</span>`;
-    });
+    const extractItems = getColonyExtractOrderedEntries(planet);
+    const depositItems = getColonyDepositOrderedEntries(state, planet, player.cargo);
+    if (extractItems.length === 0 && depositItems.length === 0) {
+      this.hideOrbitQuickTransfer();
+      return;
+    }
 
-    if (invCount > 0) {
-      chips.push(
-        `<span class="hud-cargo-chip" style="border-color:rgba(232,168,99,0.45);color:#f6dfc0;">★ ${invCount} Gear</span>`,
+    const shipFree = Math.max(0, cargoCapacity - cargoUsed);
+    const vaultFree = Math.max(0, storageCap - stockTotal);
+
+    const sig = `${planet.id}:sf${shipFree}:vf${vaultFree}|E:${extractItems.map((e) => `${e.id}:${e.quality ?? ''}:${e.amount}:${e.isPrimary ? 1 : 0}`).join(',')}|D:${depositItems.map((e) => `${e.id}:${e.quality ?? ''}:${e.amount}:${e.isPrimary ? 1 : 0}`).join(',')}`;
+    if (sig === this.lastQuickTransferSig) return;
+    this.lastQuickTransferSig = sig;
+
+    const rows: string[] = [];
+
+    if (extractItems.length > 0) {
+      const btns = extractItems
+        .map((e) => {
+          const qMeta = e.quality ? QUALITY_META[e.quality] : null;
+          const qTag = qMeta
+            ? `<span style="color:${esc(qMeta.color)};font-size:8.5px;">${esc(qMeta.short)}</span>`
+            : '';
+          const transferAmt = Math.min(e.amount, Math.max(1, shipFree));
+          const disabled = shipFree <= 0 ? 'disabled' : '';
+          const cls = e.isPrimary ? 'orbit-qt-btn primary-take' : 'orbit-qt-btn';
+          const title = e.isPrimary
+            ? `Extract produced ${RESOURCES[e.id].name} (${transferAmt})`
+            : `Extract ${RESOURCES[e.id].name} (${transferAmt})`;
+          return `<button type="button" class="${cls}" data-qt-action="extract" data-qt-res="${esc(e.id)}" data-qt-q="${esc(e.quality ?? '')}" data-qt-amt="${e.amount}" title="${esc(title)}" ${disabled}>${getResourceIconSvg(e.id, 12)}<span>${e.amount}</span>${qTag}</button>`;
+        })
+        .join('');
+      rows.push(
+        `<div class="orbit-qt-row"><span class="orbit-qt-lbl take" title="Extract from Planet (Outputs first)">TAKE ↓</span>${btns}</div>`,
       );
     }
 
-    this.cargoStrip.innerHTML = chips.join('');
-    this.cargoStrip.classList.remove('hidden');
+    if (depositItems.length > 0) {
+      const btns = depositItems
+        .map((e) => {
+          const qMeta = e.quality ? QUALITY_META[e.quality] : null;
+          const qTag = qMeta
+            ? `<span style="color:${esc(qMeta.color)};font-size:8.5px;">${esc(qMeta.short)}</span>`
+            : '';
+          const transferAmt = Math.min(e.amount, Math.max(1, vaultFree));
+          const disabled = vaultFree <= 0 ? 'disabled' : '';
+          const cls = e.isPrimary ? 'orbit-qt-btn primary-give' : 'orbit-qt-btn';
+          const title = e.isPrimary
+            ? `Deposit needed ${RESOURCES[e.id].name} (${transferAmt})`
+            : `Deposit ${RESOURCES[e.id].name} (${transferAmt})`;
+          return `<button type="button" class="${cls}" data-qt-action="deposit" data-qt-res="${esc(e.id)}" data-qt-q="${esc(e.quality ?? '')}" data-qt-amt="${e.amount}" title="${esc(title)}" ${disabled}>${getResourceIconSvg(e.id, 12)}<span>${e.amount}</span>${qTag}</button>`;
+        })
+        .join('');
+      rows.push(
+        `<div class="orbit-qt-row"><span class="orbit-qt-lbl give" title="Deposit to Planet (Needs first)">GIVE ↑</span>${btns}</div>`,
+      );
+    }
+
+    this.orbitQuickTransfer.innerHTML = rows.join('');
+    this.orbitQuickTransfer.classList.remove('hidden');
+  }
+
+  private updateWorldHud(
+    state: GameState,
+    player: PlayerShip,
+    stats: ReturnType<typeof computeShipStats>,
+    cargoUsed: number,
+  ): void {
+    if (!this.worldHudLayer) return;
+    const project = this.callbacks.worldToScreen;
+    if (!project) return;
+
+    const layerW = this.worldHudLayer.clientWidth || 390;
+    const layerH = this.worldHudLayer.clientHeight || 760;
+
+    // 1. Inline Ship Vitals (Shield, Hull, Fuel + Boost Cooldown) & Cargo Icons
+    if (this.shipHudEl) {
+      if (!player.alive) {
+        this.shipHudEl.classList.add('hidden');
+      } else {
+        this.shipHudEl.classList.remove('hidden');
+
+        const shieldPct = clamp(
+          Math.round((player.shield / Math.max(1, stats.maxShield)) * 100),
+          0,
+          100,
+        );
+        if (this.shipBarShld && shieldPct !== this.lastShieldPct) {
+          this.shipBarShld.style.width = `${shieldPct}%`;
+          this.lastShieldPct = shieldPct;
+        }
+
+        const hullPct = clamp(
+          Math.round((player.hp / Math.max(1, stats.maxHp)) * 100),
+          0,
+          100,
+        );
+        const hullLow = hullPct <= 30;
+        if (this.shipBarHull) {
+          if (hullPct !== this.lastHullPct) {
+            this.shipBarHull.style.width = `${hullPct}%`;
+            this.lastHullPct = hullPct;
+          }
+          if (hullLow !== this.lastHullLow) {
+            this.shipBarHull.classList.toggle('low', hullLow);
+            this.lastHullLow = hullLow;
+          }
+        }
+
+        const fuelPct = clamp(
+          Math.round((player.fuel / Math.max(1, stats.fuelMax)) * 100),
+          0,
+          100,
+        );
+        const boostCd = player.boostCooldown ?? 0;
+        const inCooldown = boostCd > 0.04;
+        if (this.shipBarFuel) {
+          if (fuelPct !== this.lastFuelPct) {
+            this.shipBarFuel.style.width = `${fuelPct}%`;
+            this.lastFuelPct = fuelPct;
+          }
+          if (inCooldown !== this.lastFuelCooldown) {
+            this.shipBarFuel.classList.toggle('cooldown', inCooldown);
+            this.lastFuelCooldown = inCooldown;
+          }
+        }
+
+        if (this.shipFuelWaitEl) {
+          const waitText = inCooldown ? `BOOST ${boostCd.toFixed(1)}s` : '';
+          if (waitText !== this.lastFuelWaitText) {
+            this.shipFuelWaitEl.textContent = waitText;
+            this.shipFuelWaitEl.classList.toggle('hidden', !inCooldown);
+            this.lastFuelWaitText = waitText;
+          }
+        }
+
+        if (this.shipCargoEl) {
+          const entries = listCargoEntries(player.cargo);
+          const invCount = player.inventory.length;
+          const cargoSig = `${cargoUsed}/${stats.cargoCapacity}|${entries.map((e) => `${e.id}:${e.quality ?? ''}:${e.amount}`).join(',')}|g:${invCount}`;
+          if (cargoSig !== this.lastInlineCargoSig) {
+            this.lastInlineCargoSig = cargoSig;
+            const isFull = cargoUsed >= stats.cargoCapacity;
+            const chips: string[] = [
+              `<span class="ship-cargo-cap ${isFull ? 'full' : ''}">${cargoUsed}/${stats.cargoCapacity}</span>`,
+            ];
+            for (const e of entries.slice(0, 5)) {
+              const meta = RESOURCES[e.id];
+              const qMeta = e.quality ? QUALITY_META[e.quality] : null;
+              const borderCol = qMeta ? qMeta.color : meta.color;
+              const qDot = qMeta
+                ? `<span style="color:${esc(qMeta.color)};">${esc(qMeta.short)}</span>`
+                : '';
+              chips.push(
+                `<span class="ship-cargo-mini" style="border-color:${esc(borderCol)}66;">${getResourceIconSvg(e.id, 10)}<span style="color:${esc(meta.color)};">${e.amount}</span>${qDot}</span>`,
+              );
+            }
+            if (entries.length > 5) {
+              chips.push(`<span class="ship-cargo-mini">+${entries.length - 5}</span>`);
+            }
+            if (invCount > 0) {
+              chips.push(
+                `<span class="ship-cargo-mini" style="border-color:rgba(232,168,99,0.55);color:#f6dfc0;">★${invCount}</span>`,
+              );
+            }
+            this.shipCargoEl.innerHTML = chips.join('');
+          }
+        }
+
+        const shipScreen = project(player.x, player.y);
+        const sx = clamp(Math.round(shipScreen.x), 74, Math.max(74, layerW - 74));
+        const sy = clamp(Math.round(shipScreen.y + 26), 54, Math.max(54, layerH - 96));
+        this.shipHudEl.style.transform = `translate3d(${sx}px, ${sy}px, 0) translate(-50%, 0)`;
+      }
+    }
+
+    // 2. World-Anchored Planet Status Tags (Name, Needs/Outputs as Icons, Current Inventory as Icons)
+    const halfViewH = HUD_VIEW_HEIGHT * 0.5;
+    const halfViewW = halfViewH * (layerW / Math.max(1, layerH));
+    const activePlanetIds = new Set<string>();
+
+    for (const planet of state.planets) {
+      if (!planet.discovered) continue;
+      const dx = Math.abs(planet.x - player.x);
+      const dy = Math.abs(planet.y - player.y);
+      if (dx > halfViewW + planet.radius + 90 || dy > halfViewH + planet.radius + 90) {
+        continue;
+      }
+
+      const anchorScreen = project(planet.x, planet.y - planet.radius - 10);
+      if (
+        anchorScreen.x < -80 ||
+        anchorScreen.x > layerW + 80 ||
+        anchorScreen.y < 36 ||
+        anchorScreen.y > layerH + 40
+      ) {
+        continue;
+      }
+
+      activePlanetIds.add(planet.id);
+      let entry = this.planetTagPool.get(planet.id);
+      if (!entry) {
+        const el = document.createElement('div');
+        el.className = 'planet-world-tag';
+        this.worldHudLayer.appendChild(el);
+        entry = { el, sig: '' };
+        this.planetTagPool.set(planet.id, entry);
+      }
+
+      const stockTotal = getCargoUsed(planet.stockpile);
+      const storageCap = getColonyStorageCap(state, planet);
+      const isFull = planet.owner === 'player' && stockTotal >= storageCap;
+      const orderedStock =
+        planet.owner === 'player'
+          ? getColonyExtractOrderedEntries(planet)
+          : listCargoEntries(planet.stockpile);
+
+      let needsInfo =
+        planet.owner === 'player' ? getColonyVisualNeedsIcons(state, planet) : null;
+      const needsInput = Boolean(needsInfo && needsInfo.mode === 'need');
+
+      const sig = `${planet.owner}:${planet.probed ? 1 : 0}:${planet.focus}:${planet.colonyTier}:${Math.round(planet.defenseHp)}:${stockTotal}/${storageCap}:${needsInfo ? `${needsInfo.mode}:${needsInfo.icons.join(',')}:${needsInfo.shortText}` : ''}:${orderedStock.map((e) => `${e.id}:${e.quality ?? ''}:${e.amount}`).join(',')}:${(planet.harvestResources ?? []).join(',')}`;
+
+      if (entry.sig !== sig) {
+        entry.sig = sig;
+        const ownerCls =
+          planet.owner === 'player'
+            ? `player${needsInput ? ' needs-input' : ''}`
+            : planet.owner === 'bandit'
+              ? 'bandit'
+              : 'neutral';
+        entry.el.className = `planet-world-tag ${ownerCls}`;
+
+        const roleIcon =
+          planet.owner === 'player'
+            ? getColonyFocusIconSvg(planet.focus, 11)
+            : planet.owner === 'bandit'
+              ? `<span style="color:#f0957f;font-size:10px;">☠</span>`
+              : '';
+        const lvlBadge =
+          planet.owner === 'player'
+            ? `<span class="planet-tag-lvl">L${planet.colonyTier}</span>`
+            : !planet.probed
+              ? `<span class="planet-tag-lvl">?</span>`
+              : '';
+
+        const pills: string[] = [];
+
+        if (!planet.probed) {
+          pills.push(`<span class="planet-tag-pill">◎ Probe</span>`);
+        } else if (planet.owner === 'player' && needsInfo) {
+          const iconHtml = needsInfo.icons
+            .map((id) => getResourceIconSvg(id, 11))
+            .join('');
+          if (needsInfo.mode === 'need') {
+            pills.push(
+              `<span class="planet-tag-pill need" title="Colony Needs"><span>⚠</span>${iconHtml}${needsInfo.shortText ? `<span>${esc(needsInfo.shortText)}</span>` : ''}</span>`,
+            );
+          } else if (needsInfo.mode === 'produce') {
+            pills.push(
+              `<span class="planet-tag-pill produce" title="Producing"><span>→</span>${iconHtml}${needsInfo.shortText ? `<span>${esc(needsInfo.shortText)}</span>` : ''}</span>`,
+            );
+          } else {
+            pills.push(
+              `<span class="planet-tag-pill" title="Manufacturing">${iconHtml}<span>${esc(needsInfo.shortText)}</span></span>`,
+            );
+          }
+
+          for (const st of orderedStock.slice(0, 3)) {
+            const qCol = st.quality ? QUALITY_META[st.quality].color : RESOURCES[st.id].color;
+            pills.push(
+              `<span class="planet-tag-pill" style="border-color:${esc(qCol)}55;">${getResourceIconSvg(st.id, 11)}<span>${st.amount}</span></span>`,
+            );
+          }
+          if (orderedStock.length > 3) {
+            pills.push(`<span class="planet-tag-pill">+${orderedStock.length - 3}</span>`);
+          }
+          pills.push(
+            `<span class="planet-tag-pill ${isFull ? 'full' : ''}">${stockTotal}/${storageCap}</span>`,
+          );
+        } else {
+          // Neutral or Raider probed planet: show top 2 natural deposits as icons
+          const topDeps = [...RAW_RESOURCES]
+            .sort(
+              (a, b) =>
+                planet.deposits[b].ratePerSec +
+                QUALITY_RANK[planet.deposits[b].quality] * 0.12 -
+                (planet.deposits[a].ratePerSec +
+                  QUALITY_RANK[planet.deposits[a].quality] * 0.12),
+            )
+            .slice(0, 2);
+          for (const r of topDeps) {
+            const dep = planet.deposits[r];
+            const qMeta = QUALITY_META[dep.quality];
+            pills.push(
+              `<span class="planet-tag-pill" style="border-color:${esc(qMeta.color)}55;">${getResourceIconSvg(r, 11)}<span style="color:${esc(qMeta.color)};">${esc(qMeta.short)}</span></span>`,
+            );
+          }
+          if (planet.owner === 'bandit' && planet.defenseHp > 0) {
+            pills.push(
+              `<span class="planet-tag-pill full">⛨${Math.round(planet.defenseHp)}</span>`,
+            );
+          }
+        }
+
+        entry.el.innerHTML = `
+          <div class="planet-tag-hdr">${roleIcon}<span class="planet-tag-name">${esc(planet.name)}</span>${lvlBadge}</div>
+          <div class="planet-tag-icons">${pills.join('')}</div>
+        `;
+      }
+
+      // If planet sits low near the bottom orbit pill, flip tag above the planet disc
+      let tx = clamp(Math.round(anchorScreen.x), 76, Math.max(76, layerW - 76));
+      let ty = Math.round(anchorScreen.y);
+      let flipAbove = false;
+      const bottomClearance = this.activeOrbit ? 148 : 84;
+      if (ty > layerH - bottomClearance) {
+        const topAnchor = project(planet.x, planet.y + planet.radius + 10);
+        ty = Math.max(52, Math.round(topAnchor.y));
+        flipAbove = true;
+      }
+      entry.el.style.transform = flipAbove
+        ? `translate3d(${tx}px, ${ty}px, 0) translate(-50%, -100%)`
+        : `translate3d(${tx}px, ${ty}px, 0) translate(-50%, 0)`;
+    }
+
+    for (const [id, entry] of this.planetTagPool.entries()) {
+      if (!activePlanetIds.has(id)) {
+        entry.el.remove();
+        this.planetTagPool.delete(id);
+      }
+    }
   }
 
   private updateBanners(state: GameState, player: PlayerShip): void {
@@ -1192,8 +1554,10 @@ export class HudView {
     player: PlayerShip,
     orbit: OrbitTarget | null,
     cargoCapacity: number,
+    cargoUsed: number,
   ): void {
     if (!orbit) {
+      this.hideOrbitQuickTransfer();
       const nearbyEv = getNearbyInteractableEvent(state, player);
       if (nearbyEv && nearbyEv.inInteractRange) {
         const ev = nearbyEv.event;
@@ -1332,7 +1696,10 @@ export class HudView {
       const isBanditSiege = p.owner === 'bandit' && p.defenseHp > 0;
       const stockTotal = getCargoUsed(p.stockpile);
       const storageCap = getColonyStorageCap(state, p);
-      const stockEntries = listCargoEntries(p.stockpile);
+      const stockEntries =
+        p.owner === 'player'
+          ? getColonyExtractOrderedEntries(p)
+          : listCargoEntries(p.stockpile);
       const isFull = stockTotal >= storageCap;
       const isExtracting = player.extractingPlanetId === p.id;
       const isDepositing = player.depositingPlanetId === p.id;
@@ -1503,10 +1870,21 @@ export class HudView {
 
         this.lastContextSig = ctxSig;
       }
+      this.updateOrbitQuickTransfer(
+        state,
+        player,
+        p,
+        orbit.inDockRange,
+        cargoUsed,
+        cargoCapacity,
+        stockTotal,
+        storageCap,
+      );
       return;
     }
 
     if (orbit.kind === 'station' && orbit.station) {
+      this.hideOrbitQuickTransfer();
       const s = orbit.station;
       const tag = s.isBlackMarket ? 'BLACK MARKET' : 'TRADE STATION';
       const preview = getStationCargoPreview(state, s, player);
@@ -1835,17 +2213,17 @@ export class HudView {
     const cx = w * 0.5;
     const cy = h * 0.5;
 
-    // Dynamically measure #hud-top height so edge tags are never blocked by cargo chips or guide banner
-    let dynamicHudBottom = 118;
+    // Dynamically measure #hud-top height so edge tags clear the slim top bar & active banners
+    let dynamicHudBottom = 64;
     if (this.hudTopEl && !this.hudTopEl.classList.contains('hidden')) {
       const layerRect = this.waypointLayer.getBoundingClientRect();
       const topRect = this.hudTopEl.getBoundingClientRect();
       if (topRect.height > 0) {
-        dynamicHudBottom = Math.max(118, topRect.bottom - layerRect.top);
+        dynamicHudBottom = Math.max(64, topRect.bottom - layerRect.top);
       }
     }
     const padX = 70;
-    const padTop = clamp(Math.ceil(dynamicHudBottom + 18), 136, Math.max(150, h * 0.45));
+    const padTop = clamp(Math.ceil(dynamicHudBottom + 18), 82, Math.max(150, h * 0.45));
     const padBottom = 116;
 
     const activeKeys = new Set<string>();

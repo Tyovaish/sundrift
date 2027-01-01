@@ -147,6 +147,7 @@ export interface PlayerShip {
   shield: number;
   shieldCooldown: number;
   fuel: number;
+  boostCooldown?: number;
   credits: number;
   cargo: CargoManifest;
   loadout: EquippedLoadout;
@@ -529,6 +530,14 @@ export type GameCommand =
   | { type: 'toggle_station_sell'; playerId: PlayerId; stationId: string }
   | {
       type: 'deposit_colony_cargo';
+      playerId: PlayerId;
+      planetId: string;
+      resourceId: ResourceId;
+      quality?: ResourceQuality;
+      amount: number;
+    }
+  | {
+      type: 'extract_colony_cargo';
       playerId: PlayerId;
       planetId: string;
       resourceId: ResourceId;

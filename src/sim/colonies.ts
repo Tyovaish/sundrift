@@ -8,6 +8,7 @@ import {
   getResourceCountAtLeastQuality,
   HARVEST_SLOTS_BY_TIER,
   isRatedResource,
+  listCargoEntries,
   MANUFACTURING_BOX_SPECS,
   MANUFACTURING_CRATE_SLOTS,
   MANUFACTURING_MAX_QUALITY,
@@ -26,6 +27,8 @@ import {
 } from '../core/constants';
 import { SeededRng } from '../core/rng';
 import type {
+  CargoEntry,
+  CargoManifest,
   ColonyFocus,
   GameEvent,
   GameState,
@@ -1034,45 +1037,244 @@ export function getDepositableCargoCount(player: PlayerShip): number {
   return total;
 }
 
+export interface PrioritizedCargoEntry extends CargoEntry {
+  isPrimary: boolean; // true when item is a produced output (on extract) or colony need (on deposit)
+}
+
+export interface ColonyVisualNeedsInfo {
+  mode: 'need' | 'produce' | 'idle';
+  icons: ResourceId[];
+  shortText: string;
+}
+
+export function isResourceProducedByColony(planet: Planet, resId: ResourceId): boolean {
+  if (planet.owner !== 'player') return false;
+  if (planet.focus === 'harvesting') {
+    const active = (planet.harvestResources ?? []).slice(0, getMaxHarvestSlots(planet));
+    return (RAW_RESOURCES as readonly string[]).includes(resId) && active.includes(resId as RawResourceId);
+  }
+  if (planet.focus === 'refining') return resId === 'alloys';
+  if (planet.focus === 'science') return resId === 'relics';
+  return false;
+}
+
+export function isResourceNeededByColony(
+  state: GameState,
+  planet: Planet,
+  resId: ResourceId,
+  quality?: ResourceQuality,
+): boolean {
+  if (planet.owner !== 'player' || resId === 'contraband') return false;
+  if (planet.focus === 'refining') {
+    return (RAW_RESOURCES as readonly string[]).includes(resId);
+  }
+  if (planet.focus === 'science') {
+    if (resId === 'relics') return Boolean(state.activeResearchTechId);
+    return resId === 'alloys' || (RAW_RESOURCES as readonly string[]).includes(resId);
+  }
+  if (planet.focus === 'manufacturing') {
+    if (resId === 'relics') return planet.colonyTier >= 3;
+    if (resId === 'alloys' || (RAW_RESOURCES as readonly string[]).includes(resId)) {
+      const maxQ = getManufacturingMaxQuality(planet);
+      return !quality || QUALITY_RANK[quality] >= QUALITY_RANK['low'] || QUALITY_RANK[maxQ] >= 0;
+    }
+  }
+  return false;
+}
+
+export function getColonyVisualNeedsIcons(
+  state: GameState,
+  planet: Planet,
+): ColonyVisualNeedsInfo {
+  if (planet.focus === 'harvesting') {
+    const active = (planet.harvestResources ?? []).slice(0, getMaxHarvestSlots(planet));
+    if (active.length === 0) {
+      return { mode: 'need', icons: [], shortText: 'Pick Ore' };
+    }
+    return { mode: 'produce', icons: active, shortText: '' };
+  }
+
+  if (planet.focus === 'refining') {
+    const readiness = getRefiningReadiness(planet);
+    if (readiness.readyQuality) {
+      return { mode: 'produce', icons: ['alloys'], shortText: QUALITY_META[readiness.readyQuality].short };
+    }
+    let rawTotal = 0;
+    for (const r of RAW_RESOURCES) rawTotal += getResourceCount(planet.stockpile, r);
+    const short = Math.max(1, REFINING_ALLOY_RECIPES.low.baseRequired - rawTotal);
+    return { mode: 'need', icons: ['silica'], shortText: `${short} Ore` };
+  }
+
+  if (planet.focus === 'science') {
+    const readiness = getScienceReadiness(state, planet);
+    if (!readiness.readyQuality) {
+      const missingOre = Math.max(0, SCIENCE_RELIC_SYNTHESIS_RECIPES.low.baseRequired - readiness.baseTotal);
+      const missingAlloy = Math.max(0, SCIENCE_RELIC_SYNTHESIS_RECIPES.low.alloyRequired - readiness.alloyTotal);
+      const icons: ResourceId[] = [];
+      if (missingOre > 0) icons.push('silica');
+      if (missingAlloy > 0) icons.push('alloys');
+      if (icons.length === 0) icons.push('silica', 'alloys');
+      return {
+        mode: 'need',
+        icons,
+        shortText:
+          missingOre > 0 && missingAlloy > 0
+            ? `${missingOre}+${missingAlloy}`
+            : `${Math.max(1, missingOre || missingAlloy)}`,
+      };
+    }
+    if (!state.activeResearchTechId && getAvailableTechs(state).length > 0) {
+      return { mode: 'need', icons: ['relics'], shortText: 'Pick Tech' };
+    }
+    return {
+      mode: 'produce',
+      icons: ['relics'],
+      shortText: `${Math.round(readiness.activeChance * 100)}%`,
+    };
+  }
+
+  const maxMfgQ = getManufacturingMaxQuality(planet);
+  return {
+    mode: 'idle',
+    icons: ['alloys'],
+    shortText: `Crate ${QUALITY_META[maxMfgQ].short}`,
+  };
+}
+
+export function getColonyExtractOrderedEntries(planet: Planet): PrioritizedCargoEntry[] {
+  const entries = listCargoEntries(planet.stockpile);
+  if (entries.length === 0) return [];
+
+  const activeHarvests = new Set(
+    (planet.harvestResources ?? []).slice(0, getMaxHarvestSlots(planet)),
+  );
+
+  const scoreEntry = (e: CargoEntry): number => {
+    const qBonus = e.quality ? QUALITY_RANK[e.quality] * 2 : 0;
+    if (planet.focus === 'harvesting') {
+      if ((RAW_RESOURCES as readonly string[]).includes(e.id) && activeHarvests.has(e.id as RawResourceId)) {
+        return 100 + qBonus;
+      }
+      if ((RAW_RESOURCES as readonly string[]).includes(e.id)) return 70 + qBonus;
+      if (e.id === 'alloys') return 55 + qBonus;
+      if (e.id === 'relics') return 45;
+      return 35;
+    }
+    if (planet.focus === 'refining') {
+      if (e.id === 'alloys') return 100 + qBonus;
+      if (e.id === 'relics') return 65;
+      if (e.id === 'contraband') return 55;
+      // Extract raw inputs last so smelter keeps running unless drained
+      return 20 + qBonus;
+    }
+    if (planet.focus === 'science') {
+      if (e.id === 'relics') return 100;
+      if (e.id === 'contraband') return 65;
+      // Extract synthesis inputs last
+      return 20 + qBonus;
+    }
+    // Manufacturing
+    if (e.id === 'contraband') return 75;
+    if (e.id === 'relics') return 55;
+    if (e.id === 'alloys') return 45 + qBonus;
+    return 35 + qBonus;
+  };
+
+  return entries
+    .map((e) => ({
+      ...e,
+      isPrimary: isResourceProducedByColony(planet, e.id),
+      _score: scoreEntry(e),
+    }))
+    .sort((a, b) => b._score - a._score)
+    .map(({ _score: _, ...rest }) => rest);
+}
+
+export function getColonyDepositOrderedEntries(
+  state: GameState,
+  planet: Planet,
+  cargo: CargoManifest,
+): PrioritizedCargoEntry[] {
+  const entries = listCargoEntries(cargo).filter((e) => e.id !== 'contraband');
+  if (entries.length === 0) return [];
+
+  const activeHarvests = new Set(
+    (planet.harvestResources ?? []).slice(0, getMaxHarvestSlots(planet)),
+  );
+  const readinessSci = planet.focus === 'science' ? getScienceReadiness(state, planet) : null;
+  const maxRefQ = planet.focus === 'refining' ? getRefiningMaxQuality(planet) : 'high';
+  const maxMfgQ = planet.focus === 'manufacturing' ? getManufacturingMaxQuality(planet) : 'high';
+
+  const scoreEntry = (e: CargoEntry): number => {
+    const qRank = e.quality ? QUALITY_RANK[e.quality] : 1;
+
+    if (planet.focus === 'refining') {
+      if ((RAW_RESOURCES as readonly string[]).includes(e.id)) {
+        // Prefer ores missing from stockpile to trigger +1 mixed-ore synergy bonus, and grades matching smelter tier
+        const inVault = getResourceCount(planet.stockpile, e.id);
+        const synergyBoost = inVault === 0 ? 12 : 0;
+        const fitsCapBoost = e.quality && QUALITY_RANK[e.quality] <= QUALITY_RANK[maxRefQ] ? 6 : 0;
+        return 100 + synergyBoost + fitsCapBoost + qRank * 2;
+      }
+      if (e.id === 'alloys') return 25 + qRank;
+      return 15;
+    }
+
+    if (planet.focus === 'science') {
+      if (e.id === 'relics' && state.activeResearchTechId) {
+        return 130;
+      }
+      const needAlloyMore =
+        readinessSci &&
+        readinessSci.alloyTotal < SCIENCE_RELIC_SYNTHESIS_RECIPES.low.alloyRequired &&
+        readinessSci.baseTotal >= SCIENCE_RELIC_SYNTHESIS_RECIPES.low.baseRequired;
+      if (e.id === 'alloys') {
+        return (needAlloyMore ? 118 : 104) + qRank * 2;
+      }
+      if ((RAW_RESOURCES as readonly string[]).includes(e.id)) {
+        return (needAlloyMore ? 102 : 112) + qRank * 2;
+      }
+      return 40;
+    }
+
+    if (planet.focus === 'manufacturing') {
+      const meetsMax = e.quality ? QUALITY_RANK[e.quality] >= QUALITY_RANK[maxMfgQ] : false;
+      if (e.id === 'alloys') return (meetsMax ? 115 : 92) + qRank * 2;
+      if ((RAW_RESOURCES as readonly string[]).includes(e.id)) {
+        return (meetsMax ? 108 : 88) + qRank * 2;
+      }
+      if (e.id === 'relics') return planet.colonyTier >= 3 ? 105 : 45;
+      return 20;
+    }
+
+    // Harvesting colony: non-produced items first, produced raw ores last
+    if ((RAW_RESOURCES as readonly string[]).includes(e.id) && activeHarvests.has(e.id as RawResourceId)) {
+      return 20 + qRank;
+    }
+    return 50 + qRank;
+  };
+
+  return entries
+    .map((e) => ({
+      ...e,
+      isPrimary: isResourceNeededByColony(state, planet, e.id, e.quality),
+      _score: scoreEntry(e),
+    }))
+    .sort((a, b) => b._score - a._score)
+    .map(({ _score: _, ...rest }) => rest);
+}
+
 function transferSingleUnitToColony(
   state: GameState,
   planet: Planet,
   player: PlayerShip,
 ): ResourceId | null {
-  const tryUnrated = (id: 'relics'): ResourceId | null => {
-    if (getResourceCount(player.cargo, id) > 0) {
-      removeCargo(player.cargo, id, 1);
-      addCargo(planet.stockpile, id, 1);
-      return id;
-    }
-    return null;
-  };
-  const tryRatedList = (list: readonly ('silica' | 'helium' | 'aether' | 'biospice' | 'alloys')[]): ResourceId | null => {
-    for (const res of list) {
-      for (const q of ['high', 'normal', 'low'] as ResourceQuality[]) {
-        if (getResourceCount(player.cargo, res, q) > 0) {
-          removeCargo(player.cargo, res, 1, q);
-          addCargo(planet.stockpile, res, 1, q);
-          return res;
-        }
-      }
-    }
-    return null;
-  };
-
-  if (planet.focus === 'science') {
-    if (state.activeResearchTechId) {
-      const movedRelic = tryUnrated('relics');
-      if (movedRelic) return movedRelic;
-    }
-    const movedOres = tryRatedList([...RAW_RESOURCES, 'alloys']);
-    if (movedOres) return movedOres;
-    return tryUnrated('relics');
-  }
-
-  const movedRated = tryRatedList([...RAW_RESOURCES, 'alloys']);
-  if (movedRated) return movedRated;
-  return tryUnrated('relics');
+  const ordered = getColonyDepositOrderedEntries(state, planet, player.cargo);
+  const first = ordered[0];
+  if (!first || first.amount <= 0) return null;
+  removeCargo(player.cargo, first.id, 1, first.quality);
+  addCargo(planet.stockpile, first.id, 1, first.quality ?? 'normal');
+  return first.id;
 }
 
 export function toggleColonyDeposit(
@@ -1204,23 +1406,12 @@ function transferSingleUnitFromColony(
   planet: Planet,
   player: PlayerShip,
 ): { resourceId: ResourceId; quality?: ResourceQuality } | null {
-  for (const res of [...RAW_RESOURCES, 'alloys'] as const) {
-    for (const q of ['high', 'normal', 'low'] as ResourceQuality[]) {
-      if (getResourceCount(planet.stockpile, res, q) > 0) {
-        removeCargo(planet.stockpile, res, 1, q);
-        addCargo(player.cargo, res, 1, q);
-        return { resourceId: res, quality: q };
-      }
-    }
-  }
-  for (const unrated of ['relics', 'contraband'] as const) {
-    if (getResourceCount(planet.stockpile, unrated) > 0) {
-      removeCargo(planet.stockpile, unrated, 1);
-      addCargo(player.cargo, unrated, 1);
-      return { resourceId: unrated };
-    }
-  }
-  return null;
+  const ordered = getColonyExtractOrderedEntries(planet);
+  const first = ordered[0];
+  if (!first || first.amount <= 0) return null;
+  removeCargo(planet.stockpile, first.id, 1, first.quality);
+  addCargo(player.cargo, first.id, 1, first.quality ?? 'normal');
+  return { resourceId: first.id, quality: first.quality };
 }
 
 export function tickColonyExtraction(
@@ -1332,6 +1523,62 @@ export function tickColonyExtraction(
       }
     }
   }
+}
+
+export function extractColonyCargo(
+  state: GameState,
+  player: PlayerShip,
+  planetId: string,
+  resourceId: ResourceId,
+  quality: ResourceQuality | undefined,
+  amount: number,
+  emit: (ev: Omit<GameEvent, 'id' | 'time'>) => void,
+): number {
+  const planet = state.planets.find((p) => p.id === planetId);
+  if (!planet || planet.owner !== 'player' || amount <= 0) return 0;
+
+  const dist = Math.hypot(player.x - planet.x, player.y - planet.y);
+  if (dist > planet.orbitRadius + 55) return 0;
+
+  const stats = computeShipStats(player, state.unlockedTechs);
+  const freeSpace = Math.max(0, stats.cargoCapacity - getPlayerCargoUsed(player));
+  if (freeSpace <= 0) {
+    emit({
+      kind: 'alert',
+      text: `Cargo full (${getPlayerCargoUsed(player)}/${stats.cargoCapacity})`,
+      worldX: player.x,
+      worldY: player.y,
+    });
+    return 0;
+  }
+
+  const resolvedQ = isRatedResource(resourceId) ? (quality ?? 'normal') : undefined;
+  const avail = getResourceCount(planet.stockpile, resourceId, resolvedQ);
+  const qty = Math.min(avail, freeSpace, Math.floor(amount));
+  if (qty <= 0) return 0;
+
+  removeCargo(planet.stockpile, resourceId, qty, resolvedQ);
+  addCargo(player.cargo, resourceId, qty, resolvedQ ?? 'normal');
+
+  if ((planet.defenseLevel ?? 0) === 0) {
+    player.mercenaryHeat = Math.min(0.75, player.mercenaryHeat + qty * 0.02);
+  }
+
+  emit({
+    kind: 'loot',
+    text: '',
+    suppressToast: true,
+    sfx: 'extract',
+    lootPopup: {
+      kind: 'resource',
+      resourceId,
+      amount: qty,
+      quality: resolvedQ,
+    },
+    worldX: player.x,
+    worldY: player.y,
+  });
+  return qty;
 }
 
 export function depositColonyCargo(

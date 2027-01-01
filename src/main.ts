@@ -69,6 +69,7 @@ class SundriftApp {
   private unsubscribeTransport: (() => void) | null = null;
 
   private readonly hudTop = document.getElementById('hud-top')!;
+  private readonly worldHudLayer = document.getElementById('world-hud-layer');
   private readonly thumbActions = document.getElementById('thumb-actions')!;
   private readonly bottomNav = document.getElementById('bottom-nav')!;
   private readonly btnNavHub = document.getElementById('btn-nav-hub') as HTMLButtonElement;
@@ -251,6 +252,7 @@ class SundriftApp {
       onOpenSheet: (sheet, target) => this.openSheet(sheet, target),
       onToggleAudio: () => this.toggleAudio(),
       onOpenMenu: () => this.openSheet('system'),
+      worldToScreen: (wx, wy) => this.renderer.worldToScreen(wx, wy),
     });
 
     this.starMapSheet = new StarMapSheet(this.transport, {
@@ -361,6 +363,7 @@ class SundriftApp {
 
   private setGameplayChromeVisible(visible: boolean): void {
     this.hudTop.classList.toggle('hidden', !visible);
+    this.worldHudLayer?.classList.toggle('hidden', !visible);
     this.thumbActions.classList.toggle('hidden', !visible);
     this.bottomNav.classList.toggle('hidden', !visible);
   }

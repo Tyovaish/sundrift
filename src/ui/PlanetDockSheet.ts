@@ -5,7 +5,6 @@ import {
   getPlayerCargoUsed,
   getResourceCount,
   getResourceCountAtLeastQuality,
-  listCargoEntries,
   MANUFACTURING_BOX_SPECS,
   MANUFACTURING_CRATE_SLOT_ORDER,
   MANUFACTURING_CRATE_SLOTS,
@@ -42,6 +41,8 @@ import { getFactionIconSvg } from '../render/factionIcons';
 import { getResourceIconSvg } from '../render/resourceIcons';
 import {
   getColonizeCost,
+  getColonyDepositOrderedEntries,
+  getColonyExtractOrderedEntries,
   getColonyStorageCap,
   getCombinedResourceTotal,
   getCombinedResourceTotalAtLeastQuality,
@@ -550,10 +551,9 @@ export class PlanetDockSheet {
       const vaultUsed = getCargoUsed(planet.stockpile);
       const vaultCap = getColonyStorageCap(state, planet);
       const readiness = getScienceReadiness(state, planet);
-      const vaultEntries = listCargoEntries(planet.stockpile);
-      const depositCandidates = listCargoEntries(player.cargo).filter(
-        (e) => e.id !== 'contraband',
-      );
+      const vaultEntries = getColonyExtractOrderedEntries(planet);
+      const depositCandidates = getColonyDepositOrderedEntries(state, planet, player.cargo);
+      const shipFull = cargoUsed >= cargoCap;
 
       const recipeRows = QUALITY_ORDER.map((q) => {
         const rec = SCIENCE_RELIC_SYNTHESIS_RECIPES[q];
@@ -597,7 +597,9 @@ export class PlanetDockSheet {
                   ${vaultEntries
                     .map((e) => {
                       const qStr = e.quality ? `[${QUALITY_META[e.quality].short}]` : '';
-                      return `<span class="sd-badge" style="gap:4px;color:${esc(RESOURCES[e.id].color)};">${getResourceIconSvg(e.id, 12)}<span>${e.amount} ${esc(qStr)}</span></span>`;
+                      return `<button type="button" class="sd-btn sm ${e.isPrimary ? 'sage' : ''}" data-extract-res="${esc(e.id)}" data-extract-q="${esc(e.quality ?? '')}" data-extract-amt="${e.amount}" ${shipFull ? 'disabled' : ''}>
+                        ↓ Ship ${getResourceIconSvg(e.id, 12)} ${e.amount} ${esc(qStr)}
+                      </button>`;
                     })
                     .join('')}
                 </div>`
@@ -610,8 +612,8 @@ export class PlanetDockSheet {
                     .slice(0, 6)
                     .map((e) => {
                       const qStr = e.quality ? `[${QUALITY_META[e.quality].short}]` : '';
-                      return `<button type="button" class="sd-btn sm" data-deposit-res="${esc(e.id)}" data-deposit-q="${esc(e.quality ?? '')}" data-deposit-amt="${e.amount}">
-                        + Lab ${getResourceIconSvg(e.id, 12)} ${e.amount} ${esc(qStr)}
+                      return `<button type="button" class="sd-btn sm ${e.isPrimary ? 'amber' : ''}" data-deposit-res="${esc(e.id)}" data-deposit-q="${esc(e.quality ?? '')}" data-deposit-amt="${e.amount}" ${vaultUsed >= vaultCap ? 'disabled' : ''}>
+                        ↑ Lab ${getResourceIconSvg(e.id, 12)} ${e.amount} ${esc(qStr)}
                       </button>`;
                     })
                     .join('')}
@@ -641,7 +643,8 @@ export class PlanetDockSheet {
     const activeHarvests = planet.harvestResources ?? [];
     const vaultUsed = getCargoUsed(planet.stockpile);
     const vaultCap = getColonyStorageCap(state, planet);
-    const stockEntries = listCargoEntries(planet.stockpile);
+    const stockEntries = getColonyExtractOrderedEntries(planet);
+    const shipFull = cargoUsed >= cargoCap;
 
     if (activeHarvests.length === 0) {
       return `
@@ -705,7 +708,7 @@ export class PlanetDockSheet {
           <span class="sd-mono" style="font-size:11px;color:${vaultUsed >= vaultCap ? '#f0957f' : '#7ea88e'};">Vault ${vaultUsed}/${vaultCap}</span>
         </div>
         <div class="sd-sub" style="font-size:11px;margin-top:4px;">
-          Mines base resources continuously — each time progress reaches 100%, 1 whole unit is stored. Extract in orbit or connect a Trade Route. (Buying &amp; selling resources happens at <strong>Trade Space Stations</strong>.)
+          Mines base resources continuously — each time progress reaches 100%, 1 whole unit is stored. Extract in orbit or tap below.
         </div>
         ${
           stockEntries.length > 0
@@ -713,7 +716,7 @@ export class PlanetDockSheet {
                 ${stockEntries
                   .map((e) => {
                     const qStr = e.quality ? `[${QUALITY_META[e.quality].short}]` : '';
-                    return `<span class="sd-badge" style="gap:4px;color:${esc(RESOURCES[e.id].color)};">${getResourceIconSvg(e.id, 12)}<span>${e.amount} ${esc(qStr)}</span></span>`;
+                    return `<button type="button" class="sd-btn sm ${e.isPrimary ? 'sage' : ''}" data-extract-res="${esc(e.id)}" data-extract-q="${esc(e.quality ?? '')}" data-extract-amt="${e.amount}" ${shipFull ? 'disabled' : ''}>↓ Ship ${getResourceIconSvg(e.id, 12)} ${e.amount} ${esc(qStr)}</button>`;
                   })
                   .join('')}
               </div>`
@@ -733,10 +736,10 @@ export class PlanetDockSheet {
     const readiness = getRefiningReadiness(planet);
     const vaultUsed = getCargoUsed(planet.stockpile);
     const vaultCap = getColonyStorageCap(state, planet);
-    const vaultEntries = listCargoEntries(planet.stockpile);
-    const depositOres = listCargoEntries(player.cargo).filter(
-      (e) => e.id !== 'contraband' && e.id !== 'relics',
-    );
+    const vaultEntries = getColonyExtractOrderedEntries(planet);
+    const depositOres = getColonyDepositOrderedEntries(state, planet, player.cargo);
+    const stats = computeShipStats(player, state.unlockedTechs);
+    const shipFull = getPlayerCargoUsed(player) >= stats.cargoCapacity;
 
     const recipeRows = QUALITY_ORDER.map((q) => {
       const r = REFINING_ALLOY_RECIPES[q];
@@ -772,7 +775,7 @@ export class PlanetDockSheet {
                 ${vaultEntries
                   .map((e) => {
                     const qStr = e.quality ? `[${QUALITY_META[e.quality].short}]` : '';
-                    return `<span class="sd-badge" style="gap:4px;color:${esc(RESOURCES[e.id].color)};">${getResourceIconSvg(e.id, 12)}<span>${e.amount} ${esc(qStr)}</span></span>`;
+                    return `<button type="button" class="sd-btn sm ${e.isPrimary ? 'sage' : ''}" data-extract-res="${esc(e.id)}" data-extract-q="${esc(e.quality ?? '')}" data-extract-amt="${e.amount}" ${shipFull ? 'disabled' : ''}>↓ Ship ${getResourceIconSvg(e.id, 12)} ${e.amount} ${esc(qStr)}</button>`;
                   })
                   .join('')}
               </div>`
@@ -785,8 +788,8 @@ export class PlanetDockSheet {
                   .slice(0, 6)
                   .map((e) => {
                     const qStr = e.quality ? `[${QUALITY_META[e.quality].short}]` : '';
-                    return `<button type="button" class="sd-btn sm" data-deposit-res="${esc(e.id)}" data-deposit-q="${esc(e.quality ?? '')}" data-deposit-amt="${e.amount}">
-                      + Smelter ${getResourceIconSvg(e.id, 12)} ${e.amount} ${esc(qStr)}
+                    return `<button type="button" class="sd-btn sm ${e.isPrimary ? 'amber' : ''}" data-deposit-res="${esc(e.id)}" data-deposit-q="${esc(e.quality ?? '')}" data-deposit-amt="${e.amount}" ${vaultUsed >= vaultCap ? 'disabled' : ''}>
+                      ↑ Smelter ${getResourceIconSvg(e.id, 12)} ${e.amount} ${esc(qStr)}
                     </button>`;
                   })
                   .join('')}
@@ -884,8 +887,9 @@ export class PlanetDockSheet {
       `;
     }).join('');
 
-    const vaultEntries = listCargoEntries(planet.stockpile);
-    const depositCandidates = listCargoEntries(player.cargo).filter((e) => e.id !== 'contraband');
+    const vaultEntries = getColonyExtractOrderedEntries(planet);
+    const depositCandidates = getColonyDepositOrderedEntries(state, planet, player.cargo);
+    const shipFull = !hasCargoSlot;
 
     return `
       <div class="sd-card" style="padding:10px 11px;border-color:rgba(184,140,216,0.55);">
@@ -902,7 +906,7 @@ export class PlanetDockSheet {
                 ${vaultEntries
                   .map((e) => {
                     const qStr = e.quality ? `[${QUALITY_META[e.quality].short}]` : '';
-                    return `<span class="sd-badge" style="gap:4px;color:${esc(RESOURCES[e.id].color)};">${getResourceIconSvg(e.id, 12)}<span>${e.amount} ${esc(qStr)}</span></span>`;
+                    return `<button type="button" class="sd-btn sm" data-extract-res="${esc(e.id)}" data-extract-q="${esc(e.quality ?? '')}" data-extract-amt="${e.amount}" ${shipFull ? 'disabled' : ''}>↓ Ship ${getResourceIconSvg(e.id, 12)} ${e.amount} ${esc(qStr)}</button>`;
                   })
                   .join('')}
               </div>`
@@ -915,8 +919,8 @@ export class PlanetDockSheet {
                   .slice(0, 6)
                   .map((e) => {
                     const qStr = e.quality ? `[${QUALITY_META[e.quality].short}]` : '';
-                    return `<button type="button" class="sd-btn sm" data-deposit-res="${esc(e.id)}" data-deposit-q="${esc(e.quality ?? '')}" data-deposit-amt="${e.amount}">
-                      + Vault ${getResourceIconSvg(e.id, 12)} ${e.amount} ${esc(qStr)}
+                    return `<button type="button" class="sd-btn sm ${e.isPrimary ? 'amber' : ''}" data-deposit-res="${esc(e.id)}" data-deposit-q="${esc(e.quality ?? '')}" data-deposit-amt="${e.amount}" ${vaultUsed >= vaultCap ? 'disabled' : ''}>
+                      ↑ Vault ${getResourceIconSvg(e.id, 12)} ${e.amount} ${esc(qStr)}
                     </button>`;
                   })
                   .join('')}
@@ -1000,7 +1004,9 @@ export class PlanetDockSheet {
       const stockTotal = getCargoUsed(planet.stockpile);
       const stockPct = Math.min(100, Math.round((stockTotal / Math.max(1, storageCap)) * 100));
       const isFull = stockTotal >= storageCap;
-      const stockEntries = listCargoEntries(planet.stockpile);
+      const stockEntries = getColonyExtractOrderedEntries(planet);
+      const shipStats = computeShipStats(player, state.unlockedTechs);
+      const shipFull = getPlayerCargoUsed(player) >= shipStats.cargoCapacity;
       const switchCost = getFocusSwitchCost(planet);
 
       const defLevel = planet.defenseLevel ?? 0;
@@ -1090,13 +1096,11 @@ export class PlanetDockSheet {
           `
           : '';
 
-      const depositCandidates = listCargoEntries(player.cargo).filter(
-        (e) => e.id !== 'contraband',
-      );
+      const depositCandidates = getColonyDepositOrderedEntries(state, planet, player.cargo);
       const depositRowsHtml =
         depositCandidates.length > 0
           ? `<div class="sd-stack" style="gap:5px;margin-top:8px;padding-top:8px;border-top:1px solid rgba(242,231,211,0.08);">
-              <div class="sd-sub" style="font-size:10px;">Deposit Specific Cargo from Ship Hold:</div>
+              <div class="sd-sub" style="font-size:10px;">Deposit from Ship Hold (Planet needs listed first):</div>
               ${depositCandidates
                 .map((e) => {
                   const meta = RESOURCES[e.id];
@@ -1104,12 +1108,16 @@ export class PlanetDockSheet {
                   const qTag = qMeta
                     ? `<span class="sd-badge ${esc(qMeta.badgeClass)}" style="padding:1px 5px;font-size:9px;">${esc(qMeta.short)}</span>`
                     : '';
+                  const needBadge = e.isPrimary
+                    ? `<span class="sd-badge amber" style="padding:1px 5px;font-size:8.5px;">NEED</span>`
+                    : '';
                   return `
                     <div class="sd-between" style="padding:4px 6px;border-radius:8px;background:rgba(24,29,44,0.8);">
                       <span class="sd-row" style="gap:5px;font-size:11px;">
                         ${getResourceIconSvg(e.id, 13)}
                         <span style="color:${esc(meta.color)};font-weight:600;">${esc(meta.name)}</span>
                         ${qTag}
+                        ${needBadge}
                         <span class="sd-mono" style="color:#a9b0c2;">×${e.amount}</span>
                       </span>
                       <div class="sd-row" style="gap:4px;">
@@ -1192,7 +1200,7 @@ export class PlanetDockSheet {
             <div class="sd-card" style="padding:9px 10px;background:rgba(16,19,29,0.7);">
               <div class="sd-between">
                 <span class="sd-title" style="font-size:13px;">Planetary Storage (${stockTotal}/${storageCap})</span>
-                <span class="sd-sub" style="font-size:10px;">Orbit EXTRACT / DEPOSIT beams over time</span>
+                <span class="sd-sub" style="font-size:10px;">Tap item to extract (Outputs first)</span>
               </div>
               ${
                 stockEntries.length > 0
@@ -1201,7 +1209,7 @@ export class PlanetDockSheet {
                         .map((e) => {
                           const qMeta = e.quality ? QUALITY_META[e.quality] : null;
                           const qStr = qMeta ? ` [${qMeta.short}]` : '';
-                          return `<span class="sd-badge" style="gap:4px;color:${esc(RESOURCES[e.id].color)};">${getResourceIconSvg(e.id, 13)}<span>${esc(RESOURCES[e.id].name)}${esc(qStr)}: <strong>${e.amount}</strong></span></span>`;
+                          return `<button type="button" class="sd-btn sm ${e.isPrimary ? 'sage' : ''}" data-extract-res="${esc(e.id)}" data-extract-q="${esc(e.quality ?? '')}" data-extract-amt="${e.amount}" ${shipFull ? 'disabled' : ''}>↓ ${getResourceIconSvg(e.id, 13)}<span>${esc(RESOURCES[e.id].short)}${esc(qStr)} ×${e.amount}</span></button>`;
                         })
                         .join('')}
                     </div>`
@@ -1686,6 +1694,23 @@ export class PlanetDockSheet {
         if (!resourceId) return;
         this.dispatchAndRefresh(state, {
           type: 'deposit_colony_cargo',
+          playerId: pid,
+          planetId: locationId,
+          resourceId,
+          quality,
+          amount,
+        });
+      });
+    });
+
+    container.querySelectorAll<HTMLElement>('[data-extract-res]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const resourceId = btn.dataset.extractRes as ResourceId | undefined;
+        const quality = (btn.dataset.extractQ || undefined) as ResourceQuality | undefined;
+        const amount = Number(btn.dataset.extractAmt ?? '1');
+        if (!resourceId) return;
+        this.dispatchAndRefresh(state, {
+          type: 'extract_colony_cargo',
           playerId: pid,
           planetId: locationId,
           resourceId,

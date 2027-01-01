@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  BOOST_EXHAUST_COOLDOWN_SEC,
   COLONY_FOCUSES,
   COLONY_STORAGE_CAP,
   FACTION_ICON_PRESETS,
@@ -17,9 +18,12 @@ import {
 import { SeededRng } from '../src/core/rng';
 import type { ColonyFocus, FactionIconId, PartSlotType, ShipPart } from '../src/core/types';
 import {
+  getColonyDepositOrderedEntries,
+  getColonyExtractOrderedEntries,
   getColonyOrbitNeedsStatus,
   getColonyProductionSummary,
   getColonyStorageCap,
+  getColonyVisualNeedsIcons,
   getFocusSwitchCost,
   getManufacturingMaxQuality,
   getMaxHarvestSlots,
@@ -1720,6 +1724,131 @@ describe('SUNDRIFT V4 Core Simulation', () => {
       const activeSci = getColonyOrbitNeedsStatus(state, colony);
       expect(activeSci?.isMissingInput).toBe(false);
       expect(activeSci?.label).toMatch(/^Synth \d+%$/);
+      expect(getColonyVisualNeedsIcons(state, colony).mode).toBe('produce');
+    });
+
+    it('enforces a boost cooldown wait time when fuel drops to zero while allowing fuel to regenerate', () => {
+      const state = createInitialGameState(makeTestFaction(), 915);
+      const engine = new GameEngine(state);
+      const player = state.players[state.localPlayerId];
+      state.enemies = [];
+
+      const stats = computeShipStats(player, state.unlockedTechs);
+      player.fuel = 0.5;
+      player.boostCooldown = 0;
+
+      // Boost while moving -> drains remaining 0.5 fuel to 0 and engages cooldown
+      engine.dispatch({
+        type: 'set_input',
+        playerId: player.id,
+        input: { moveX: 1, moveY: 0, boost: true, focusEnemyId: null },
+      });
+      engine.step(0.05);
+
+      expect(player.fuel).toBe(0);
+      expect(player.boostCooldown).toBeCloseTo(BOOST_EXHAUST_COOLDOWN_SEC, 2);
+
+      // Keep holding boost during cooldown -> fuel regenerates normally (no micro-boost drain) and speed caps at normal cruise
+      for (let i = 0; i < 40; i++) {
+        engine.step(0.05); // 2.0s elapsed (< 3.0s cooldown)
+      }
+      expect(player.boostCooldown).toBeGreaterThan(0.9);
+      expect(player.fuel).toBeGreaterThan(stats.fuelRegen * 1.8);
+      expect(Math.hypot(player.vx, player.vy)).toBeLessThanOrEqual(stats.speed + 2);
+
+      // Advance the remaining 1.0s to finish the 3.0s cooldown
+      for (let i = 0; i < 20; i++) {
+        engine.step(0.05);
+      }
+      expect(player.boostCooldown).toBe(0);
+      const fuelAtCooldownEnd = player.fuel;
+
+      // Next 0.5s after cooldown expires -> boost engages again, draining fuel and exceeding cruise speed
+      for (let i = 0; i < 10; i++) {
+        engine.step(0.05);
+      }
+      expect(player.fuel).toBeLessThan(fuelAtCooldownEnd);
+      expect(Math.hypot(player.vx, player.vy)).toBeGreaterThan(stats.speed + 30);
+    });
+
+    it('prioritizes planet needs first on deposit, produced outputs first on extraction, and supports 1-tap extract_colony_cargo', () => {
+      const state = createInitialGameState(makeTestFaction(), 916);
+      const engine = new GameEngine(state);
+      const player = state.players[state.localPlayerId];
+      state.enemies = [];
+
+      const refinery = state.planets[0];
+      refinery.owner = 'player';
+      refinery.focus = 'refining';
+      refinery.colonyTier = 2;
+      refinery.defenseLevel = 0;
+      refinery.stockpile = emptyCargo();
+      refinery.productionTimer = -999; // pause smelting cycle during transfer assertion
+
+      player.x = refinery.x + refinery.orbitRadius * 0.5;
+      player.y = refinery.y;
+      player.cargo = emptyCargo();
+      // Give ship alloys, relics, AND raw biospice -> Refining needs raw ore first!
+      addCargo(player.cargo, 'alloys', 4, 'normal');
+      addCargo(player.cargo, 'relics', 2);
+      addCargo(player.cargo, 'biospice', 3, 'normal');
+
+      const orderedDeposit = getColonyDepositOrderedEntries(state, refinery, player.cargo);
+      expect(orderedDeposit[0].id).toBe('biospice');
+      expect(orderedDeposit[0].isPrimary).toBe(true);
+
+      // Stream deposit briefly -> biospice transfers before alloys/relics
+      engine.dispatch({
+        type: 'toggle_deposit',
+        playerId: player.id,
+        planetId: refinery.id,
+      });
+      for (let i = 0; i < 12; i++) engine.step(0.05);
+      engine.dispatch({
+        type: 'toggle_deposit',
+        playerId: player.id,
+        planetId: refinery.id,
+      });
+      expect(getResourceCount(refinery.stockpile, 'biospice', 'normal')).toBeGreaterThan(0);
+      expect(getResourceCount(player.cargo, 'alloys', 'normal')).toBe(4);
+
+      // Populate refinery vault with raw silica AND produced alloys -> Extraction pulls alloys first!
+      refinery.stockpile = emptyCargo();
+      addCargo(refinery.stockpile, 'silica', 5, 'normal');
+      addCargo(refinery.stockpile, 'alloys', 3, 'normal');
+      player.cargo = emptyCargo();
+
+      const orderedExtract = getColonyExtractOrderedEntries(refinery);
+      expect(orderedExtract[0].id).toBe('alloys');
+      expect(orderedExtract[0].isPrimary).toBe(true);
+
+      engine.dispatch({
+        type: 'toggle_extraction',
+        playerId: player.id,
+        planetId: refinery.id,
+      });
+      for (let i = 0; i < 12; i++) engine.step(0.05);
+      engine.dispatch({
+        type: 'toggle_extraction',
+        playerId: player.id,
+        planetId: refinery.id,
+      });
+      expect(getResourceCount(player.cargo, 'alloys', 'normal')).toBeGreaterThan(0);
+      expect(getResourceCount(refinery.stockpile, 'silica', 'normal')).toBe(5);
+
+      // Direct 1-tap extract_colony_cargo pulls requested stack immediately
+      const heatBefore = player.mercenaryHeat;
+      engine.dispatch({
+        type: 'extract_colony_cargo',
+        playerId: player.id,
+        planetId: refinery.id,
+        resourceId: 'silica',
+        quality: 'normal',
+        amount: 4,
+      });
+      expect(getResourceCount(player.cargo, 'silica', 'normal')).toBe(4);
+      expect(getResourceCount(refinery.stockpile, 'silica', 'normal')).toBe(1);
+      expect(player.mercenaryHeat).toBeGreaterThan(heatBefore);
     });
   });
 });
